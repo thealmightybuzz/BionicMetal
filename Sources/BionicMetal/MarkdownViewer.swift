@@ -117,7 +117,8 @@ struct MarkdownViewerView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Text("Markdown Viewer").font(.headline)
+                SheetTitle(systemImage: "doc.text.magnifyingglass",
+                           title: "Markdown Viewer")
                 Text(library.currentTitle)
                     .font(.system(size: 11, design: .monospaced))
                     .opacity(0.7)
@@ -126,7 +127,7 @@ struct MarkdownViewerView: View {
                 Button("Reload") { library.reload() }
                 Button("Close") { dismiss() }
             }
-            .padding(12)
+            .padding(.horizontal, 16).padding(.vertical, 12)
             Divider().overlay(Color.white.opacity(0.2))
             HStack(spacing: 0) {
                 List(selection: $library.selection) {
@@ -155,7 +156,7 @@ struct MarkdownViewerView: View {
             }
         }
         .frame(minWidth: 780, minHeight: 520)
-        .background(Color.black)
+        .background(AppTheme.surface)
         .tint(.cyan)
     }
 }

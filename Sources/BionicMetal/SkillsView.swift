@@ -4,6 +4,7 @@ import AppKit
 extension Notification.Name {
     static let showSkillsViewer = Notification.Name("BionicMetal.ShowSkillsViewer")
     static let showModelServer = Notification.Name("BionicMetal.ShowModelServer")
+    static let showShortcuts = Notification.Name("BionicMetal.ShowShortcuts")
 }
 
 final class SkillEditor: ObservableObject {
@@ -69,7 +70,7 @@ struct SkillsView: View {
             }
         }
         .frame(minWidth: 940, minHeight: 600)
-        .background(Color.black)
+        .background(AppTheme.surface)
         .tint(.cyan)
         .onAppear { store.reload() }
         .onChange(of: store.selection) { _, _ in
@@ -79,8 +80,8 @@ struct SkillsView: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            Text("Skills").font(.headline)
-            Text("\(store.skills.count) installed")
+            SheetTitle(systemImage: "wand.and.stars", title: "Skills")
+            Text(verbatim: TechnicalFormat.count(store.skills.count) + " installed")
                 .font(.system(size: 11, design: .monospaced))
                 .opacity(0.7)
             if let error = store.errorText {
@@ -90,7 +91,7 @@ struct SkillsView: View {
             Button("Refresh") { store.reload() }
             Button("Close") { dismiss() }
         }
-        .padding(12)
+        .padding(.horizontal, 16).padding(.vertical, 12)
     }
 
     private var detail: some View {

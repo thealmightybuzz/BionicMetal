@@ -171,13 +171,14 @@ struct RemoteWorkspaceView: View {
             runner
         }
         .frame(minWidth: 920, minHeight: 580)
-        .background(Color.black)
+        .background(AppTheme.surface)
         .tint(.cyan)
     }
 
     private var header: some View {
         HStack(spacing: 10) {
-            Text("Remote Workspace").font(.headline)
+            SheetTitle(systemImage: "folder.badge.gearshape",
+                       title: "Remote Workspace")
             Text(browser.status)
                 .font(.system(size: 11, design: .monospaced))
                 .opacity(0.75)
@@ -186,11 +187,13 @@ struct RemoteWorkspaceView: View {
             Spacer()
             Button { browser.up() } label: { Image(systemName: "arrow.up") }
                 .help("Parent directory")
+                .accessibilityLabel("Parent directory")
             Button { browser.refresh() } label: { Image(systemName: "arrow.clockwise") }
                 .help("Refresh")
+                .accessibilityLabel("Refresh remote files")
             Button("Close") { dismiss() }
         }
-        .padding(12)
+        .padding(.horizontal, 16).padding(.vertical, 12)
     }
 
     private var editorPane: some View {

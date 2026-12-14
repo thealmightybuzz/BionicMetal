@@ -2,12 +2,13 @@
 
 > **Draft for BionicMetal 0.23.x.** This guide is updated with every application
 > revision. Check the revision table at the end before relying on a workflow.
+> Revision 2 documents the 0.23.1 UI cleanup.
 
 | | |
 | --- | --- |
-| App version | 0.23.x |
+| App version | 0.23.1 |
 | Platform | macOS 14+ on Apple Silicon |
-| Guide revision | 1 |
+| Guide revision | 2 |
 | Updated | 2026-12-14 |
 
 ## 1. Overview
@@ -45,8 +46,8 @@ BionicMetal finds `lms` in this order:
 
 ## 3. Install or update
 
-1. Download `BionicMetal-0.23.0-macOS-arm64.dmg` from the
-   [v0.23.0 release](https://github.com/benjaminlunger/BionicMetal/releases/tag/v0.23.0).
+1. Download `BionicMetal-0.23.1-macOS-arm64.dmg` from the
+   [v0.23.1 release](https://github.com/benjaminlunger/BionicMetal/releases/tag/v0.23.1).
 2. Open the DMG.
 3. Drag **BionicMetal** to **Applications**.
 4. Launch it from Applications.
@@ -83,8 +84,10 @@ The panel reports whether the local LM Studio server is:
 - **Stopped** — the HTTP server is not accepting requests.
 - **Unknown** — BionicMetal could not read `lms` status yet.
 
-**Start** and **Stop** control only the LM Studio server on this Mac. The panel
-also shows the server port and the `lms` path being used.
+**Start** and **Stop** control only the LM Studio server on this Mac. The status
+card stays visible while model lists scroll. The panel shows the server port
+without locale separators (`1234`, not `1,234`) and identifies the `lms` path.
+Errors expose **Copy** and **Retry** actions.
 
 A loaded model can remain in memory while the server is stopped. Server state
 and model state are independent.
@@ -135,13 +138,15 @@ panel.
 ## 6. Chatting
 
 The model menu groups models by provider and includes the source label for LM
-Studio models.
+Studio models. The pane header and input controls occupy their own layout rows,
+so they never cover transcript text.
 
 - **Brain menu** selects the reasoning level: Auto, Off, Low, Medium, or High.
 - **Send** submits the current message.
 - **Stop** ends an in-flight response.
 - **↺** regenerates the latest answer.
-- The status line shows connection, streaming, tool, and error state.
+- A status badge shows Ready, Connecting, Thinking, Tool, Approval, Error, or
+  Offline alongside the detailed status message.
 - Long conversations are windowed by token budget. Whole oldest messages are
   removed and an “earlier context trimmed” marker is shown.
 
@@ -190,13 +195,16 @@ stream from writing into the wrong conversation.
 - **⌘T** — create a new window tab.
 - Window ▸ Merge All Windows — combine windows into native tabs.
 - The split-pane button at the top right shows two independent chat panes.
+- The focused pane has a subtle cyan border. Click either pane to focus it.
+- Drag the center handle to resize the panes; double-click it to restore a 50/50
+  split.
 - Each pane has its own session and model selection.
 - Window and pane writes are serialized so concurrent views do not corrupt the
   session index.
 
 ## 9. Markdown viewer
 
-Open with the document icon or **⇧⌘M**.
+Open from the **Tools** menu or with **⇧⌘M**.
 
 - Scans the active workspace for `.md` and `.markdown` files.
 - Renders headings, lists, quotes, and fenced code.
@@ -206,7 +214,7 @@ Open with the document icon or **⇧⌘M**.
 
 ## 10. Skills manager
 
-Open with the wand icon or **⇧⌘K**.
+Open from the **Tools** menu or with **⇧⌘K**.
 
 BionicMetal lists skills from:
 
@@ -264,8 +272,9 @@ not written into the repository, app bundle, chat history, or guide.
 | **⇧⌘M** | Markdown viewer |
 | **⇧⌘K** | Skills manager |
 | **⇧⌘L** | Local Model Server |
+| **⇧⌘/** | Keyboard Shortcuts |
 | **⌘↩** | Send message |
-| **Esc** | Close the current sheet or cancel an approval where applicable |
+| **Esc** | Close the current sheet or deny an approval |
 
 ## 14. Data and privacy
 
@@ -345,3 +354,4 @@ finishes.
 | Guide revision | App revision | Date | Change |
 | --- | --- | --- | --- |
 | 1 | 0.23.0 | 2026-12-14 | Initial draft covering installation, chat, local model server, workspaces, tools, skills, Markdown, Gemini, privacy, and troubleshooting. |
+| 2 | 0.23.1 | 2026-12-14 | Docked pane controls, raw technical numbers, shared sheet chrome, server loading/error actions, compact Tools menu, focused split panes, resizable divider, explicit status badges, elevated surfaces, and shortcut reference. |

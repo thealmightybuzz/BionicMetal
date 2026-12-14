@@ -4,11 +4,20 @@ import SwiftUI
 /// ChatModel (its own session, model and stream), sharing one workspace.
 @MainActor
 final class PaneStore: ObservableObject {
+    enum PaneSide: String {
+        case primary
+        case secondary
+    }
+
     let primary = ChatModel()
     @Published private(set) var secondary: ChatModel?
+    @Published private(set) var activePane: PaneSide = .primary
+    @Published private(set) var splitFraction: Double = 0.5
 
     private static let splitKey = "BionicMetalSplit"
     private static let legacySplitKey = "MetalBionicSplit"
+    private static let splitFractionKey = "BionicMetalSplitFraction"
+    private var splitDragStart: Double?
 
     @Published var bionicProjects: [BionicProject] = []
 
@@ -18,10 +27,15 @@ final class PaneStore: ObservableObject {
 
     init() {
         bionicProjects = BionicProjects.discover()
+        if UserDefaults.standard.object(forKey: Self.splitFractionKey) != nil {
+            splitFraction = SplitGeometry.clamp(
+                UserDefaults.standard.double(forKey: Self.splitFractionKey))
+        }
         if UserDefaults.standard.bool(forKey: Self.splitKey)
             || UserDefaults.standard.bool(forKey: Self.legacySplitKey) {
             UserDefaults.standard.set(true, forKey: Self.splitKey)
             secondary = ChatModel()
+            activePane = .secondary
         }
     }
 
@@ -36,14 +50,44 @@ final class PaneStore: ObservableObject {
         if secondary == nil {
             let model = ChatModel()
             secondary = model
+            activePane = .secondary
             Task {
                 await model.refreshWorkspaces()
                 await model.refreshModels()
             }
         } else {
             secondary = nil
+            activePane = .primary
         }
         UserDefaults.standard.set(secondary != nil, forKey: Self.splitKey)
+    }
+
+    func activate(_ pane: PaneSide) {
+        guard pane == .primary || secondary != nil else { return }
+        activePane = pane
+    }
+
+    func beginSplitDrag() {
+        splitDragStart = splitFraction
+    }
+
+    func updateSplitDrag(translation: CGFloat, totalWidth: CGFloat) {
+        let start = splitDragStart ?? splitFraction
+        splitDragStart = start
+        splitFraction = SplitGeometry.fraction(
+            starting: start, translation: Double(translation),
+            totalWidth: Double(totalWidth))
+    }
+
+    func endSplitDrag() {
+        splitDragStart = nil
+        UserDefaults.standard.set(splitFraction, forKey: Self.splitFractionKey)
+    }
+
+    func resetSplit() {
+        splitFraction = 0.5
+        splitDragStart = nil
+        UserDefaults.standard.set(splitFraction, forKey: Self.splitFractionKey)
     }
 
     /// Workspace switches apply to every visible pane so they stay aligned.

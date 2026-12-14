@@ -3,7 +3,29 @@
 All notable changes to BionicMetal are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
-## Unreleased
+## v0.23.1 — 2026-12-14
+### Fixed
+- Port numbers and technical counts no longer use locale grouping separators;
+  the local server now displays `1234`, not `1,234`.
+- Chat pane controls are docked above and below the transcript instead of
+  overlaying it, so toolbars cannot cover messages in regular or split views.
+### Changed
+- Model Server, Skills, Markdown Viewer, Remote Workspace, and Settings use a
+  shared title treatment and aligned header spacing.
+- Icon-only toolbar actions have consistent hit targets and accessibility labels.
+- Model Server errors now offer inline Copy and Retry actions.
+- The server status card stays visible while the model list scrolls, and the
+  sheet shows a loading state instead of a transient empty inventory.
+- Long model names and status text compress cleanly in narrow panes.
+- The top bar groups Markdown, Skills, remote files, and shortcut help under a
+  single Tools menu.
+- Split panes now have a visible draggable divider, double-click equalization,
+  and a cyan focus border on the active pane.
+- Chat status uses explicit Ready, Connecting, Thinking, Tool, Approval, Error,
+  and Offline badges.
+- Native window chrome uses an elevated dark surface while the Metal transcript
+  canvas stays pure black.
+- Added a Keyboard Shortcuts reference sheet.
 
 ## v0.23.0 — 2026-12-14
 ### Added

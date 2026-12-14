@@ -1,6 +1,6 @@
 # BionicMetal
 
-**Version 0.23.0** · [Instruction guide](GUIDE.md) · [Changelog](CHANGELOG.md) · MIT License
+**Version 0.23.1** · [Instruction guide](GUIDE.md) · [Changelog](CHANGELOG.md) · MIT License
 
 A Metal-optimized agent app for macOS. GPU-first rendering (solid black canvas
 with a CoreText transcript atlas), a native tool-calling agent loop against
@@ -47,10 +47,10 @@ Optional: `scripts/build_metallib.sh` compiles `scripts/Shaders.metal` into a
   toggle; each pane is an independent session. A shared write queue and on-disk
   index merge keep tabbed windows and panes from clobbering each other's
   history.
-- **Markdown viewer:** built-in browser for workspace `.md` files (top-bar
-  button or `⇧⌘M`) with rendered headings, lists and code, plus an Open… panel
-  for arbitrary files (2 MB cap).
-- **Skills manager:** top-bar wand (or `⇧⌘K`) lists every skill Bionic can see —
+- **Markdown viewer:** built-in browser for workspace `.md` files (Tools menu
+  or `⇧⌘M`) with rendered headings, lists and code, plus an Open… panel for
+  arbitrary files (2 MB cap).
+- **Skills manager:** Tools menu or `⇧⌘K` lists every skill Bionic can see —
   installed in `~/.lmstudio/skills`, bundled with LM Studio Bionic, and project
   skills from the workspace folder (`skills/` or `.agents/skills`) — shows its
   metadata, and edits supported settings in place: agent auto-invocation and
@@ -101,6 +101,7 @@ Optional: `scripts/build_metallib.sh` compiles `scripts/Shaders.metal` into a
 | `⇧⌘M` | Markdown viewer |
 | `⇧⌘K` | Skills manager |
 | `⇧⌘L` | Local model server |
+| `⇧⌘/` | Keyboard shortcuts |
 | `⌘↩` | Send message |
 
 ## Configuration
