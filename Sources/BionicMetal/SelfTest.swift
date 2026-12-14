@@ -370,6 +370,156 @@ enum SelfTest {
         exit((report["status"] as? String) == "ok" ? 0 : 1)
     }
 
+    // MARK: - Local model server
+
+    /// `--model-server-test`: offline checks for lms parsing, source identity,
+    /// command construction, and local-only mutation policy.
+    static func modelServerTest() -> Never {
+        var checks: [String: Bool] = [:]
+
+        let offline = "{\"running\":false,\"port\":1234}"
+        let online = "{\"running\":true,\"port\":4321,\"host\":\"127.0.0.1\"}"
+        checks["status_offline"] = LMSServerStatus.parse(Data(offline.utf8))
+            == LMSServerStatus(running: false, port: 1234)
+        checks["status_online"] = LMSServerStatus.parse(Data(online.utf8))
+            == LMSServerStatus(running: true, port: 4321)
+        checks["status_malformed"] = LMSServerStatus.parse(Data("not json".utf8)) == nil
+
+        let linkJSON = """
+        {"status":"online","deviceIdentifier":"self-id","deviceName":"ThisMac",
+         "peers":[
+           {"deviceIdentifier":"peer-a","deviceName":"Studio","status":"connected","loadedModels":[]},
+           {"deviceIdentifier":"peer-b","deviceName":"Laptop","status":"disconnected","loadedModels":[]}
+         ]}
+        """
+        let link = LMSLinkStatus.parse(Data(linkJSON.utf8))
+        checks["link_parse"] = link?.deviceIdentifier == "self-id"
+            && link?.peers.count == 2
+        let sources = LMSModelSources(link: link)
+        checks["origin_local_null"] = sources.origin(forDeviceIdentifier: nil) == .local
+        checks["origin_local_self"] = sources.origin(forDeviceIdentifier: "self-id") == .local
+        checks["origin_peer"] = sources.origin(forDeviceIdentifier: "peer-a")
+            == .lmLink(deviceName: "Studio")
+        checks["origin_unknown"] = sources.origin(forDeviceIdentifier: "unknown-id") == .unknown
+
+        let modelJSON = """
+        [{"type":"llm","modelKey":"local-model","displayName":"Local Model",
+          "publisher":"tester","sizeBytes":1234,"maxContextLength":4096,
+          "deviceIdentifier":null},
+         {"type":"llm","modelKey":"peer-model","displayName":"Peer Model",
+          "deviceIdentifier":"peer-a"}]
+        """
+        let models = LMSModelInfo.parseList(Data(modelJSON.utf8))
+        checks["models_parse"] = models?.count == 2
+            && models?[0].modelKey == "local-model"
+            && models?.map { sources.origin(forDeviceIdentifier: $0.deviceIdentifier) }
+                == [.local, .lmLink(deviceName: "Studio")]
+        checks["models_malformed"] = LMSModelInfo.parseList(Data("{}".utf8)) == nil
+
+        let runningJSON = """
+        [{"identifier":"local-model","modelKey":"local-model","displayName":"Local Model",
+          "status":"idle","contextLength":4096,"deviceIdentifier":"self-id"}]
+        """
+        checks["running_parse"] = LMSRunningModel.parseList(Data(runningJSON.utf8))?.first?
+            .identifier == "local-model"
+        checks["running_malformed"] = LMSRunningModel.parseList(Data("null".utf8)) == nil
+
+        checks["command_status"] = LMSCommand.serverStatus.arguments
+            == ["server", "status", "--json"]
+        checks["command_start"] = LMSCommand.serverStart.arguments == ["server", "start"]
+        checks["command_stop"] = LMSCommand.serverStop.arguments == ["server", "stop"]
+        checks["command_models"] = LMSCommand.listModels.arguments
+            == ["ls", "--json", "--llm"]
+        checks["command_running"] = LMSCommand.listRunning.arguments == ["ps", "--json"]
+        checks["command_link"] = LMSCommand.linkStatus.arguments
+            == ["link", "status", "--json"]
+        checks["command_load"] = LMSCommand.load(modelKey: "qwen3-14b-mlx").arguments
+            == ["load", "--yes", "qwen3-14b-mlx"]
+        checks["command_unload"] = LMSCommand.unload(identifier: "qwen3-14b-mlx").arguments
+            == ["unload", "qwen3-14b-mlx"]
+
+        checks["mutate_local"] = ModelOrigin.local.canManageLocally
+        checks["mutate_link_blocked"] = !ModelOrigin.lmLink(deviceName: "Studio")
+            .canManageLocally
+        checks["mutate_remote_blocked"] = !ModelOrigin.remoteEndpoint(name: "Remote")
+            .canManageLocally
+        checks["mutate_unknown_blocked"] = !ModelOrigin.unknown.canManageLocally
+
+        let customEnvironment = ["LMS_BIN": "/custom/lms", "PATH": "/unused"]
+        checks["executable_env_first"] = LMSExecutable.locate(
+            environment: customEnvironment,
+            homeDirectory: URL(fileURLWithPath: "/tmp/tester"),
+            isExecutable: { $0 == "/custom/lms" })?.path == "/custom/lms"
+        checks["executable_home_fallback"] = LMSExecutable.locate(
+            environment: ["PATH": "/unused"],
+            homeDirectory: URL(fileURLWithPath: "/tmp/tester"),
+            isExecutable: { $0 == "/tmp/tester/.lmstudio/bin/lms" })?.path
+            == "/tmp/tester/.lmstudio/bin/lms"
+        checks["executable_path_fallback"] = LMSExecutable.locate(
+            environment: ["PATH": "/one:/two"],
+            homeDirectory: URL(fileURLWithPath: "/tmp/tester"),
+            isExecutable: { $0 == "/two/lms" })?.path == "/two/lms"
+        checks["executable_missing"] = LMSExecutable.locate(
+            environment: [:],
+            homeDirectory: URL(fileURLWithPath: "/tmp/tester"),
+            isExecutable: { _ in false }) == nil
+
+        let failure = LMSProcessError.failed(
+            arguments: ["server", "stop"], status: 1, output: "not running")
+        checks["failure_message"] = failure.localizedDescription
+            .contains("lms server stop failed (exit 1)")
+            && failure.localizedDescription.contains("not running")
+        checks["timeout_message"] = LMSProcessError.timedOut(seconds: 3)
+            .localizedDescription.contains("timed out after 3s")
+
+        let localWorkspace = WorkspaceStore.localWorkspace()
+        let remoteWorkspace = Workspace(
+            id: "remote-test", name: "Studio Mac", kind: .remoteHTTP,
+            baseURL: "http://studio:1234/v1", deviceIdentifier: nil,
+            loadedModels: [], online: true, modelCount: 2)
+        let localIDs = ["local-model", "peer-model", "unknown-model"]
+        let localOrigins = ChatModel.originsForModels(
+            ids: localIDs, inventory: models ?? [], sources: sources,
+            workspace: localWorkspace)
+        checks["catalog_local_origin"] = localOrigins["local-model"] == .local
+        checks["catalog_link_origin"] = localOrigins["peer-model"]
+            == .lmLink(deviceName: "Studio")
+        checks["catalog_unknown_origin"] = localOrigins["unknown-model"] == .unknown
+        let remoteOrigins = ChatModel.originsForModels(
+            ids: localIDs, inventory: models ?? [], sources: sources,
+            workspace: remoteWorkspace)
+        checks["catalog_remote_origin"] = remoteOrigins.values.allSatisfy {
+            $0 == .remoteEndpoint(name: "Studio Mac")
+        }
+        let duplicateInventory = [
+            LMSModelInfo(type: "llm", modelKey: "same-key", displayName: "Local",
+                         publisher: nil, format: nil, sizeBytes: nil, paramsString: nil,
+                         maxContextLength: nil, deviceIdentifier: nil,
+                         trainedForToolUse: nil, vision: nil),
+            LMSModelInfo(type: "llm", modelKey: "same-key", displayName: "Remote",
+                         publisher: nil, format: nil, sizeBytes: nil, paramsString: nil,
+                         maxContextLength: nil, deviceIdentifier: "peer-a",
+                         trainedForToolUse: nil, vision: nil),
+        ]
+        checks["catalog_ambiguous_unknown"] = ChatModel.originsForModels(
+            ids: ["same-key"], inventory: duplicateInventory, sources: sources,
+            workspace: localWorkspace)["same-key"] == .unknown
+        let localLabel = AppModel.lmStudio(name: "local-model", origin: .local).label
+        let linkLabel = AppModel.lmStudio(name: "peer-model",
+                                          origin: .lmLink(deviceName: "Studio")).label
+        let remoteLabel = AppModel.lmStudio(name: "remote-model",
+                                            origin: .remoteEndpoint(name: "Mac")).label
+        let unknownLabel = AppModel.lmStudio(name: "mystery", origin: .unknown).label
+        checks["model_labels"] = localLabel.contains("This Mac")
+            && linkLabel.contains("LM Link · Studio")
+            && remoteLabel.contains("Remote endpoint · Mac")
+            && !unknownLabel.contains("This Mac")
+
+        let ok = !checks.isEmpty && checks.values.allSatisfy { $0 }
+        emit(["status": ok ? "ok" : "error", "checks": checks])
+        exit(ok ? 0 : 1)
+    }
+
     // MARK: - Live checks
 
     /// `--skills`: lists installed Bionic skills with editable settings.

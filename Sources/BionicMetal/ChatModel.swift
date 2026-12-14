@@ -411,13 +411,22 @@ final class ChatModel: ObservableObject {
         clientGeneration += 1
         let generation = clientGeneration
         let activeClient = client
+        let workspace = activeWorkspace
+        var inventory: [LMSModelInfo] = []
+        var sources = LMSModelSources(link: nil)
+        if workspace.kind != .remoteHTTP,
+           let snapshot = await LMSInventory.load() {
+            inventory = snapshot.models
+            sources = snapshot.sources
+        }
         var catalog: [AppModel] = []
         do {
             let ids = try await activeClient.listModels()
             guard generation == clientGeneration else { return }
+            let origins = Self.originsForModels(
+                ids: ids, inventory: inventory, sources: sources, workspace: workspace)
             catalog = ids.filter { !$0.contains("embedding") }.map {
-                AppModel(id: AppModel.qualify(provider: .lmstudio, name: $0),
-                         provider: .lmstudio, name: $0, label: "◉ " + $0)
+                AppModel.lmStudio(name: $0, origin: origins[$0] ?? .unknown)
             }
             status = "connected"
         } catch {
@@ -433,6 +442,29 @@ final class ChatModel: ObservableObject {
             selectedModel = catalog.first(where: { $0.id.hasPrefix("lmstudio:qwen3-14b") })?.id
                 ?? catalog.first?.id ?? ""
         }
+    }
+
+    nonisolated static func originsForModels(ids: [String], inventory: [LMSModelInfo],
+                                 sources: LMSModelSources,
+                                 workspace: Workspace) -> [String: ModelOrigin] {
+        if workspace.kind == .remoteHTTP {
+            return Dictionary(uniqueKeysWithValues: ids.map {
+                ($0, .remoteEndpoint(name: workspace.name))
+            })
+        }
+        let grouped = Dictionary(grouping: inventory, by: \.modelKey)
+        var result: [String: ModelOrigin] = [:]
+        for id in ids {
+            guard let candidates = grouped[id], !candidates.isEmpty else {
+                result[id] = .unknown
+                continue
+            }
+            let origins = Set(candidates.map {
+                sources.origin(forDeviceIdentifier: $0.deviceIdentifier)
+            })
+            result[id] = origins.count == 1 ? origins.first : .unknown
+        }
+        return result
     }
 
     func saveServerURL(_ value: String) {

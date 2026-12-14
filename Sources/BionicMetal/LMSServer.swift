@@ -1,0 +1,478 @@
+import Combine
+import Darwin
+import Foundation
+
+// MARK: - Model source identity
+
+enum ModelOrigin: Equatable, Hashable {
+    case local
+    case lmLink(deviceName: String)
+    case remoteEndpoint(name: String)
+    case unknown
+
+    var label: String {
+        switch self {
+        case .local: return "This Mac"
+        case .lmLink(let name): return "LM Link · \(name)"
+        case .remoteEndpoint(let name): return "Remote endpoint · \(name)"
+        case .unknown: return "LM Studio"
+        }
+    }
+
+    var isLocal: Bool { self == .local }
+    var canManageLocally: Bool { isLocal }
+}
+
+// MARK: - lms JSON
+
+struct LMSServerStatus: Decodable, Equatable {
+    let running: Bool
+    let port: Int?
+
+    static func parse(_ data: Data) -> LMSServerStatus? {
+        try? JSONDecoder().decode(LMSServerStatus.self, from: data)
+    }
+}
+
+struct LMSLinkStatus: Decodable {
+    struct Peer: Decodable {
+        let deviceIdentifier: String
+        let deviceName: String
+        let status: String?
+        let loadedModels: [String]?
+    }
+
+    let deviceIdentifier: String?
+    let deviceName: String?
+    let peers: [Peer]
+
+    static func parse(_ data: Data) -> LMSLinkStatus? {
+        try? JSONDecoder().decode(LMSLinkStatus.self, from: data)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case deviceIdentifier, deviceName, peers
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        deviceIdentifier = try values.decodeIfPresent(String.self, forKey: .deviceIdentifier)
+        deviceName = try values.decodeIfPresent(String.self, forKey: .deviceName)
+        peers = try values.decodeIfPresent([Peer].self, forKey: .peers) ?? []
+    }
+}
+
+struct LMSModelInfo: Decodable, Identifiable, Equatable {
+    let type: String?
+    let modelKey: String
+    let displayName: String?
+    let publisher: String?
+    let format: String?
+    let sizeBytes: Int64?
+    let paramsString: String?
+    let maxContextLength: Int?
+    let deviceIdentifier: String?
+    let trainedForToolUse: Bool?
+    let vision: Bool?
+
+    var id: String { modelKey + "|" + (deviceIdentifier ?? "local") }
+    var title: String { displayName ?? modelKey }
+
+    static func parseList(_ data: Data) -> [LMSModelInfo]? {
+        try? JSONDecoder().decode([LMSModelInfo].self, from: data)
+    }
+}
+
+struct LMSRunningModel: Decodable, Identifiable, Equatable {
+    let identifier: String
+    let modelKey: String?
+    let displayName: String?
+    let status: String?
+    let contextLength: Int?
+    let maxContextLength: Int?
+    let queued: Int?
+    let parallel: Int?
+    let deviceIdentifier: String?
+
+    var id: String { identifier }
+    var title: String { displayName ?? modelKey ?? identifier }
+
+    static func parseList(_ data: Data) -> [LMSRunningModel]? {
+        try? JSONDecoder().decode([LMSRunningModel].self, from: data)
+    }
+}
+
+struct LMSModelSources {
+    let localDeviceIdentifier: String?
+    let deviceNames: [String: String]
+
+    init(link: LMSLinkStatus?) {
+        localDeviceIdentifier = link?.deviceIdentifier
+        var names: [String: String] = [:]
+        for peer in link?.peers ?? [] {
+            names[peer.deviceIdentifier] = peer.deviceName
+        }
+        deviceNames = names
+    }
+
+    init(localDeviceIdentifier: String?, deviceNames: [String: String]) {
+        self.localDeviceIdentifier = localDeviceIdentifier
+        self.deviceNames = deviceNames
+    }
+
+    func origin(forDeviceIdentifier identifier: String?) -> ModelOrigin {
+        guard let identifier, !identifier.isEmpty else { return .local }
+        if identifier == localDeviceIdentifier { return .local }
+        if let name = deviceNames[identifier], !name.isEmpty {
+            return .lmLink(deviceName: name)
+        }
+        return .unknown
+    }
+}
+
+// MARK: - Executable and process execution
+
+enum LMSExecutable {
+    static func locate(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        isExecutable: (String) -> Bool = {
+            FileManager.default.isExecutableFile(atPath: $0)
+        }
+    ) -> URL? {
+        var candidates: [String] = []
+        if let configured = environment["LMS_BIN"], !configured.isEmpty {
+            candidates.append(configured)
+        }
+        candidates.append(homeDirectory
+            .appendingPathComponent(".lmstudio/bin/lms").path)
+        candidates.append("/opt/homebrew/bin/lms")
+        candidates.append("/usr/local/bin/lms")
+        for directory in (environment["PATH"] ?? "").split(separator: ":") {
+            candidates.append(String(directory) + "/lms")
+        }
+        guard let path = candidates.first(where: isExecutable) else { return nil }
+        return URL(fileURLWithPath: path)
+    }
+}
+
+struct LMSProcessResult: Equatable {
+    let terminationStatus: Int32
+    let stdout: Data
+    let stderr: Data
+
+    var stdoutText: String { String(decoding: stdout, as: UTF8.self) }
+    var stderrText: String { String(decoding: stderr, as: UTF8.self) }
+}
+
+enum LMSProcessError: LocalizedError, Equatable {
+    case executableMissing
+    case launch(String)
+    case timedOut(seconds: Int)
+    case failed(arguments: [String], status: Int32, output: String)
+
+    var errorDescription: String? {
+        switch self {
+        case .executableMissing:
+            return "lms executable not found. Install LM Studio or set LMS_BIN."
+        case .launch(let message):
+            return "could not launch lms: \(message)"
+        case .timedOut(let seconds):
+            return "lms command timed out after \(seconds)s"
+        case .failed(let arguments, let status, let output):
+            let command = (["lms"] + arguments).joined(separator: " ")
+            let detail = output.trimmingCharacters(in: .whitespacesAndNewlines)
+            return detail.isEmpty
+                ? "\(command) failed (exit \(status))"
+                : "\(command) failed (exit \(status)): \(detail)"
+        }
+    }
+}
+
+struct LMSProcessRunner: Sendable {
+    let executableURL: URL
+
+    func run(_ command: LMSCommand, timeout: TimeInterval) async throws -> LMSProcessResult {
+        try await run(arguments: command.arguments, timeout: timeout)
+    }
+
+    func run(arguments: [String], timeout: TimeInterval) async throws -> LMSProcessResult {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let process = Process()
+                process.executableURL = executableURL
+                process.arguments = arguments
+                let stdoutPipe = Pipe()
+                let stderrPipe = Pipe()
+                process.standardOutput = stdoutPipe
+                process.standardError = stderrPipe
+
+                final class Box: @unchecked Sendable {
+                    var stdout = Data()
+                    var stderr = Data()
+                }
+                let box = Box()
+                let readers = DispatchGroup()
+                func drain(_ handle: FileHandle, into keyPath: ReferenceWritableKeyPath<Box, Data>) {
+                    readers.enter()
+                    DispatchQueue.global(qos: .utility).async {
+                        let cap = 1_048_576
+                        while let chunk = try? handle.read(upToCount: 16 * 1024),
+                              !chunk.isEmpty {
+                            if box[keyPath: keyPath].count < cap {
+                                box[keyPath: keyPath].append(
+                                    chunk.prefix(cap - box[keyPath: keyPath].count))
+                            }
+                        }
+                        readers.leave()
+                    }
+                }
+
+                do {
+                    try process.run()
+                    try? stdoutPipe.fileHandleForWriting.close()
+                    try? stderrPipe.fileHandleForWriting.close()
+                } catch {
+                    try? stdoutPipe.fileHandleForWriting.close()
+                    try? stderrPipe.fileHandleForWriting.close()
+                    continuation.resume(throwing: LMSProcessError.launch(
+                        error.localizedDescription))
+                    return
+                }
+                drain(stdoutPipe.fileHandleForReading, into: \Box.stdout)
+                drain(stderrPipe.fileHandleForReading, into: \Box.stderr)
+
+                let deadline = Date().addingTimeInterval(timeout)
+                while process.isRunning, Date() < deadline {
+                    Thread.sleep(forTimeInterval: 0.05)
+                }
+                let didTimeOut = process.isRunning
+                if didTimeOut {
+                    process.terminate()
+                    let killDeadline = Date().addingTimeInterval(2)
+                    while process.isRunning, Date() < killDeadline {
+                        Thread.sleep(forTimeInterval: 0.05)
+                    }
+                    if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+                }
+                process.waitUntilExit()
+                if readers.wait(timeout: .now() + 2) == .timedOut {
+                    // A child can inherit the pipes and outlive the CLI. Close the
+                    // read ends so a detached daemon cannot stall the UI forever.
+                    try? stdoutPipe.fileHandleForReading.close()
+                    try? stderrPipe.fileHandleForReading.close()
+                    readers.wait()
+                }
+
+                if didTimeOut {
+                    continuation.resume(throwing: LMSProcessError.timedOut(
+                        seconds: max(1, Int(timeout.rounded()))))
+                    return
+                }
+                let result = LMSProcessResult(
+                    terminationStatus: process.terminationStatus,
+                    stdout: box.stdout,
+                    stderr: box.stderr)
+                if result.terminationStatus != 0 {
+                    let output = result.stderrText.isEmpty
+                        ? result.stdoutText : result.stderrText
+                    continuation.resume(throwing: LMSProcessError.failed(
+                        arguments: arguments, status: result.terminationStatus,
+                        output: output))
+                    return
+                }
+                continuation.resume(returning: result)
+            }
+        }
+    }
+}
+
+struct LMSInventorySnapshot {
+    let models: [LMSModelInfo]
+    let sources: LMSModelSources
+}
+
+enum LMSInventory {
+    static func load(
+        executableURL: URL? = LMSExecutable.locate()
+    ) async -> LMSInventorySnapshot? {
+        guard let executableURL else { return nil }
+        let runner = LMSProcessRunner(executableURL: executableURL)
+        do {
+            let linkData = try? await runner.run(.linkStatus, timeout: 15)
+            let modelsData = try await runner.run(.listModels, timeout: 30)
+            guard let models = LMSModelInfo.parseList(modelsData.stdout) else {
+                return nil
+            }
+            let link = linkData.flatMap { LMSLinkStatus.parse($0.stdout) }
+            return LMSInventorySnapshot(models: models,
+                                        sources: LMSModelSources(link: link))
+        } catch {
+            return nil
+        }
+    }
+}
+
+// MARK: - Observable model-server state
+
+@MainActor
+final class LMSServerStore: ObservableObject {
+    @Published private(set) var server: LMSServerStatus?
+    @Published private(set) var models: [LMSModelInfo] = []
+    @Published private(set) var loaded: [LMSRunningModel] = []
+    @Published private(set) var sources = LMSModelSources(link: nil)
+    @Published private(set) var link: LMSLinkStatus?
+    @Published private(set) var errorText: String?
+    @Published private(set) var action: String?
+    @Published private(set) var executablePath: String?
+
+    private let executableURL: URL?
+
+    init(executableURL: URL? = LMSExecutable.locate()) {
+        self.executableURL = executableURL
+        executablePath = executableURL?.path
+    }
+
+    var isBusy: Bool { action != nil }
+    var isRunning: Bool { server?.running == true }
+
+    func origin(for model: LMSModelInfo) -> ModelOrigin {
+        sources.origin(forDeviceIdentifier: model.deviceIdentifier)
+    }
+
+    func origin(for model: LMSRunningModel) -> ModelOrigin {
+        sources.origin(forDeviceIdentifier: model.deviceIdentifier)
+    }
+
+    func refreshAll() async {
+        guard let executableURL else {
+            errorText = LMSProcessError.executableMissing.localizedDescription
+            return
+        }
+        let runner = LMSProcessRunner(executableURL: executableURL)
+        do {
+            let linkData = try? await runner.run(.linkStatus, timeout: 15)
+            async let statusResult = runner.run(.serverStatus, timeout: 15)
+            async let modelsResult = runner.run(.listModels, timeout: 30)
+            async let loadedResult = runner.run(.listRunning, timeout: 15)
+            let (statusData, modelsData, loadedData) =
+                try await (statusResult, modelsResult, loadedResult)
+
+            guard let status = LMSServerStatus.parse(statusData.stdout),
+                  let models = LMSModelInfo.parseList(modelsData.stdout),
+                  let loaded = LMSRunningModel.parseList(loadedData.stdout) else {
+                throw NSError(domain: "BionicMetal", code: 7, userInfo: [
+                    NSLocalizedDescriptionKey: "lms returned malformed JSON",
+                ])
+            }
+            let link = linkData.flatMap { LMSLinkStatus.parse($0.stdout) }
+            server = status
+            self.link = link
+            sources = LMSModelSources(link: link)
+            self.models = models.sorted { $0.title.localizedStandardCompare($1.title)
+                == .orderedAscending }
+            self.loaded = loaded
+            errorText = nil
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+
+    func refreshRuntime() async {
+        guard !isBusy, let executableURL else { return }
+        let runner = LMSProcessRunner(executableURL: executableURL)
+        do {
+            async let statusResult = runner.run(.serverStatus, timeout: 15)
+            async let loadedResult = runner.run(.listRunning, timeout: 15)
+            let (statusData, loadedData) = try await (statusResult, loadedResult)
+            guard let status = LMSServerStatus.parse(statusData.stdout),
+                  let loaded = LMSRunningModel.parseList(loadedData.stdout) else {
+                throw NSError(domain: "BionicMetal", code: 7, userInfo: [
+                    NSLocalizedDescriptionKey: "lms returned malformed JSON",
+                ])
+            }
+            server = status
+            self.loaded = loaded
+            errorText = nil
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    func startServer() async -> Bool {
+        await mutate("Starting server…", command: .serverStart, timeout: 120)
+    }
+
+    @discardableResult
+    func stopServer() async -> Bool {
+        await mutate("Stopping server…", command: .serverStop, timeout: 60)
+    }
+
+    @discardableResult
+    func load(_ model: LMSModelInfo) async -> Bool {
+        guard origin(for: model).canManageLocally else {
+            errorText = "\(origin(for: model).label) models are managed on their device."
+            return false
+        }
+        return await mutate("Loading \(model.title)…",
+                             command: .load(modelKey: model.modelKey), timeout: 600)
+    }
+
+    @discardableResult
+    func unload(_ model: LMSRunningModel) async -> Bool {
+        guard origin(for: model).canManageLocally else {
+            errorText = "\(origin(for: model).label) models are managed on their device."
+            return false
+        }
+        return await mutate("Unloading \(model.title)…",
+                             command: .unload(identifier: model.identifier), timeout: 120)
+    }
+
+    private func mutate(_ label: String, command: LMSCommand,
+                        timeout: TimeInterval) async -> Bool {
+        guard !isBusy else { return false }
+        guard let executableURL else {
+            errorText = LMSProcessError.executableMissing.localizedDescription
+            return false
+        }
+        action = label
+        errorText = nil
+        defer { action = nil }
+        do {
+            _ = try await LMSProcessRunner(executableURL: executableURL)
+                .run(command, timeout: timeout)
+            await refreshAll()
+            return errorText == nil
+        } catch {
+            errorText = error.localizedDescription
+            return false
+        }
+    }
+}
+
+// MARK: - Commands
+
+enum LMSCommand: Equatable {
+    case serverStatus
+    case serverStart
+    case serverStop
+    case listModels
+    case listRunning
+    case linkStatus
+    case load(modelKey: String)
+    case unload(identifier: String)
+
+    var arguments: [String] {
+        switch self {
+        case .serverStatus: return ["server", "status", "--json"]
+        case .serverStart: return ["server", "start"]
+        case .serverStop: return ["server", "stop"]
+        case .listModels: return ["ls", "--json", "--llm"]
+        case .listRunning: return ["ps", "--json"]
+        case .linkStatus: return ["link", "status", "--json"]
+        case .load(let modelKey): return ["load", "--yes", modelKey]
+        case .unload(let identifier): return ["unload", identifier]
+        }
+    }
+}

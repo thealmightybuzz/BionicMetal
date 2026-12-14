@@ -25,5 +25,8 @@ jobs:
       - name: Verify skill settings editing
         run: .build/debug/BionicMetal --skills-test
 
+      - name: Verify local model server logic
+        run: .build/debug/BionicMetal --model-server-test
+
       - name: Build (release)
         run: swift build -c release

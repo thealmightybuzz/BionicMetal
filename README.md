@@ -1,6 +1,6 @@
 # BionicMetal
 
-**Version 0.22.3** · [Changelog](CHANGELOG.md) · MIT License
+**Version 0.23.0** · [Changelog](CHANGELOG.md) · MIT License
 
 A Metal-optimized agent app for macOS. GPU-first rendering (solid black canvas
 with a CoreText transcript atlas), a native tool-calling agent loop against
@@ -73,7 +73,14 @@ Optional: `scripts/build_metallib.sh` compiles `scripts/Shaders.metal` into a
   64 KB per call.
 - **Providers:** LM Studio models (local and LM Link remote, both served by the
   LM Studio API) plus a cloud provider on the Gemini free tier. Grouped model
-  menu, per-session reasoning level, Settings sheet for the server base URL.
+  menu with source labels, per-session reasoning level, Settings sheet for the
+  server base URL.
+- **Local model server:** toolbar server button (or ⇧⌘L) opens a control panel
+  backed by the installed `lms` CLI. Start and stop the local LM Studio server,
+  inspect loaded models, load a downloaded local LLM, and unload local models.
+  Models are labelled **This Mac**, **LM Link · device**, **Remote endpoint ·
+  workspace**, or neutral **LM Studio** when identity is unresolved. LM Link and
+  configured remote-endpoint models are visible but read-only here.
 - **Remote workspaces:** switcher for LM Link devices, custom remote LM Studio
   endpoints (probed for reachability and model count), and remote Bionic
   machines over SSH (`user@host:path`). SSH workspaces get a file
@@ -93,6 +100,7 @@ Optional: `scripts/build_metallib.sh` compiles `scripts/Shaders.metal` into a
 | `⌘T` | New window/tab |
 | `⇧⌘M` | Markdown viewer |
 | `⇧⌘K` | Skills manager |
+| `⇧⌘L` | Local model server |
 | `⌘↩` | Send message |
 
 ## Configuration
@@ -138,4 +146,7 @@ Optional: `scripts/build_metallib.sh` compiles `scripts/Shaders.metal` into a
   renderer keeps an 800k-character safety cap.
 - Tabs are native window tabs; there is no per-pane session tab strip, and the
   markdown viewer only renders Markdown (no PDF or image previews).
+- The local model-server panel controls the LM Studio installation on this
+  Mac only. LM Link and custom remote endpoint models are identified but must be
+  managed on their own device or server.
 - Notarization and signing are ad-hoc placeholders.

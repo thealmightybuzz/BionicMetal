@@ -3,6 +3,7 @@ import AppKit
 
 extension Notification.Name {
     static let showSkillsViewer = Notification.Name("BionicMetal.ShowSkillsViewer")
+    static let showModelServer = Notification.Name("BionicMetal.ShowModelServer")
 }
 
 final class SkillEditor: ObservableObject {

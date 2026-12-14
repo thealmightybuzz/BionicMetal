@@ -10,8 +10,32 @@ struct AppModel: Identifiable, Hashable {
     let provider: Provider
     let name: String        // raw provider model id
     let label: String
+    var origin: ModelOrigin = .unknown
 
     var isCloud: Bool { provider == .gemini }
+
+    init(id: String, provider: Provider, name: String, label: String,
+         origin: ModelOrigin = .unknown) {
+        self.id = id
+        self.provider = provider
+        self.name = name
+        self.label = label
+        self.origin = origin
+    }
+
+    static func lmStudio(name: String, origin: ModelOrigin) -> AppModel {
+        let marker: String
+        switch origin {
+        case .local: marker = "◉"
+        case .lmLink: marker = "⛓"
+        case .remoteEndpoint: marker = "↗"
+        case .unknown: marker = "◇"
+        }
+        let label = "\(marker) \(origin.label) · \(name)"
+        return AppModel(id: qualify(provider: .lmstudio, name: name),
+                        provider: .lmstudio, name: name, label: label,
+                        origin: origin)
+    }
 
     static func parse(_ id: String) -> (Provider, String) {
         if id.hasPrefix("gemini:") { return (.gemini, String(id.dropFirst(7))) }
