@@ -20,14 +20,6 @@ enum SSEParser {
         return obj
     }
 
-    static func textDelta(from line: String) -> String? {
-        guard let obj = jsonObject(from: line),
-              let choices = obj["choices"] as? [[String: Any]],
-              let delta = choices.first?["delta"] as? [String: Any],
-              let content = delta["content"] as? String else { return nil }
-        return content
-    }
-
     struct ToolFragment {
         let index: Int
         let id: String?
@@ -35,31 +27,70 @@ enum SSEParser {
         let arguments: String?
     }
 
-    static func toolFragments(from line: String) -> [ToolFragment] {
-        guard let obj = jsonObject(from: line),
-              let choices = obj["choices"] as? [[String: Any]],
-              let delta = choices.first?["delta"] as? [String: Any],
-              let calls = delta["tool_calls"] as? [[String: Any]] else { return [] }
-        return calls.map { tc in
-            let fn = tc["function"] as? [String: Any]
-            return ToolFragment(
-                index: tc["index"] as? Int ?? 0,
-                id: tc["id"] as? String,
-                name: fn?["name"] as? String,
-                arguments: fn?["arguments"] as? String)
+    /// One parsed SSE line. Parsing once keeps the streaming hot path to a single
+    /// JSON decode per line while still exposing text, tool and error payloads.
+    struct LineEvent {
+        var isDone = false
+        var text: String?
+        var tools: [ToolFragment] = []
+        var error: String?
+        var blockReason: String?
+    }
+
+    static func event(from line: String) -> LineEvent? {
+        guard let p = payload(from: line) else { return nil }
+        if p == "[DONE]" { return LineEvent(isDone: true) }
+        guard let data = p.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return LineEvent()
         }
+        var event = LineEvent()
+        if let err = obj["error"] as? [String: Any] {
+            event.error = (err["message"] as? String) ?? "provider error"
+        } else if let err = obj["error"] as? String {
+            event.error = err
+        }
+        if let choices = obj["choices"] as? [[String: Any]],
+           let delta = choices.first?["delta"] as? [String: Any] {
+            if let content = delta["content"] as? String, !content.isEmpty {
+                event.text = content
+            }
+            if let calls = delta["tool_calls"] as? [[String: Any]] {
+                event.tools = calls.map { tc in
+                    let fn = tc["function"] as? [String: Any]
+                    return ToolFragment(
+                        index: tc["index"] as? Int ?? 0,
+                        id: tc["id"] as? String,
+                        name: fn?["name"] as? String,
+                        arguments: fn?["arguments"] as? String)
+                }
+            }
+        }
+        // Gemini chunks: candidates[0].content.parts[].text
+        if let candidates = obj["candidates"] as? [[String: Any]],
+           let content = candidates.first?["content"] as? [String: Any],
+           let parts = content["parts"] as? [[String: Any]] {
+            let texts = parts.compactMap { $0["text"] as? String }
+            if !texts.isEmpty { event.text = texts.joined() }
+        }
+        if let feedback = obj["promptFeedback"] as? [String: Any],
+           let reason = feedback["blockReason"] as? String {
+            event.blockReason = reason
+        }
+        return event
+    }
+
+    static func textDelta(from line: String) -> String? {
+        event(from: line)?.text
+    }
+
+    static func toolFragments(from line: String) -> [ToolFragment] {
+        event(from: line)?.tools ?? []
     }
 
     /// Gemini SSE chunks: data: {"candidates":[{"content":{"parts":[{"text":"…"}]}}]}
     static func geminiTextDelta(from line: String) -> String? {
-        guard let p = payload(from: line),
-              let data = p.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let candidates = obj["candidates"] as? [[String: Any]],
-              let content = candidates.first?["content"] as? [String: Any],
-              let parts = content["parts"] as? [[String: Any]] else { return nil }
-        let texts = parts.compactMap { $0["text"] as? String }
-        return texts.isEmpty ? nil : texts.joined()
+        event(from: line)?.text
     }
 
 }
@@ -100,19 +131,38 @@ struct LLMClient {
     }
 
     enum ClientError: Error, LocalizedError {
-        case http(Int)
+        case http(Int, String? = nil)
         case badResponse
         case badRequestBody
+        case provider(String)
         var errorDescription: String? {
             switch self {
-            case .http(let code): return "LM Studio HTTP \(code)"
+            case .http(let code, let detail):
+                if let detail, !detail.isEmpty { return "HTTP \(code): \(detail)" }
+                return "LM Studio HTTP \(code)"
             case .badResponse: return "unexpected LM Studio response"
             case .badRequestBody: return "could not encode request body"
+            case .provider(let message): return message
             }
         }
     }
 
     let baseURL: URL  // e.g. http://127.0.0.1:1234/v1
+
+    /// Reads at most `limit` characters of an error response so failures are
+    /// legible without buffering an unbounded body.
+    private static func boundedBody(_ bytes: URLSession.AsyncBytes,
+                                    limit: Int) async -> String? {
+        var text = ""
+        do {
+            for try await line in bytes.lines {
+                text += line + "\n"
+                if text.count >= limit { break }
+            }
+        } catch {}
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : String(trimmed.prefix(limit))
+    }
 
     func listModels() async throws -> [String] {
         var req = URLRequest(url: baseURL.appendingPathComponent("models"))
@@ -161,15 +211,24 @@ struct LLMClient {
                     guard let http = resp as? HTTPURLResponse else {
                         throw ClientError.badResponse
                     }
-                    guard http.statusCode == 200 else { throw ClientError.http(http.statusCode) }
+                    guard http.statusCode == 200 else {
+                        let detail = await Self.boundedBody(bytes, limit: 2_000)
+                        throw ClientError.http(http.statusCode, detail)
+                    }
 
                     var acc: [Int: (id: String, name: String, args: String)] = [:]
                     for try await line in bytes.lines {
                         if Task.isCancelled { break }
-                        if let d = SSEParser.textDelta(from: line), !d.isEmpty {
+                        guard let event = SSEParser.event(from: line) else { continue }
+                        if event.isDone { break }
+                        if let error = event.error { throw ClientError.provider(error) }
+                        if let block = event.blockReason {
+                            throw ClientError.provider("request blocked by provider (\(block))")
+                        }
+                        if let d = event.text, !d.isEmpty {
                             continuation.yield(.text(d))
                         }
-                        for frag in SSEParser.toolFragments(from: line) {
+                        for frag in event.tools {
                             var cur = acc[frag.index] ?? (id: frag.id ?? UUID().uuidString,
                                                           name: "", args: "")
                             if let id = frag.id, !id.isEmpty { cur.id = id }
@@ -177,7 +236,6 @@ struct LLMClient {
                             if let a = frag.arguments { cur.args += a }
                             acc[frag.index] = cur
                         }
-                        if SSEParser.isDone(line) { break }
                     }
                     if !acc.isEmpty {
                         let calls = acc.sorted { $0.key < $1.key }.map {
@@ -231,10 +289,19 @@ struct LLMClient {
                     guard let http = resp as? HTTPURLResponse else {
                         throw ClientError.badResponse
                     }
-                    guard http.statusCode == 200 else { throw ClientError.http(http.statusCode) }
+                    guard http.statusCode == 200 else {
+                        let detail = await Self.boundedBody(bytes, limit: 2_000)
+                        throw ClientError.http(http.statusCode, detail)
+                    }
                     for try await line in bytes.lines {
                         if Task.isCancelled { break }
-                        if let delta = SSEParser.geminiTextDelta(from: line), !delta.isEmpty {
+                        guard let event = SSEParser.event(from: line) else { continue }
+                        if event.isDone { break }
+                        if let error = event.error { throw ClientError.provider(error) }
+                        if let block = event.blockReason {
+                            throw ClientError.provider("request blocked by provider (\(block))")
+                        }
+                        if let delta = event.text, !delta.isEmpty {
                             continuation.yield(.text(delta))
                         }
                     }

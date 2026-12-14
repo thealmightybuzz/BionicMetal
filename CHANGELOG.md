@@ -5,6 +5,32 @@ Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
 ## Unreleased
 
+## v0.22.1 — 2026-12-14
+### Changed
+- Streaming renders plain text and applies Markdown once a message completes,
+  so formatting cost no longer grows quadratically during a long reply.
+- Token estimates are cached per message and refreshed at most twice a second
+  for the message being streamed.
+- The transcript bitmap and texture are reused when their size is unchanged.
+- Tool and shell output is read in bounded chunks (64 KB per call).
+### Fixed
+- Transcript content was drawn above its intended position; short transcripts
+  now sit centred and tall ones start at the top margin.
+- The newest lines of a long transcript could be unreachable: the render window
+  is now bounded so every kept message fits the text texture.
+- Switching between sessions with the same message count could keep the previous
+  session's earlier messages on screen.
+- Two windows could open and overwrite the same session; a session now belongs
+  to one window, and a delayed save keeps its original workspace, session and
+  reasoning level.
+- A model-list refresh started in a previous workspace could replace the current
+  one, and a stopped run could still deliver a finished tool result.
+- SSH workspaces: the default `~` root now expands, symlinked paths can no
+  longer read, list or write outside the workspace, and writes are atomic and
+  leave the target untouched if encoding fails.
+- Provider errors (non-200 responses, error payloads, blocked requests) are
+  reported instead of ending in an empty reply marked as connected.
+
 ## v0.22.0 — 2026-12-14
 ### Changed
 - Project version numbering restarted at 0.22.0 while the app is pre-1.0.

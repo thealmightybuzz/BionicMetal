@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import Metal
 
 /// Headless verification modes:
@@ -60,6 +61,15 @@ enum SelfTest {
         let windowed = TranscriptBuilder.build(messages: bulk, tokenBudget: 200)
         let windowingOK = windowed.dropped > 0
             && windowed.attr.string.contains("earlier context trimmed")
+        // The character ceiling keeps every kept message inside the 4096 px text
+        // texture, so nothing rendered is silently invisible.
+        let charBulk = (0..<50).map { _ in
+            ChatModel.Message(role: .user, text: String(repeating: "x", count: 1_000))
+        }
+        let charWindowed = TranscriptBuilder.windowed(
+            messages: charBulk, tokenBudget: 10_000_000, characterBudget: 5_000)
+        let charBudgetOK = charWindowed.dropped > 0
+            && charWindowed.messages.reduce(0) { $0 + $1.text.count } <= 5_000
 
         // Built-in markdown viewer: workspace scan + render.
         let mdDir = FileManager.default.temporaryDirectory
@@ -111,6 +121,13 @@ enum SelfTest {
         }
         let toolParseOK = acc[0]?.0 == "list_dir" && acc[0]?.1 == "{\"path\":\".\"}"
 
+        // A single SSE parse must expose text, tool, error and done forms.
+        let errEvent = SSEParser.event(from: sseLine(["error": ["message": "quota exceeded"]]))
+        let doneEvent = SSEParser.event(from: "data: [DONE]")
+        let textEvent = SSEParser.event(from: sseLine(["choices": [["delta": ["content": "hi"]]]]))
+        let sseEventOK = errEvent?.error == "quota exceeded"
+            && doneEvent?.isDone == true && textEvent?.text == "hi"
+
         // Tool sandbox checks (temp workspace).
         let sandbox = FileManager.default.temporaryDirectory
             .appendingPathComponent("mb-selftest-\(UUID().uuidString.prefix(6))")
@@ -121,6 +138,17 @@ enum SelfTest {
         let read = tools.execute(name: "read_file", argumentsJSON: "{\"path\":\"a.txt\"}")
         let listed = tools.execute(name: "list_dir", argumentsJSON: "{}")
         let escape = tools.execute(name: "read_file", argumentsJSON: "{\"path\":\"../evil.txt\"}")
+        // Reads are bounded: a 70 KB file must not be buffered whole.
+        try? String(repeating: "a", count: 70_000)
+            .write(to: sandbox.appendingPathComponent("big.txt"), atomically: true,
+                   encoding: .utf8)
+        let bigRead = tools.execute(name: "read_file", argumentsJSON: "{\"path\":\"big.txt\"}")
+        let boundedReadOK: Bool
+        if case .ok(let text) = bigRead {
+            boundedReadOK = text.contains("(truncated)") && text.count < 70_000
+        } else {
+            boundedReadOK = false
+        }
         let shell = tools.execute(name: "run_shell",
                                   argumentsJSON: "{\"command\":\"echo shell-ok\"}")
         // Regression: >64KB output must not deadlock the timeout loop.
@@ -177,6 +205,8 @@ enum SelfTest {
                 var sumSq = 0.0
                 var blackPixels = 0
                 var brightPixels = 0
+                var inkTop = frame.height
+                var inkBottom = -1
                 for i in 0..<n {
                     let o = i * 4
                     let b = Double(frame.pixels[o])
@@ -187,8 +217,14 @@ enum SelfTest {
                     sum += lum
                     sumSq += lum * lum
                     if a > 200, lum < 10 { blackPixels += 1 }
-                    if lum > 140 { brightPixels += 1 }
+                    if lum > 140 {
+                        brightPixels += 1
+                        let y = i / frame.width
+                        inkTop = min(inkTop, y)
+                        inkBottom = max(inkBottom, y)
+                    }
                 }
+                let inkOK = inkBottom >= 0 && inkTop >= 12 && inkBottom <= frame.height - 12
                 let mean = sum / Double(n)
                 let variance = max(0.0, sumSq / Double(n) - mean * mean)
                 let blackFraction = Double(blackPixels) / Double(n)
@@ -214,14 +250,51 @@ enum SelfTest {
                     }
                     scrollAnchorOK = topBright > 200
                 }
+                // Orientation + placement: a red line above a blue line must render
+                // upright, centred, and inside the frame margins.
+                let probe = NSMutableAttributedString(
+                    string: "AAAA\n",
+                    attributes: [.font: NSFont.monospacedSystemFont(ofSize: 72, weight: .bold),
+                                 .foregroundColor: NSColor.red])
+                probe.append(NSAttributedString(
+                    string: "BBBB\n",
+                    attributes: [.font: NSFont.monospacedSystemFont(ofSize: 72, weight: .bold),
+                                 .foregroundColor: NSColor.blue]))
+                renderer.setTranscript(probe)
+                renderer.scrollToTop()
+                var orientationOK = false
+                var probeCentered = false
+                if let p = renderer.renderOffscreen(width: 256, height: 256) {
+                    func inkRow(_ y: Int) -> (r: Double, b: Double, count: Int) {
+                        var r = 0.0, b = 0.0, c = 0
+                        for x in 0..<p.width {
+                            let o = (y * p.width + x) * 4
+                            let rr = Double(p.pixels[o + 2])
+                            let bb = Double(p.pixels[o])
+                            if max(rr, bb) > 60 { r += rr; b += bb; c += 1 }
+                        }
+                        return (r, b, c)
+                    }
+                    let rows = (0..<p.height).filter { inkRow($0).count > 0 }
+                    if let topRow = rows.first, let bottomRow = rows.last {
+                        let top = inkRow(topRow)
+                        let bottom = inkRow(bottomRow)
+                        orientationOK = top.r > top.b && bottom.b > top.r
+                        let center = Double(topRow + bottomRow) / 2
+                        probeCentered = topRow >= 12 && bottomRow <= p.height - 12
+                            && abs(center - Double(p.height) / 2) <= 16
+                    }
+                }
                 renderer.scrollToTop()  // leave global state deterministic for later checks
 
                 let ok = variance > 1.0 && blackFraction > 0.50
+                    && orientationOK && probeCentered
                     && transcriptRenderOK && transcriptTextOK
                     && sseOK && mdOK && modelsOK
                     && toolsOK && escapeBlocked && toolParseOK && scrollAnchorOK
                     && shellOK && shellPipeOK && symlinkBlocked && geminiOK
                     && workspacesOK && urlOK && tokenOK && windowingOK && tokenizerOK
+                    && charBudgetOK && sseEventOK && boundedReadOK
                     && markdownViewerOK && memoryOK
                 report = [
                     "status": ok ? "ok" : "error",
@@ -235,7 +308,8 @@ enum SelfTest {
                     "bright_pixels": brightPixels,
                     "pipelines": ["solid_black", "coretext_quad"],
                     "shader_library": MetalPipelineCache.lastLibrarySource,
-                    "chat_core": ["sse_parser": sseOK, "markdown": mdOK,
+                    "chat_core": ["sse_parser": sseOK, "sse_event": sseEventOK,
+                                  "markdown": mdOK,
                                   "models_parse": modelsOK,
                                   "gemini_parse": geminiOK,
                                   "transcript_text": transcriptTextOK,
@@ -243,12 +317,19 @@ enum SelfTest {
                     "tools": ["sandbox_io": toolsOK, "escape_blocked": escapeBlocked,
                               "tool_stream_parse": toolParseOK,
                               "run_shell": shellOK, "shell_pipe_overflow": shellPipeOK,
+                              "bounded_read": boundedReadOK,
                               "symlink_escape_blocked": symlinkBlocked],
-                    "render_checks": ["scroll_anchor": scrollAnchorOK],
+                    "render_checks": ["scroll_anchor": scrollAnchorOK,
+                                      "ink_inside_margins": inkOK,
+                                      "orientation": orientationOK,
+                                      "probe_centered": probeCentered],
+                    "ink_bbox": ["top": inkTop, "bottom": inkBottom,
+                                 "canvas": frame.height],
                     "workspaces": ["link_parse": workspacesOK,
                                    "url_normalize": urlOK],
                     "token_budget": ["estimator": tokenOK,
                                      "windowing": windowingOK,
+                                     "character_budget": charBudgetOK,
                                      "tokenizer_loaded": tokenizerLoaded,
                                      "sample_tokens": sampleTokens],
                     "markdown_viewer": ["scan_and_render": markdownViewerOK],
@@ -375,9 +456,17 @@ enum SelfTest {
     /// `--ssh-test`: exercises the SSH workspace backend against localhost
     /// (requires key-based login to localhost).
     static func sshTest() -> Never {
+        // Exclusive per-run root: never reuse or remove a directory this test
+        // did not create itself.
         let root = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("mb-ssh-test")
-        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            .appendingPathComponent("mb-ssh-test-\(UUID().uuidString.prefix(8))".lowercased())
+        do {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        } catch {
+            emit(["status": "error", "stage": "create_root",
+                  "detail": error.localizedDescription])
+            exit(1)
+        }
         let config = SSHConfig(user: NSUserName(), host: "localhost", port: 22,
                                identity: "", root: root.path)
         let client = SSHClient(config: config)
@@ -394,6 +483,45 @@ enum SelfTest {
             checks["escape_blocked"] = (try? client.read("../outside.txt")) == nil
             let nested = try client.list("")
             checks["root_resolved"] = !nested.isEmpty
+
+            // The default root "~" must expand, not become a literal directory.
+            let tilde = SSHClient(config: SSHConfig(
+                user: NSUserName(), host: "localhost", port: 22,
+                identity: "", root: "~"))
+            if let expanded = try? tilde.resolvedRoot() {
+                checks["tilde_root"] = expanded ==
+                    FileManager.default.homeDirectoryForCurrentUser
+                        .resolvingSymlinksInPath().path
+            } else {
+                checks["tilde_root"] = false
+            }
+
+            // A final-component symlink must not expose files outside the root.
+            let outside = FileManager.default.temporaryDirectory
+                .appendingPathComponent("mb-ssh-outside-\(UUID().uuidString.prefix(8))".lowercased())
+            try? Data("secret".utf8).write(to: outside)
+            try? FileManager.default.createSymbolicLink(
+                at: root.appendingPathComponent("escape.txt"), withDestinationURL: outside)
+            checks["symlink_read_blocked"] = (try? client.read("escape.txt")) == nil
+            try? FileManager.default.createSymbolicLink(
+                at: root.appendingPathComponent("escape-dir"),
+                withDestinationURL: FileManager.default.temporaryDirectory)
+            checks["symlink_list_blocked"] = (try? client.list("escape-dir")) == nil
+
+            // Writing through a symlink that leaves the root must be refused and
+            // must leave the outside file untouched.
+            let writeTarget = FileManager.default.temporaryDirectory
+                .appendingPathComponent("mb-ssh-target-\(UUID().uuidString.prefix(8))".lowercased())
+            try? Data("original".utf8).write(to: writeTarget)
+            try? FileManager.default.createSymbolicLink(
+                at: root.appendingPathComponent("write-escape.txt"),
+                withDestinationURL: writeTarget)
+            checks["symlink_write_blocked"] =
+                (try? client.write("write-escape.txt", content: "hacked")) == nil
+            checks["symlink_write_preserved"] =
+                (try? String(contentsOf: writeTarget, encoding: .utf8)) == "original"
+            try? FileManager.default.removeItem(at: writeTarget)
+            try? FileManager.default.removeItem(at: outside)
         } catch {
             checks["error"] = false
             FileHandle.standardError.write(

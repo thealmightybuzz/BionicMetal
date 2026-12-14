@@ -57,11 +57,15 @@ final class LocalBackend: WorkspaceBackend, @unchecked Sendable {
     func read(path: String) -> ToolResult {
         do {
             let url = try resolve(path)
-            let data = try Data(contentsOf: url)
-            let capped = data.prefix(64 * 1024)
+            // Read at most cap+1 bytes instead of loading the whole file first.
+            let cap = 64 * 1024
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            let data = (try? handle.read(upToCount: cap + 1)) ?? Data()
+            let capped = data.prefix(cap)
             let text = String(data: capped, encoding: .utf8)
                 ?? String(decoding: capped, as: UTF8.self)
-            return .ok(data.count > capped.count ? text + "\n…(truncated)" : text)
+            return .ok(data.count > cap ? text + "\n…(truncated)" : text)
         } catch {
             return .error(error.localizedDescription)
         }
@@ -121,7 +125,17 @@ final class LocalBackend: WorkspaceBackend, @unchecked Sendable {
         let buffer = ShellBuffer()
         buffer.group.enter()
         DispatchQueue.global(qos: .utility).async {
-            buffer.data = pipe.fileHandleForReading.readDataToEndOfFile()
+            // Keep draining the pipe (so the child never blocks) while retaining
+            // at most 64 KiB + 1 of output.
+            let cap = 64 * 1024
+            let handle = pipe.fileHandleForReading
+            var kept = Data()
+            while let chunk = try? handle.read(upToCount: 16 * 1024), !chunk.isEmpty {
+                if kept.count <= cap {
+                    kept.append(chunk.prefix(cap + 1 - kept.count))
+                }
+            }
+            buffer.data = kept
             buffer.group.leave()
         }
         do {
