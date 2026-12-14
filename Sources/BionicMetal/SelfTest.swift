@@ -1,0 +1,583 @@
+import Foundation
+import Metal
+
+/// Headless verification modes:
+///   --selftest     render + chat core + tools checks (offline)
+///   --perf         render budget harness (120 frames @ 1024x768)
+///   --chat-ping    live SSE text round-trip against LM Studio
+///   --agent-ping   live tool-calling agent loop against LM Studio
+enum SelfTest {
+    static func run() -> Never {
+        let t0 = CFAbsoluteTimeGetCurrent()
+
+        // ---- pure logic checks ----
+        let sseLines = [
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Hello \"}}]}",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"world\"}}]}",
+            "data: [DONE]",
+        ]
+        let sseText = sseLines.compactMap { SSEParser.textDelta(from: $0) }.joined()
+        let sseOK = sseText == "Hello world" && SSEParser.isDone(sseLines[2])
+
+        // Cloud provider chunk parsing (Gemini SSE shape).
+        let gemLine = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hi\"}]}}]}"
+        let geminiOK = SSEParser.geminiTextDelta(from: gemLine) == "Hi"
+            && AppModel.parse("gemini:gemini-flash-lite-latest").0 == .gemini
+            && AppModel.parse("qwen3-14b-mlx").0 == .lmstudio
+
+        // Workspace discovery + URL normalization checks.
+        let linkFixture = """
+        {"peers":[
+          {"deviceIdentifier":"aaa","deviceName":"DeviceA","status":"connected","loadedModels":["m1"]},
+          {"deviceIdentifier":"bbb","deviceName":"DeviceB","status":"connected","loadedModels":["x"]},
+          {"deviceIdentifier":"ccc","deviceName":"OfflineBox","status":"disconnected","loadedModels":[]}
+        ]}
+        """
+        setenv("BIONIC_METAL_EXCLUDE_DEVICES", "deviceb", 1)
+        let parsedWS = WorkspaceStore.workspaces(fromLinkStatusJSON: Data(linkFixture.utf8))
+        unsetenv("BIONIC_METAL_EXCLUDE_DEVICES")
+        let workspacesOK = parsedWS.count == 1
+            && parsedWS[0].name == "DeviceA"
+            && parsedWS[0].kind == .linkDevice
+            && parsedWS[0].loadedModels == ["m1"]
+        let urlOK = WorkspaceStore.modelsURL(for: "http://h:1")?.absoluteString
+                == "http://h:1/v1/models"
+            && WorkspaceStore.modelsURL(for: "https://box/v1/")?.absoluteString
+                == "https://box/v1/models"
+            && WorkspaceStore.chatBase(for: "ftp://bad") == nil
+
+        // Token budget: real BPE tokenizer (loaded from the model's
+        // tokenizer.json) + message-level windowing.
+        TokenEstimator.prewarm()
+        let tokenizerLoaded = TokenEstimator.isTokenizerLoaded
+        let sampleTokens = TokenEstimator.estimate("hello world, this is a tokenizer check.")
+        // Works on machines without a local tokenizer file (heuristic fallback).
+        let tokenizerOK = sampleTokens > 2 && sampleTokens < 40
+        let tokenOK = TokenEstimator.estimate("hello world!") >= 2
+        let bulk = (0..<200).map { _ in
+            ChatModel.Message(role: .user, text: String(repeating: "word ", count: 40))
+        }
+        let windowed = TranscriptBuilder.build(messages: bulk, tokenBudget: 200)
+        let windowingOK = windowed.dropped > 0
+            && windowed.attr.string.contains("earlier context trimmed")
+
+        // Built-in markdown viewer: workspace scan + render.
+        let mdDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mb-md-\(UUID().uuidString.prefix(6))")
+        try? FileManager.default.createDirectory(at: mdDir, withIntermediateDirectories: true)
+        try? "## Viewer Test\n- item one\n".write(
+            to: mdDir.appendingPathComponent("notes.md"), atomically: true, encoding: .utf8)
+        let scanned = MarkdownLibrary.scanFiles(workspace: mdDir)
+        let renderedMD = scanned.first
+            .flatMap { try? String(contentsOf: $0.url, encoding: .utf8) }
+            .map { MarkdownRenderer.attributed(from: $0).string } ?? ""
+        let markdownViewerOK = scanned.count == 1 && renderedMD.contains("Viewer Test")
+            && renderedMD.contains("item one")
+        try? FileManager.default.removeItem(at: mdDir)
+
+        // Memory readout backing the bottom-right badge.
+        let footprintBytes = MemoryFootprint.currentBytes()
+        let memoryOK = footprintBytes > 1_000_000 && footprintBytes < 16_000_000_000
+
+        let md = MarkdownRenderer.attributed(
+            from: "# Title\n- bullet one\n```\nlet x = 1\n```\nbody text")
+        let mdText = md.string
+        let mdOK = mdText.contains("Title") && mdText.contains("bullet one")
+            && mdText.contains("let x = 1") && mdText.contains("body text")
+
+        let modelsJSON = "{\"data\":[{\"id\":\"qwen3-14b-mlx\"},{\"id\":\"text-embedding-x\"}]}"
+        let modelsOK = (try? JSONDecoder().decode(
+            LLMClient.ModelList.self, from: Data(modelsJSON.utf8)))?
+            .data.first?.id == "qwen3-14b-mlx"
+
+        // Tool-call argument fragment accumulation (fixture built via JSONSerialization).
+        func sseLine(_ obj: [String: Any]) -> String {
+            let data = try! JSONSerialization.data(withJSONObject: obj)
+            return "data: " + String(data: data, encoding: .utf8)!
+        }
+        let l1 = sseLine(["choices": [["delta": ["tool_calls": [[
+            "index": 0, "id": "call_1",
+            "function": ["name": "list_dir", "arguments": "{\"path\":"]]]]]]])
+        let l2 = sseLine(["choices": [["delta": ["tool_calls": [[
+            "index": 0, "function": ["arguments": "\".\"}"]]]]]]])
+        var acc: [Int: (String, String)] = [:]
+        for line in [l1, l2] {
+            for frag in SSEParser.toolFragments(from: line) {
+                var cur = acc[frag.index] ?? ("", "")
+                if let n = frag.name { cur.0 = n }
+                if let a = frag.arguments { cur.1 += a }
+                acc[frag.index] = cur
+            }
+        }
+        let toolParseOK = acc[0]?.0 == "list_dir" && acc[0]?.1 == "{\"path\":\".\"}"
+
+        // Tool sandbox checks (temp workspace).
+        let sandbox = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mb-selftest-\(UUID().uuidString.prefix(6))")
+        try? FileManager.default.createDirectory(at: sandbox, withIntermediateDirectories: true)
+        let tools = ToolRegistry(workspace: sandbox)
+        let wrote = tools.execute(name: "write_file",
+                                  argumentsJSON: "{\"path\":\"a.txt\",\"content\":\"hello\"}")
+        let read = tools.execute(name: "read_file", argumentsJSON: "{\"path\":\"a.txt\"}")
+        let listed = tools.execute(name: "list_dir", argumentsJSON: "{}")
+        let escape = tools.execute(name: "read_file", argumentsJSON: "{\"path\":\"../evil.txt\"}")
+        let shell = tools.execute(name: "run_shell",
+                                  argumentsJSON: "{\"command\":\"echo shell-ok\"}")
+        // Regression: >64KB output must not deadlock the timeout loop.
+        let bigShell = tools.execute(name: "run_shell", argumentsJSON:
+            "{\"command\":\"head -c 200000 /dev/zero | tr -c 'a' 'a'\"}")
+        // Regression: a symlink inside the workspace must not escape it.
+        let outside = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mb-outside-\(UUID().uuidString.prefix(4)).txt")
+        try? "secret".write(to: outside, atomically: true, encoding: .utf8)
+        let link = sandbox.appendingPathComponent("link")
+        try? FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+        let sym = tools.execute(name: "read_file", argumentsJSON: "{\"path\":\"link\"}")
+
+        var toolsOK = false
+        var escapeBlocked = false
+        var shellOK = false
+        var shellPipeOK = false
+        var symlinkBlocked = false
+        if case .ok(let s) = read { toolsOK = (s == "hello") }
+        if case .ok(let s) = listed { toolsOK = toolsOK && s.contains("a.txt") }
+        if case .ok(let s) = wrote { toolsOK = toolsOK && s.contains("wrote") }
+        if case .error = escape { escapeBlocked = true }
+        if case .ok(let s) = shell { shellOK = s.contains("shell-ok") && s.contains("exit 0") }
+        if case .ok(let s) = bigShell { shellPipeOK = s.count > 60_000 && s.contains("exit 0") }
+        if case .error = sym { symlinkBlocked = true }
+        try? FileManager.default.removeItem(at: outside)
+        try? FileManager.default.removeItem(at: sandbox)
+
+        // ---- GPU checks ----
+        var report: [String: Any] = ["status": "error"]
+        var transcriptTextOK = false
+        var transcriptRenderOK = false
+
+        if let device = MTLCreateSystemDefaultDevice(),
+           let renderer = MetalRenderer(device: device) {
+
+            let sample = TranscriptBuilder.build(messages: [
+                ChatModel.Message(role: .user, text: "# Hello\n- a\n- b"),
+                ChatModel.Message(role: .tool, text: "exit 0\nok",
+                                  toolCallId: "c1", toolName: "run_shell"),
+                ChatModel.Message(role: .assistant,
+                                  text: "```swift\nlet ok = true\n```\nDone."),
+            ]).attr
+            let sampleText = sample.string
+            transcriptTextOK = sampleText.contains("YOU") && sampleText.contains("ASSISTANT")
+                && sampleText.contains("TOOL") && sampleText.contains("let ok = true")
+
+            renderer.setTranscript(MarkdownRenderer.attributed(
+                from: "# Metal Bionic\n- alpha\n- beta\nbody text", baseSize: 64))
+
+            if let frame = renderer.renderOffscreen(width: 256, height: 256) {
+                let n = frame.width * frame.height
+                var sum = 0.0
+                var sumSq = 0.0
+                var blackPixels = 0
+                var brightPixels = 0
+                for i in 0..<n {
+                    let o = i * 4
+                    let b = Double(frame.pixels[o])
+                    let g = Double(frame.pixels[o + 1])
+                    let r = Double(frame.pixels[o + 2])
+                    let a = Double(frame.pixels[o + 3])
+                    let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                    sum += lum
+                    sumSq += lum * lum
+                    if a > 200, lum < 10 { blackPixels += 1 }
+                    if lum > 140 { brightPixels += 1 }
+                }
+                let mean = sum / Double(n)
+                let variance = max(0.0, sumSq / Double(n) - mean * mean)
+                let blackFraction = Double(blackPixels) / Double(n)
+                transcriptRenderOK = brightPixels > 100
+
+                // Scroll regression: tall content must anchor at the TOP at offset 0
+                // (auto-scroll normally follows the bottom; force top for the test).
+                renderer.setTranscript(MarkdownRenderer.attributed(
+                    from: String(repeating: "# Head\nline alpha beta gamma\n", count: 24),
+                    baseSize: 48))
+                renderer.scrollToTop()
+                var scrollAnchorOK = false
+                if let tall = renderer.renderOffscreen(width: 256, height: 256) {
+                    var topBright = 0
+                    for y in 0..<(tall.height / 2) {
+                        for x in 0..<tall.width {
+                            let o = (y * tall.width + x) * 4
+                            let lum = 0.2126 * Double(tall.pixels[o + 2])
+                                + 0.7152 * Double(tall.pixels[o + 1])
+                                + 0.0722 * Double(tall.pixels[o])
+                            if lum > 120 { topBright += 1 }
+                        }
+                    }
+                    scrollAnchorOK = topBright > 200
+                }
+                renderer.scrollToTop()  // leave global state deterministic for later checks
+
+                let ok = variance > 1.0 && blackFraction > 0.50
+                    && transcriptRenderOK && transcriptTextOK
+                    && sseOK && mdOK && modelsOK
+                    && toolsOK && escapeBlocked && toolParseOK && scrollAnchorOK
+                    && shellOK && shellPipeOK && symlinkBlocked && geminiOK
+                    && workspacesOK && urlOK && tokenOK && windowingOK && tokenizerOK
+                    && markdownViewerOK && memoryOK
+                report = [
+                    "status": ok ? "ok" : "error",
+                    "gpu": device.name,
+                    "render_ms": round(frame.renderMS * 100) / 100,
+                    "total_ms": round((CFAbsoluteTimeGetCurrent() - t0) * 1000 * 100) / 100,
+                    "pixels": n,
+                    "luminance_mean": round(mean * 100) / 100,
+                    "luminance_variance": round(variance * 100) / 100,
+                    "black_fraction": round(blackFraction * 1000) / 1000,
+                    "bright_pixels": brightPixels,
+                    "pipelines": ["solid_black", "coretext_quad"],
+                    "shader_library": MetalPipelineCache.lastLibrarySource,
+                    "chat_core": ["sse_parser": sseOK, "markdown": mdOK,
+                                  "models_parse": modelsOK,
+                                  "gemini_parse": geminiOK,
+                                  "transcript_text": transcriptTextOK,
+                                  "transcript_render": transcriptRenderOK],
+                    "tools": ["sandbox_io": toolsOK, "escape_blocked": escapeBlocked,
+                              "tool_stream_parse": toolParseOK,
+                              "run_shell": shellOK, "shell_pipe_overflow": shellPipeOK,
+                              "symlink_escape_blocked": symlinkBlocked],
+                    "render_checks": ["scroll_anchor": scrollAnchorOK],
+                    "workspaces": ["link_parse": workspacesOK,
+                                   "url_normalize": urlOK],
+                    "token_budget": ["estimator": tokenOK,
+                                     "windowing": windowingOK,
+                                     "tokenizer_loaded": tokenizerLoaded,
+                                     "sample_tokens": sampleTokens],
+                    "markdown_viewer": ["scan_and_render": markdownViewerOK],
+                    "memory_footprint_mb": Int(footprintBytes / 1_048_576),
+                ]
+            } else {
+                report["stage"] = "offscreen_render"
+            }
+        } else {
+            report["stage"] = "device_or_pipeline_creation"
+        }
+
+        emit(report)
+        exit((report["status"] as? String) == "ok" ? 0 : 1)
+    }
+
+    // MARK: - Perf harness
+
+    static func perf() -> Never {
+        var report: [String: Any] = ["status": "error"]
+        if let device = MTLCreateSystemDefaultDevice(),
+           let renderer = MetalRenderer(device: device) {
+            let block = "# Transcript sample\n- alpha\n- beta\n```swift\nlet x = 42\n```\n"
+            let big = String(repeating: block, count: 40)
+            renderer.setTranscript(MarkdownRenderer.attributed(from: big))
+            let (avg, p95) = renderer.runPerf(frames: 120, width: 1024, height: 768)
+            report = [
+                "status": avg < 8.0 ? "ok" : "error",
+                "frames": 120,
+                "size": "1024x768",
+                "avg_ms": round(avg * 100) / 100,
+                "p95_ms": round(p95 * 100) / 100,
+                "budget_note": "Target < 4 ms GPU/frame on Apple Silicon",
+                "gpu": device.name,
+            ]
+        }
+        emit(report)
+        exit((report["status"] as? String) == "ok" ? 0 : 1)
+    }
+
+    // MARK: - Live checks
+
+    /// `--skills`: lists installed Bionic skills with editable settings.
+    static func skillsReport() -> Never {
+        let skills = SkillStore.discover()
+        emit(["status": "ok", "count": skills.count,
+              "skills": skills.map {
+                  ["name": $0.name, "display": $0.displayName,
+                   "source": $0.source,
+                   "auto_invocation": !$0.disableModelInvocation,
+                   "user_invocable": $0.userInvocable,
+                   "config_files": $0.configFiles.map(\.name),
+                   "path": $0.id]
+              }])
+        exit(0)
+    }
+
+    /// `--skills-test`: front-matter toggle round-trip on a temp skill.
+    static func skillsTest() -> Never {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bm-skill-\(UUID().uuidString.prefix(6))")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appendingPathComponent("SKILL.md")
+        let original = "---\nname: demo\ndescription: \"demo skill\"\n---\n\n# Demo\nBody text.\n"
+        try? original.write(to: file, atomically: true, encoding: .utf8)
+        var ok = true
+        do {
+            var text = try String(contentsOf: file, encoding: .utf8)
+            text = SkillFrontMatter.set(text, key: "disable-model-invocation", value: "true")
+            text = SkillFrontMatter.set(text, key: "user-invocable", value: "false")
+            try text.write(to: file, atomically: true, encoding: .utf8)
+            let parsed = SkillFrontMatter.parse(text)
+            ok = SkillFrontMatter.bool(parsed.fields["disable-model-invocation"])
+                && parsed.fields["user-invocable"] == "false"
+                && parsed.fields["name"] == "demo"
+                && parsed.body.contains("Body text.")
+        } catch { ok = false }
+        try? FileManager.default.removeItem(at: dir)
+        emit(["status": ok ? "ok" : "error"])
+        exit(ok ? 0 : 1)
+    }
+
+    /// `--bionic-projects`: lists Bionic projects discovered on this machine.
+    static func bionicProjectsReport() -> Never {
+        let projects = BionicProjects.discover()
+        emit(["status": projects.isEmpty ? "empty" : "ok",
+              "count": projects.count,
+              "projects": projects.map {
+                  ["id": $0.id, "name": $0.name, "path": $0.workingDirectory.path]
+              }])
+        exit(0)
+    }
+
+    /// `--workspaces`: print the live workspace registry (local, custom remote,
+    /// LM Link devices; exclusions come from BIONIC_METAL_EXCLUDE_DEVICES).
+    static func listWorkspaces() -> Never {
+        final class Box { var items: [[String: Any]] = [] }
+        let box = Box()
+        let sem = DispatchSemaphore(value: 0)
+        Task {
+            let local = WorkspaceStore.localWorkspace()
+            let localProbe = await WorkspaceStore.probe(base: local.baseURL)
+            var items: [[String: Any]] = [["id": local.id, "name": local.name,
+                                           "kind": local.kind.rawValue,
+                                           "online": localProbe.online,
+                                           "models": localProbe.models]]
+            for ws in WorkspaceStore.customWorkspaces() {
+                let r = await WorkspaceStore.probe(base: ws.baseURL)
+                items.append(["id": ws.id, "name": ws.name, "kind": ws.kind.rawValue,
+                              "online": r.online, "models": r.models])
+            }
+            for ws in WorkspaceStore.discoverLinkDevices() {
+                items.append(["id": ws.id, "name": ws.name, "kind": ws.kind.rawValue,
+                              "online": true, "loaded": ws.loadedModels])
+            }
+            box.items = items
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + 20)
+        emit(["status": "ok", "workspaces": box.items])
+        exit(0)
+    }
+
+    /// `--ssh-test`: exercises the SSH workspace backend against localhost
+    /// (requires key-based login to localhost).
+    static func sshTest() -> Never {
+        let root = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("mb-ssh-test")
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let config = SSHConfig(user: NSUserName(), host: "localhost", port: 22,
+                               identity: "", root: root.path)
+        let client = SSHClient(config: config)
+        var checks: [String: Bool] = [:]
+        do {
+            try client.write("hello.txt", content: "hi from ssh")
+            checks["write"] = true
+            let text = try client.read("hello.txt")
+            checks["read"] = (text == "hi from ssh")
+            let list = try client.list("")
+            checks["list"] = list.contains { $0.name == "hello.txt" && !$0.isDir }
+            let run = try client.runCommand("echo remote-ok")
+            checks["run"] = run.1.contains("remote-ok")
+            checks["escape_blocked"] = (try? client.read("../outside.txt")) == nil
+            let nested = try client.list("")
+            checks["root_resolved"] = !nested.isEmpty
+        } catch {
+            checks["error"] = false
+            FileHandle.standardError.write(
+                Data("ssh error: \(error.localizedDescription)\n".utf8))
+        }
+        try? FileManager.default.removeItem(at: root)
+        let ok = !checks.isEmpty && checks.values.allSatisfy { $0 }
+        emit(["status": ok ? "ok" : "error", "checks": checks])
+        exit(ok ? 0 : 1)
+    }
+
+    /// `--shelltimeout`: verifies a timed-out shell command (and its
+    /// grandchildren) do not survive.
+    static func shellTimeout() -> Never {
+        setenv("BIONIC_METAL_SHELL_TIMEOUT", "1", 1)
+        let sandbox = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mb-shell-\(UUID().uuidString.prefix(6))")
+        try? FileManager.default.createDirectory(at: sandbox,
+                                                 withIntermediateDirectories: true)
+        let tools = ToolRegistry(workspace: sandbox)
+        let result = tools.execute(
+            name: "run_shell",
+            argumentsJSON: "{\"command\":\"sleep 60.123 & sleep 60.123\"}")
+        var timedOut = false
+        if case .error(let message) = result { timedOut = message.contains("timed out") }
+
+        // Any surviving `sleep 60.123` grandchild would match this pattern.
+        let pgrep = Process()
+        pgrep.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        pgrep.arguments = ["-f", "sleep 60.123"]
+        let pipe = Pipe()
+        pgrep.standardOutput = pipe
+        pgrep.standardError = FileHandle.nullDevice
+        var survivors = -1
+        if (try? pgrep.run()) != nil {
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            pgrep.waitUntilExit()
+            survivors = String(decoding: data, as: UTF8.self)
+                .split(whereSeparator: \.isNewline).count
+        }
+        try? FileManager.default.removeItem(at: sandbox)
+        let ok = timedOut && survivors == 0
+        emit(["status": ok ? "ok" : "error",
+              "timed_out": timedOut, "survivors": survivors])
+        exit(ok ? 0 : 1)
+    }
+
+    static func chatPing() -> Never {
+        // Accepts provider-qualified ids: "gemini:gemini-flash-lite-latest" or
+        // plain/legacy LM Studio ids like "qwen3-14b-mlx".
+        let raw = argValue(after: "--chat-ping") ?? "lmstudio:qwen3-14b-mlx"
+        let (provider, modelName) = AppModel.parse(raw)
+        let client = LLMClient(baseURL: URL(string: AppSettings.serverURLString())!)
+        final class Box { var text = ""; var error: String? }
+        let box = Box()
+        let sem = DispatchSemaphore(value: 0)
+        Task {
+            do {
+                let stream: AsyncThrowingStream<StreamEvent, Error>
+                if provider == .gemini {
+                    guard let key = ModelCatalog.resolveGeminiKey() else {
+                        throw NSError(domain: "BionicMetal", code: 3, userInfo:
+                            [NSLocalizedDescriptionKey: "Gemini API key missing"])
+                    }
+                    stream = client.streamGemini(
+                        model: modelName,
+                        messages: [.init(role: "user", content: "Reply with exactly: OK")],
+                        apiKey: key)
+                } else {
+                    stream = client.streamChat(
+                        model: modelName,
+                        messages: [.init(role: "user", content: "Reply with exactly: OK")])
+                }
+                for try await event in stream {
+                    if case .text(let d) = event {
+                        box.text += d
+                        if box.text.count > 200 { break }
+                    }
+                }
+            } catch { box.error = error.localizedDescription }
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + 120)
+        var report: [String: Any] = ["provider": provider.rawValue,
+                                     "model": modelName, "chars": box.text.count]
+        if let e = box.error { report["status"] = "error"; report["error"] = e }
+        else if box.text.isEmpty { report["status"] = "error"; report["error"] = "empty stream" }
+        else { report["status"] = "ok"; report["reply"] = String(box.text.prefix(200)) }
+        emit(report)
+        exit((report["status"] as? String) == "ok" ? 0 : 1)
+    }
+
+    static func agentPing() -> Never {
+        let model = argValue(after: "--agent-ping") ?? "qwen3-14b-mlx"
+        let client = LLMClient(baseURL: URL(string: "http://127.0.0.1:1234/v1")!)
+        let sandbox = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mb-agent-\(UUID().uuidString.prefix(6))")
+        try? FileManager.default.createDirectory(at: sandbox, withIntermediateDirectories: true)
+        try? "banana".write(to: sandbox.appendingPathComponent("note.txt"),
+                            atomically: true, encoding: .utf8)
+        let tools = ToolRegistry(workspace: sandbox)
+
+        final class Box {
+            var toolNames: [String] = []
+            var finalText = ""
+            var error: String?
+        }
+        let box = Box()
+        let sem = DispatchSemaphore(value: 0)
+        Task {
+            do {
+                var history: [ChatMessage] = [
+                    .init(role: "system",
+                          content: "You are a coding agent. Use the provided tools when "
+                              + "needed. The workspace root is '.'. Answer briefly."),
+                    .init(role: "user",
+                          content: "Use read_file to read note.txt, then reply with exactly "
+                              + "the file content."),
+                ]
+                for _ in 0..<3 {
+                    var text = ""
+                    var calls: [ToolCall] = []
+                    for try await event in client.streamChat(
+                        model: model, messages: history, tools: ToolRegistry.specs) {
+                        switch event {
+                        case .text(let d): text += d
+                        case .toolCalls(let c): calls = c
+                        }
+                    }
+                    if calls.isEmpty {
+                        box.finalText = text
+                        break
+                    }
+                    history.append(ChatMessage(role: "assistant", content: text,
+                                               toolCalls: calls))
+                    for c in calls {
+                        box.toolNames.append(c.name)
+                        let res = tools.execute(name: c.name,
+                                                argumentsJSON: c.arguments)
+                        history.append(ChatMessage(role: "tool", content: res.text,
+                                                   toolCallId: c.id))
+                    }
+                }
+            } catch { box.error = error.localizedDescription }
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + 240)
+        try? FileManager.default.removeItem(at: sandbox)
+
+        var report: [String: Any] = [
+            "model": model,
+            "tool_calls": box.toolNames,
+            "final_chars": box.finalText.count,
+        ]
+        if let e = box.error {
+            report["status"] = "error"
+            report["error"] = e
+        } else if box.toolNames.contains("read_file") && box.finalText.contains("banana") {
+            report["status"] = "ok"
+            report["final"] = String(box.finalText.prefix(300))
+        } else {
+            report["status"] = "error"
+            report["final"] = String(box.finalText.prefix(300))
+        }
+        emit(report)
+        exit((report["status"] as? String) == "ok" ? 0 : 1)
+    }
+
+    private static func argValue(after flag: String) -> String? {
+        let args = CommandLine.arguments
+        if let i = args.firstIndex(of: flag), i + 1 < args.count,
+           !args[i + 1].hasPrefix("--") {
+            return args[i + 1]
+        }
+        return nil
+    }
+
+    private static func emit(_ report: [String: Any]) {
+        if let data = try? JSONSerialization.data(
+            withJSONObject: report, options: [.sortedKeys, .prettyPrinted]),
+           let text = String(data: data, encoding: .utf8) {
+            print(text)
+        } else {
+            print("{\"status\":\"error\",\"stage\":\"report_serialization\"}")
+        }
+    }
+}

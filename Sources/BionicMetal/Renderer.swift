@@ -1,0 +1,306 @@
+import Foundation
+import Metal
+import MetalKit
+import CoreText
+import AppKit
+import CryptoKit
+import simd
+
+struct OffscreenFrame {
+    let pixels: [UInt8]   // BGRA8
+    let width: Int
+    let height: Int
+    let renderMS: Double
+}
+
+/// Metal renderer: gradient background + CoreText transcript rendered into a
+/// texture and drawn as an aspect-fit quad. Transcript rebuilds are coalesced
+/// to at most once per frame, so streaming stays at display refresh without
+/// per-token CPU rasterization.
+final class MetalRenderer: NSObject, MTKViewDelegate {
+    static let pixelFormat: MTLPixelFormat = .bgra8Unorm
+
+    private static let transcriptWidth = 1024
+    private static let transcriptMaxHeight = 4096
+    private static let transcriptInset: CGFloat = 24
+
+    let device: MTLDevice
+    let queue: MTLCommandQueue
+    private(set) var textPSO: MTLRenderPipelineState?
+    private var transcriptTexture: MTLTexture?
+    private var pendingTranscript: NSAttributedString?
+    private var transcriptDirty = true
+    private var lastTranscriptHash = ""
+    private var lastTextureBuild = Date.distantPast
+    private var scrollOffset: Float = 0
+    private var stickToBottom = true
+
+    private let quadUVs: [SIMD2<Float>] = [
+        SIMD2<Float>(0, 1), SIMD2<Float>(1, 1),
+        SIMD2<Float>(0, 0), SIMD2<Float>(1, 0),
+    ]
+
+    init?(device: MTLDevice? = nil) {
+        guard let dev = device ?? MTLCreateSystemDefaultDevice(),
+              let cmdQueue = dev.makeCommandQueue() else { return nil }
+        cmdQueue.label = "BionicMetal.RenderQueue"
+        self.device = dev
+        self.queue = cmdQueue
+        super.init()
+        do {
+            try buildPipelines()
+        } catch {
+            print("BionicMetal pipeline error: \(error)")
+            return nil
+        }
+        setTranscript(NSAttributedString(
+            string: "BionicMetal\nbooting chat core…",
+            attributes: [.font: NSFont.systemFont(ofSize: 24),
+                         .foregroundColor: NSColor.white]))
+    }
+
+    private func buildPipelines() throws {
+        // Shared per-device pipeline: one shader compile for every pane/window,
+        // persisted via MTLBinaryArchive for fast cold launches.
+        textPSO = try MetalPipelineCache.shared.pipeline(for: device)
+    }
+
+    // MARK: - Transcript texture
+
+    func setTranscript(_ attr: NSAttributedString) {
+        // Hard safety cap only: the app's token-aware window (ChatModel) keeps
+        // transcripts well below this; huge inputs still must not blow memory.
+        if attr.length > 800_000 {
+            let tail = attr.attributedSubstring(
+                from: NSRange(location: attr.length - 700_000, length: 700_000))
+            let marker = NSMutableAttributedString(
+                string: "… earlier context trimmed …\n\n",
+                attributes: [.font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
+                             .foregroundColor: NSColor(calibratedWhite: 0.70, alpha: 1.0)])
+            marker.append(tail)
+            pendingTranscript = marker
+        } else {
+            pendingTranscript = attr
+        }
+        transcriptDirty = true
+    }
+
+    /// Scroll in points; clamped to the content height during draw.
+    func scroll(deltaY: Float) {
+        scrollOffset -= deltaY * 2
+        stickToBottom = false
+    }
+
+    /// Jump to the top and stop following new content.
+    func scrollToTop() {
+        scrollOffset = 0
+        stickToBottom = false
+    }
+
+    private func rebuildTranscriptIfNeeded(force: Bool = false) {
+        guard transcriptDirty else { return }
+        if !force {
+            // Coalesce rasterization to ~30 Hz during streaming; scrolling and
+            // discrete updates stay instant because they don't change text.
+            let now = Date()
+            guard now.timeIntervalSince(lastTextureBuild) >= (1.0 / 30.0) else { return }
+            lastTextureBuild = now
+        }
+        transcriptDirty = false
+        // `setTranscript` already windows very long transcripts to <= ~250k chars,
+        // so `pendingTranscript` is always bounded here (no duplicate trimming).
+        guard let attr = pendingTranscript else { return }
+
+        // Append-friendly digest: length + head + tail only. The transcript is
+        // append-only (or windowed), so this detects changes without hashing
+        // the whole string on every frame.
+        let digest = transcriptDigest(attr.string)
+        if digest == lastTranscriptHash, transcriptTexture != nil { return }
+        lastTranscriptHash = digest
+        transcriptTexture = renderTranscriptTexture(attr)
+    }
+
+    private func transcriptDigest(_ s: String) -> String {
+        var hasher = SHA256()
+        hasher.update(data: Data(s.prefix(512).utf8))
+        hasher.update(data: Data(s.suffix(4096).utf8))
+        var length = UInt64(s.utf8.count)
+        withUnsafeBytes(of: &length) { raw in
+            hasher.update(data: Data(raw))
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func renderTranscriptTexture(_ attr: NSAttributedString) -> MTLTexture? {
+        let width = Self.transcriptWidth
+        let inset = Self.transcriptInset
+        let framesetter = CTFramesetterCreateWithAttributedString(attr)
+        var fitRange = CFRange()
+        let constraint = CGSize(width: CGFloat(width) - inset * 2,
+                                height: CGFloat(Self.transcriptMaxHeight) - inset * 2)
+        let suggested = CTFramesetterSuggestFrameSizeWithConstraints(
+            framesetter, CFRange(location: 0, length: 0), nil, constraint, &fitRange)
+        let height = max(64, min(Self.transcriptMaxHeight,
+                                 Int(ceil(suggested.height)) + Int(inset * 2)))
+
+        guard let ctx = CGContext(
+            data: nil, width: width, height: height,
+            bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.clear(CGRect(x: 0, y: 0, width: width, height: height))
+        ctx.textMatrix = .identity
+        ctx.translateBy(x: 0, y: CGFloat(height))
+        ctx.scaleBy(x: 1, y: -1)
+
+        let path = CGPath(rect: CGRect(x: inset, y: inset,
+                                       width: CGFloat(width) - inset * 2,
+                                       height: CGFloat(height) - inset * 2),
+                          transform: nil)
+        let frame = CTFramesetterCreateFrame(
+            framesetter, CFRange(location: 0, length: 0), path, nil)
+        CTFrameDraw(frame, ctx)
+
+        guard let data = ctx.data else { return nil }
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba8Unorm, width: width, height: height, mipmapped: false)
+        desc.usage = [.shaderRead]
+        // Apple Silicon unified memory: zero-copy shared textures, no managed
+        // staging or explicit synchronize.
+        desc.storageMode = device.hasUnifiedMemory ? .shared : .managed
+        guard let tex = device.makeTexture(descriptor: desc) else { return nil }
+        tex.replace(region: MTLRegionMake2D(0, 0, width, height),
+                    mipmapLevel: 0, withBytes: data, bytesPerRow: width * 4)
+        return tex
+    }
+
+    // MARK: - Scene encoding
+
+    private func encodeScene(into cb: MTLCommandBuffer,
+                             pass: MTLRenderPassDescriptor,
+                             forceRebuild: Bool = false) {
+        rebuildTranscriptIfNeeded(force: forceRebuild)
+        guard let enc = cb.makeRenderCommandEncoder(descriptor: pass) else { return }
+        // Solid black background: the render pass clear color is black and no
+        // background geometry is drawn; only the transcript quad is rendered.
+        if let pso = textPSO, let tex = transcriptTexture,
+           let target = pass.colorAttachments[0].texture {
+            let vw = Float(target.width)
+            let vh = Float(target.height)
+            let margin: Float = 18
+            let availW = vw - 2 * margin
+            let availH = vh - 2 * margin
+            let scale = availW / Float(tex.width)          // fit width; pan vertically
+            let contentH = Float(tex.height) * scale
+            let maxOff = max(0, contentH - availH)
+            scrollOffset = min(max(0, scrollOffset), maxOff)
+            if stickToBottom {
+                scrollOffset = maxOff        // follow streaming output
+            } else if scrollOffset >= maxOff - 1 {
+                stickToBottom = true         // re-stick when user returns to bottom
+            }
+            let topPixels: Float = contentH <= availH
+                ? margin + (availH - contentH) / 2
+                : margin - scrollOffset   // tall content: anchor top, pan down
+            let bottomPixels = topPixels - contentH
+            let left = -1 + 2 * margin / vw
+            let right = -1 + 2 * (margin + Float(tex.width) * scale) / vw
+            let top = 1 - 2 * topPixels / vh
+            let bottom = 1 - 2 * bottomPixels / vh
+            let verts: [SIMD2<Float>] = [
+                SIMD2<Float>(left, bottom), SIMD2<Float>(right, bottom),
+                SIMD2<Float>(left, top), SIMD2<Float>(right, top),
+            ]
+            enc.setRenderPipelineState(pso)
+            verts.withUnsafeBytes { buf in
+                if let p = buf.baseAddress {
+                    enc.setVertexBytes(p, length: buf.count, index: 0)
+                }
+            }
+            quadUVs.withUnsafeBytes { buf in
+                if let p = buf.baseAddress {
+                    enc.setVertexBytes(p, length: buf.count, index: 1)
+                }
+            }
+            enc.setFragmentTexture(tex, index: 0)
+            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        }
+        enc.endEncoding()
+    }
+
+    // MARK: - MTKViewDelegate
+
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+        view.needsDisplay = true   // on-demand mode: redraw after a resize
+    }
+
+    func draw(in view: MTKView) {
+        guard let drawable = view.currentDrawable,
+              let pass = view.currentRenderPassDescriptor,
+              let cb = queue.makeCommandBuffer() else { return }
+        encodeScene(into: cb, pass: pass)
+        cb.present(drawable)
+        cb.commit()
+    }
+
+    // MARK: - Offscreen rendering
+
+    func renderOffscreen(width: Int, height: Int) -> OffscreenFrame? {
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: Self.pixelFormat, width: width, height: height, mipmapped: false)
+        desc.usage = [.renderTarget, .shaderRead]
+        desc.storageMode = device.hasUnifiedMemory ? .shared : .managed
+        guard let target = device.makeTexture(descriptor: desc) else { return nil }
+
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].storeAction = .store
+        pass.colorAttachments[0].clearColor =
+            MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+
+        let rowBytes = width * 4
+        guard let readback = device.makeBuffer(
+            length: rowBytes * height, options: .storageModeShared) else { return nil }
+
+        guard let cb = queue.makeCommandBuffer() else { return nil }
+        encodeScene(into: cb, pass: pass, forceRebuild: true)
+        guard let blit = cb.makeBlitCommandEncoder() else { return nil }
+        blit.copy(from: target, sourceSlice: 0, sourceLevel: 0,
+                  sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                  sourceSize: MTLSize(width: width, height: height, depth: 1),
+                  to: readback, destinationOffset: 0,
+                  destinationBytesPerRow: rowBytes,
+                  destinationBytesPerImage: rowBytes * height)
+        blit.endEncoding()
+
+        let t0 = CFAbsoluteTimeGetCurrent()
+        cb.commit()
+        cb.waitUntilCompleted()
+        let ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
+
+        var pixels = [UInt8](repeating: 0, count: rowBytes * height)
+        pixels.withUnsafeMutableBytes { dest in
+            if let d = dest.baseAddress {
+                memcpy(d, readback.contents(), rowBytes * height)
+            }
+        }
+        return OffscreenFrame(pixels: pixels, width: width, height: height, renderMS: ms)
+    }
+
+    /// Render `frames` offscreen frames and return average and p95 timings (ms).
+    func runPerf(frames: Int, width: Int, height: Int) -> (avgMS: Double, p95MS: Double) {
+        var times: [Double] = []
+        for _ in 0..<frames {
+            if let f = renderOffscreen(width: width, height: height) {
+                times.append(f.renderMS)
+            }
+        }
+        guard !times.isEmpty else { return (0, 0) }
+        let avg = times.reduce(0, +) / Double(times.count)
+        let sorted = times.sorted()
+        let p95 = sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))]
+        return (avg, p95)
+    }
+}

@@ -4,8 +4,7 @@
 .bionic-metal/
 .metal-bionic/
 BionicMetal.app/
-BionicMetal
+/BionicMetal
 default.metallib
 *.zip
 config.json
-docs/perf/*.png
