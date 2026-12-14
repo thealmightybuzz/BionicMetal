@@ -453,6 +453,144 @@ enum SelfTest {
         exit(0)
     }
 
+    /// `--ws-state`: prints the workspace registry exactly as the running app
+    /// builds it from this machine's preferences.
+    static func workspaceState() -> Never {
+        final class Box: @unchecked Sendable {
+            var done = false
+            var payload: [String: Any] = [:]
+        }
+        let box = Box()
+        Task { @MainActor in
+            let model = ChatModel()
+            await model.refreshWorkspaces()
+            box.payload["workspaces"] = model.workspaces.map {
+                ["id": $0.id, "name": $0.name, "kind": $0.kind.rawValue,
+                 "subtitle": $0.subtitle]
+            }
+            box.payload["active"] = model.activeWorkspaceID
+            box.payload["active_name"] = model.activeWorkspace.name
+            box.payload["tools_enabled"] = model.toolsEnabled
+            box.payload["session"] = model.currentSessionId
+            box.payload["stored"] = WorkspaceStore.activeID()
+            box.payload["custom_count"] = WorkspaceStore.customWorkspaces().count
+            box.done = true
+        }
+        let deadline = Date().addingTimeInterval(20)
+        while !box.done, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        emit(box.payload.merging(["status": box.done ? "ok" : "timeout"]) { $1 })
+        exit(0)
+    }
+
+    /// `--ws-switch-test`: switches a live chat model between a linked device
+    /// and This Mac, including two panes sharing one workspace.
+    static func workspaceSwitchTest() -> Never {
+        let temp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mb-ws-switch-\(UUID().uuidString.prefix(6))")
+        try? FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        setenv("BIONIC_METAL_WORKSPACE", temp.path, 1)
+
+        let link = Workspace(id: "link-testdevice", name: "TestDevice", kind: .linkDevice,
+                             baseURL: "", deviceIdentifier: "testdevice",
+                             loadedModels: ["m"], online: true, modelCount: nil)
+        let previousLinks = WorkspaceStore.cachedLinkWorkspaces()
+        let previousActive = WorkspaceStore.activeID()
+        WorkspaceStore.saveCachedLinkWorkspaces([link])
+        WorkspaceStore.setActiveID("link-testdevice")
+
+        final class Box: @unchecked Sendable {
+            var done = false
+            var checks: [String: Bool] = [:]
+            var detail: [String: Any] = [:]
+        }
+        let box = Box()
+
+        Task { @MainActor in
+            var c: [String: Bool] = [:]
+            let paneA = ChatModel()
+            let paneB = ChatModel()
+
+            paneA.switchWorkspace("link-testdevice")
+            c["switch_to_link"] = paneA.activeWorkspaceID == "link-testdevice"
+            c["link_tools_off"] = !paneA.toolsEnabled
+
+            paneA.switchWorkspace("local")
+            c["switch_to_this_mac"] = paneA.activeWorkspaceID == "local"
+            c["chip_this_mac"] = paneA.activeWorkspace.name == "This Mac"
+            c["persisted_this_mac"] = WorkspaceStore.activeID() == "local"
+            c["tools_on_for_local"] = paneA.toolsEnabled
+            c["local_has_session"] = !paneA.currentSessionId.isEmpty
+            c["local_has_transcript"] = paneA.transcript.length > 0
+            box.detail["paneA"] = ["id": paneA.activeWorkspaceID,
+                                   "name": paneA.activeWorkspace.name,
+                                   "session": paneA.currentSessionId,
+                                   "status": paneA.status]
+
+            // Second pane (split view) returns from the link device to This Mac
+            // while the first pane holds a local session open.
+            paneB.switchWorkspace("link-testdevice")
+            paneB.switchWorkspace("local")
+            c["paneB_switched"] = paneB.activeWorkspaceID == "local"
+            c["paneB_has_session"] = !paneB.currentSessionId.isEmpty
+            c["paneB_has_transcript"] = paneB.transcript.length > 0
+            c["paneB_not_blank"] = paneB.messages.count > 0 || paneB.transcript.length > 0
+            box.detail["paneB"] = ["id": paneB.activeWorkspaceID,
+                                   "session": paneB.currentSessionId,
+                                   "status": paneB.status,
+                                   "messages": paneB.messages.count]
+
+            // And back again, in the same pane.
+            paneA.switchWorkspace("link-testdevice")
+            paneA.switchWorkspace("local")
+            c["roundtrip"] = paneA.activeWorkspaceID == "local"
+                && !paneA.currentSessionId.isEmpty
+
+            // A single pane must survive repeated remote → This Mac round trips.
+            var repeats = true
+            for _ in 0..<3 {
+                paneA.switchWorkspace("link-testdevice")
+                paneA.switchWorkspace("local")
+                if paneA.activeWorkspaceID != "local" || paneA.currentSessionId.isEmpty {
+                    repeats = false
+                }
+            }
+            c["repeated_roundtrips"] = repeats
+
+            // Two windows trading places: whoever returns second must still get
+            // a usable session instead of an empty pane.
+            paneA.switchWorkspace("link-testdevice")
+            paneB.switchWorkspace("local")
+            paneA.switchWorkspace("local")
+            c["traded_back_has_session"] = !paneA.currentSessionId.isEmpty
+            c["traded_back_has_transcript"] = paneA.transcript.length > 0
+            c["traded_back_not_blank"] = paneA.messages.count > 0
+                || paneA.transcript.length > 0
+            box.detail["traded"] = ["id": paneA.activeWorkspaceID,
+                                    "session": paneA.currentSessionId,
+                                    "status": paneA.status,
+                                    "transcript": paneA.transcript.length]
+
+            box.checks = c
+            box.done = true
+        }
+
+        let deadline = Date().addingTimeInterval(30)
+        while !box.done, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+
+        WorkspaceStore.saveCachedLinkWorkspaces(previousLinks)
+        WorkspaceStore.setActiveID(previousActive)
+        try? FileManager.default.removeItem(at: temp)
+
+        let ok = box.done && box.checks.values.allSatisfy { $0 }
+        emit(["status": ok ? "ok" : "error", "checks": box.checks,
+              "detail": box.detail, "finished": box.done])
+        exit(ok ? 0 : 1)
+    }
+
     /// `--ssh-test`: exercises the SSH workspace backend against localhost
     /// (requires key-based login to localhost).
     static func sshTest() -> Never {

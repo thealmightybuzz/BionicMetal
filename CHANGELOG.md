@@ -4,9 +4,22 @@ All notable changes to BionicMetal are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
 ## Unreleased
+
+## v0.22.2 — 2026-12-14
 ### Added
 - `scripts/make_dmg.sh` builds a drag-to-Applications disk image from the
   packaged app bundle.
+### Fixed
+- Switching back to This Mac (or any workspace whose newest session is open in
+  another window or pane) could leave the window empty. A window now opens the
+  newest session it can own, or starts a fresh one, so the workspace always has
+  content after switching.
+- A session file that is missing or unreadable now starts a new session instead
+  of presenting an empty workspace.
+- Tokens from a run that was stopped, or left behind by a workspace switch, can
+  no longer appear in the conversation you switched to.
+- A wrongly typed saved-workspace preference no longer hides your remote
+  workspaces.
 
 ## v0.22.1 — 2026-12-14
 ### Changed

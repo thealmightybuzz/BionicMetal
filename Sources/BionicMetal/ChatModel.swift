@@ -191,25 +191,16 @@ final class ChatModel: ObservableObject {
         migrateLegacyBaseDirectoryIfNeeded()
         migrateLegacySessionsIfNeeded()
         loadIndex()
-        if let first = sessions.first, !isClaimedByOther("\(activeWorkspaceID)/\(first.id)") {
-            loadSession(id: first.id)
+        if !sessions.isEmpty {
+            loadAvailableSession()
         } else if activeWorkspaceID != "local" {
             // Selected remote workspace has no history here; prefer the local
             // workspace's existing sessions instead of showing an empty pane.
             let localEntries = sessionEntries(workspaceID: "local")
-            if let firstLocal = localEntries.first,
-               !isClaimedByOther("local/\(firstLocal.id)") {
-                activeWorkspaceID = "local"
-                WorkspaceStore.setActiveID("local")
-                sessions = localEntries
-                loadSession(id: firstLocal.id)
-            } else {
-                // No history anywhere: start fresh under the LOCAL workspace so
-                // the app never opens an empty remote pane.
-                activeWorkspaceID = "local"
-                WorkspaceStore.setActiveID("local")
-                newSession()
-            }
+            activeWorkspaceID = "local"
+            WorkspaceStore.setActiveID("local")
+            sessions = localEntries
+            loadAvailableSession()
         } else {
             newSession()
         }
@@ -230,11 +221,7 @@ final class ChatModel: ObservableObject {
         migrateLegacyBaseDirectoryIfNeeded()
         migrateLegacySessionsIfNeeded()
         loadIndex()
-        if let first = sessions.first, !isClaimedByOther("\(activeWorkspaceID)/\(first.id)") {
-            loadSession(id: first.id)
-        } else {
-            newSession()
-        }
+        loadAvailableSession()
         refreshTranscript()
         status = "workspace folder: \(target.path)"
     }
@@ -321,11 +308,7 @@ final class ChatModel: ObservableObject {
         selectedModel = ""
         messages = []
         loadIndex()
-        if let first = sessions.first {
-            loadSession(id: first.id)
-        } else {
-            newSession()
-        }
+        loadAvailableSession()
         switch ws.kind {
         case .remoteHTTP:
             if let base = WorkspaceStore.chatBase(for: ws.baseURL),
@@ -538,7 +521,7 @@ final class ChatModel: ObservableObject {
             var rounds = 0
             while rounds < 8 && !Task.isCancelled {
                 rounds += 1
-                let calls = await self.streamOnce(modelId: modelId)
+                let calls = await self.streamOnce(modelId: modelId, token: token)
                 if Task.isCancelled || calls.isEmpty { break }
                 for call in calls {
                     if Task.isCancelled { break }
@@ -581,8 +564,9 @@ final class ChatModel: ObservableObject {
         }
     }
 
-    private func streamOnce(modelId: String) async -> [ToolCall] {
+    private func streamOnce(modelId: String, token: UUID) async -> [ToolCall] {
         let (provider, modelName) = AppModel.parse(modelId)
+        guard token == runToken else { return [] }
         messages.append(Message(role: .assistant, text: ""))
         refreshTranscript()
         var calls: [ToolCall] = []
@@ -607,6 +591,9 @@ final class ChatModel: ObservableObject {
             var pendingText = ""
             var lastFlush = Date.distantPast
             for try await event in stream {
+                // A workspace switch or Stop invalidates this run: never append
+                // its tokens to whatever conversation is current now.
+                guard token == runToken, !Task.isCancelled else { return [] }
                 switch event {
                 case .text(let delta):
                     pendingText += delta
@@ -630,12 +617,14 @@ final class ChatModel: ObservableObject {
                 refreshTranscript()
             }
         } catch {
+            guard token == runToken else { return [] }
             status = "error: \(error.localizedDescription)"
             if let last = messages.last, last.role == .assistant, last.text.isEmpty {
                 messages.removeLast()
             }
             return []
         }
+        guard token == runToken else { return [] }
         if let last = messages.indices.last {
             if calls.isEmpty && messages[last].text.isEmpty {
                 messages.removeLast()
@@ -646,6 +635,7 @@ final class ChatModel: ObservableObject {
                 }
             }
         }
+        guard token == runToken else { return [] }
         refreshTranscript()
         return calls
     }
@@ -780,7 +770,12 @@ final class ChatModel: ObservableObject {
         let url = sessionsDir.appendingPathComponent(id + ".json")
         guard let data = try? Data(contentsOf: url),
               let stored = try? JSONDecoder().decode(StoredSession.self, from: data) else {
+            // Missing or unreadable history must not present an empty workspace:
+            // open a fresh session instead of a blank pane.
             messages = []
+            currentSessionId = ""
+            status = "session \(id) could not be opened — started a new session"
+            newSession()
             return
         }
         messages = stored.messages.map {
@@ -799,6 +794,19 @@ final class ChatModel: ObservableObject {
     private func isClaimedByOther(_ key: String) -> Bool {
         if let holder = Self.sessionClaims[key]?.owner, holder !== self { return true }
         return false
+    }
+
+    /// Loads the newest session this window can actually own. Sessions held by
+    /// another window are skipped, and a fresh one is created if none is free,
+    /// so switching workspaces never leaves the pane blank.
+    private func loadAvailableSession() {
+        let prefix = activeWorkspaceID + "/"
+        if let first = sessions.first(where: { !isClaimedByOther(prefix + $0.id) }) {
+            loadSession(id: first.id)
+        }
+        if currentSessionId.isEmpty {
+            newSession()
+        }
     }
 
     /// Takes exclusive ownership of a session file for this window.

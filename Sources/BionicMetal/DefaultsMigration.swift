@@ -26,6 +26,11 @@ enum DefaultsMigration {
                 for domain in legacyDomains {
                     guard let legacy = UserDefaults(suiteName: domain),
                           let value = legacy.object(forKey: pair.legacy) else { continue }
+                    // Only migrate values with the expected type (older builds
+                    // wrote a count into one of these keys).
+                    if pair.current.hasSuffix("CustomWorkspaces"), !(value is Data) {
+                        continue
+                    }
                     current.set(value, forKey: pair.current)
                     migrated = true
                     break

@@ -81,6 +81,12 @@ enum WorkspaceStore {
     }
 
     static func customWorkspaces() -> [Workspace] {
+        // A stale, wrong-typed value must not hide the list or break any future
+        // save; clear it and carry on.
+        if UserDefaults.standard.object(forKey: customKey) != nil,
+           UserDefaults.standard.data(forKey: customKey) == nil {
+            UserDefaults.standard.removeObject(forKey: customKey)
+        }
         var data = UserDefaults.standard.data(forKey: customKey)
         if data == nil, let legacy = UserDefaults.standard.data(forKey: legacyCustomKey) {
             data = legacy
