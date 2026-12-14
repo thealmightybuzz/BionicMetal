@@ -370,6 +370,37 @@ enum SelfTest {
         exit((report["status"] as? String) == "ok" ? 0 : 1)
     }
 
+    // MARK: - UI state
+
+    /// `--ui-test`: pure checks for split geometry and status classification.
+    static func uiTest() -> Never {
+        var checks: [String: Bool] = [:]
+        checks["split_center"] = abs(SplitGeometry.fraction(
+            starting: 0.5, translation: 100, totalWidth: 1_000) - 0.6) < 0.0001
+        checks["split_clamp_low"] = SplitGeometry.fraction(
+            starting: 0.5, translation: -10_000, totalWidth: 1_000) == 0.25
+        checks["split_clamp_high"] = SplitGeometry.fraction(
+            starting: 0.5, translation: 10_000, totalWidth: 1_000) == 0.75
+        checks["split_zero_width"] = SplitGeometry.fraction(
+            starting: 0.5, translation: 100, totalWidth: 0) == 0.5
+        checks["status_ready"] = ChatStatusClassifier.activity(
+            isStreaming: false, hasApproval: false, status: "connected") == .ready
+        checks["status_connecting"] = ChatStatusClassifier.activity(
+            isStreaming: false, hasApproval: false, status: "connecting…") == .connecting
+        checks["status_thinking"] = ChatStatusClassifier.activity(
+            isStreaming: true, hasApproval: false, status: "thinking…") == .thinking
+        checks["status_approval"] = ChatStatusClassifier.activity(
+            isStreaming: true, hasApproval: true, status: "waiting") == .approval
+        checks["status_error"] = ChatStatusClassifier.activity(
+            isStreaming: false, hasApproval: false, status: "error: unavailable") == .error
+        checks["status_offline"] = ChatStatusClassifier.activity(
+            isStreaming: false, hasApproval: false,
+            status: "LM Studio offline — cloud models only") == .offline
+        let ok = checks.values.allSatisfy { $0 }
+        emit(["status": ok ? "ok" : "error", "checks": checks])
+        exit(ok ? 0 : 1)
+    }
+
     // MARK: - Local model server
 
     /// `--model-server-test`: offline checks for lms parsing, source identity,
@@ -514,6 +545,9 @@ enum SelfTest {
             && linkLabel.contains("LM Link · Studio")
             && remoteLabel.contains("Remote endpoint · Mac")
             && !unknownLabel.contains("This Mac")
+        checks["port_format"] = TechnicalFormat.port(1234) == "1234"
+            && !TechnicalFormat.port(1234).contains(",")
+        checks["count_format"] = TechnicalFormat.count(1234) == "1234"
 
         let ok = !checks.isEmpty && checks.values.allSatisfy { $0 }
         emit(["status": ok ? "ok" : "error", "checks": checks])

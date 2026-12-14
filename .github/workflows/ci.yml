@@ -28,5 +28,8 @@ jobs:
       - name: Verify local model server logic
         run: .build/debug/BionicMetal --model-server-test
 
+      - name: Verify UI state logic
+        run: .build/debug/BionicMetal --ui-test
+
       - name: Build (release)
         run: swift build -c release

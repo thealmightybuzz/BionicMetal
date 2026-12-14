@@ -22,6 +22,9 @@ struct BionicMetalApp: App {
         if args.contains("--model-server-test") {
             SelfTest.modelServerTest()
         }
+        if args.contains("--ui-test") {
+            SelfTest.uiTest()
+        }
         if args.contains("--bionic-projects") {
             SelfTest.bionicProjectsReport()
         }
@@ -79,6 +82,10 @@ struct BionicMetalApp: App {
                     NotificationCenter.default.post(name: .showModelServer, object: nil)
                 }
                 .keyboardShortcut("l", modifiers: [.command, .shift])
+                Button("Keyboard Shortcuts…") {
+                    NotificationCenter.default.post(name: .showShortcuts, object: nil)
+                }
+                .keyboardShortcut("?", modifiers: [.command])
             }
         }
     }

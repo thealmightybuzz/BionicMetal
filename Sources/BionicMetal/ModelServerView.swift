@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 private final class ModelServerFilter: ObservableObject {
@@ -34,14 +35,17 @@ struct ModelServerView: View {
         VStack(spacing: 0) {
             header
             Divider().overlay(Color.white.opacity(0.18))
+            serverCard
+                .padding(.horizontal, 18)
+                .padding(.top, 16)
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    serverCard
                     loadedSection
                     availableSection
                     remoteSection
                 }
-                .padding(18)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 16)
             }
             if let error = store.errorText {
                 errorBanner(error)
@@ -49,7 +53,7 @@ struct ModelServerView: View {
             footer
         }
         .frame(minWidth: 680, minHeight: 620)
-        .background(Color.black)
+        .background(AppTheme.surface)
         .foregroundStyle(.white)
         .preferredColorScheme(.dark)
         .task {
@@ -68,10 +72,7 @@ struct ModelServerView: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            Image(systemName: "server.rack")
-                .foregroundStyle(.cyan)
-            Text("Local Model Server")
-                .font(.system(size: 15, weight: .semibold, design: .monospaced))
+            SheetTitle(systemImage: "server.rack", title: "Local Model Server")
             statusPill
             Spacer()
             if let action = store.action {
@@ -94,7 +95,7 @@ struct ModelServerView: View {
                 .frame(width: 7, height: 7)
             Text(store.server == nil ? "Unknown" : (store.isRunning ? "Running" : "Stopped"))
             if let port = store.server?.port {
-                Text("· :\(port)")
+                Text(verbatim: "· :" + TechnicalFormat.port(port))
                     .foregroundStyle(.white.opacity(0.6))
             }
         }
@@ -130,6 +131,7 @@ struct ModelServerView: View {
                           systemImage: store.isRunning ? "stop.fill" : "play.fill")
                 }
                 .disabled(store.isBusy || store.executablePath == nil)
+                .help(store.isRunning ? "Stop the local server" : "Start the local server")
                 Button {
                     Task { await store.refreshAll() }
                 } label: {
@@ -137,6 +139,7 @@ struct ModelServerView: View {
                 }
                 .disabled(store.isBusy)
                 .help("Refresh server and model state")
+                .accessibilityLabel("Refresh server and model state")
             }
         }
     }
@@ -144,7 +147,9 @@ struct ModelServerView: View {
     private var loadedSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             sectionTitle("Loaded models", count: store.loaded.count)
-            if store.loaded.isEmpty {
+            if store.loaded.isEmpty && !store.hasLoadedInventory && store.isRefreshing {
+                loadingRow("Reading loaded models…")
+            } else if store.loaded.isEmpty {
                 emptyRow("No models are currently resident.")
             } else {
                 ForEach(store.loaded) { model in
@@ -193,7 +198,9 @@ struct ModelServerView: View {
                 .padding(.horizontal, 8).padding(.vertical, 5)
                 .background(.white.opacity(0.07), in: Capsule())
             }
-            if filteredModels.isEmpty {
+            if !store.hasLoadedInventory && store.isRefreshing {
+                loadingRow("Reading downloaded models…")
+            } else if filteredModels.isEmpty {
                 emptyRow(filter.query.isEmpty
                          ? "No downloaded LLMs found."
                          : "No models match “\(filter.query)”.")
@@ -251,7 +258,8 @@ struct ModelServerView: View {
                             .font(.system(size: 9, design: .monospaced))
                             .foregroundStyle(workspace.online == true ? .green : .red)
                         if let count = workspace.modelCount {
-                            Text("· \(count) models")
+                            Text(verbatim: "· " + TechnicalFormat.count(count)
+                                 + (count == 1 ? " model" : " models"))
                                 .font(.system(size: 9, design: .monospaced))
                                 .foregroundStyle(.white.opacity(0.6))
                         }
@@ -276,9 +284,9 @@ struct ModelServerView: View {
         }
         .font(.system(size: 9, design: .monospaced))
         .padding(.horizontal, 16).padding(.vertical, 8)
-        .background(Color.black)
+        .background(AppTheme.surface)
         .overlay(alignment: .top) {
-            Rectangle().fill(Color.white.opacity(0.12)).frame(height: 1)
+            Rectangle().fill(AppTheme.separator).frame(height: 1)
         }
     }
 
@@ -287,7 +295,7 @@ struct ModelServerView: View {
             Text(title.uppercased())
                 .font(.system(size: 10, weight: .bold, design: .monospaced))
                 .foregroundStyle(.cyan)
-            Text("\(count)")
+            Text(verbatim: TechnicalFormat.count(count))
                 .font(.system(size: 9, design: .monospaced))
                 .foregroundStyle(.white.opacity(0.45))
         }
@@ -299,6 +307,18 @@ struct ModelServerView: View {
             .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10)
                 .stroke(.white.opacity(0.16), lineWidth: 1))
+    }
+
+    private func loadingRow(_ text: String) -> some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small).tint(.cyan)
+            Text(text)
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.6))
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.white.opacity(0.025), in: RoundedRectangle(cornerRadius: 8))
     }
 
     private func emptyRow(_ text: String) -> some View {
@@ -319,6 +339,15 @@ struct ModelServerView: View {
                 .foregroundStyle(.white.opacity(0.9))
                 .textSelection(.enabled)
             Spacer()
+            Button("Copy") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            }
+            .help("Copy error details")
+            Button("Retry") {
+                Task { await store.refreshAll() }
+            }
+            .disabled(store.isBusy)
         }
         .padding(.horizontal, 16).padding(.vertical, 9)
         .background(Color.red.opacity(0.12))

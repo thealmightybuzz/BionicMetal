@@ -1,0 +1,73 @@
+import SwiftUI
+
+struct ShortcutsView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    private let groups: [(String, [(String, String)])] = [
+        ("Windows & panes", [
+            ("⌘T", "New window tab"),
+            ("⌘W", "Close window"),
+            ("⌘`", "Cycle windows"),
+            ("⌃⌘F", "Enter full screen"),
+        ]),
+        ("Workspace tools", [
+            ("⇧⌘M", "Open Markdown viewer"),
+            ("⇧⌘K", "Open Skills manager"),
+            ("⇧⌘L", "Open Local Model Server"),
+            ("⇧⌘/", "Show keyboard shortcuts"),
+        ]),
+        ("Chat", [
+            ("⌘↩", "Send message"),
+            ("Esc", "Close a sheet or deny an approval"),
+        ]),
+    ]
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                SheetTitle(systemImage: "keyboard", title: "Keyboard Shortcuts")
+                Spacer()
+                Button("Close") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            Divider().overlay(AppTheme.separator)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    ForEach(groups, id: \.0) { group in
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text(group.0.uppercased())
+                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .foregroundStyle(.cyan)
+                            ForEach(group.1, id: \.0) { shortcut in
+                                HStack(spacing: 12) {
+                                    Text(shortcut.0)
+                                        .font(.system(size: 11, weight: .semibold,
+                                                      design: .monospaced))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 72, alignment: .leading)
+                                    Text(shortcut.1)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(.white.opacity(0.82))
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 12).padding(.vertical, 8)
+                                .background(AppTheme.elevated,
+                                            in: RoundedRectangle(cornerRadius: 7))
+                            }
+                        }
+                    }
+                    Text("Shortcuts are also available from the menu bar and the Tools menu.")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.5))
+                }
+                .padding(18)
+            }
+        }
+        .frame(minWidth: 520, minHeight: 460)
+        .background(AppTheme.surface)
+        .foregroundStyle(.white)
+        .preferredColorScheme(.dark)
+        .tint(.cyan)
+    }
+}

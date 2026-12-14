@@ -325,8 +325,11 @@ final class LMSServerStore: ObservableObject {
     @Published private(set) var errorText: String?
     @Published private(set) var action: String?
     @Published private(set) var executablePath: String?
+    @Published private(set) var isRefreshing = false
+    @Published private(set) var hasLoadedInventory = false
 
     private let executableURL: URL?
+    private var refreshInFlight = false
 
     init(executableURL: URL? = LMSExecutable.locate()) {
         self.executableURL = executableURL
@@ -345,9 +348,16 @@ final class LMSServerStore: ObservableObject {
     }
 
     func refreshAll() async {
+        guard !refreshInFlight else { return }
         guard let executableURL else {
             errorText = LMSProcessError.executableMissing.localizedDescription
             return
+        }
+        refreshInFlight = true
+        isRefreshing = true
+        defer {
+            refreshInFlight = false
+            isRefreshing = false
         }
         let runner = LMSProcessRunner(executableURL: executableURL)
         do {
@@ -372,6 +382,7 @@ final class LMSServerStore: ObservableObject {
             self.models = models.sorted { $0.title.localizedStandardCompare($1.title)
                 == .orderedAscending }
             self.loaded = loaded
+            hasLoadedInventory = true
             errorText = nil
         } catch {
             errorText = error.localizedDescription
@@ -379,7 +390,7 @@ final class LMSServerStore: ObservableObject {
     }
 
     func refreshRuntime() async {
-        guard !isBusy, let executableURL else { return }
+        guard !isBusy, !refreshInFlight, let executableURL else { return }
         let runner = LMSProcessRunner(executableURL: executableURL)
         do {
             async let statusResult = runner.run(.serverStatus, timeout: 15)
@@ -393,7 +404,6 @@ final class LMSServerStore: ObservableObject {
             }
             server = status
             self.loaded = loaded
-            errorText = nil
         } catch {
             errorText = error.localizedDescription
         }

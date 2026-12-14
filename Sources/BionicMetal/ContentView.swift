@@ -49,12 +49,74 @@ struct MetalView: NSViewRepresentable {
     }
 }
 
+private struct AppBarAction: View {
+    let icon: String
+    let help: String
+    var badge: Color? = nil
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: icon)
+                    .frame(width: 22, height: 20)
+                    .contentShape(Rectangle())
+                if let badge {
+                    Circle()
+                        .fill(badge)
+                        .frame(width: 5, height: 5)
+                        .offset(x: 4, y: -2)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(help)
+    }
+}
+
+private struct SplitHandleView: View {
+    let onDrag: (CGFloat) -> Void
+    let onEnd: () -> Void
+    let onReset: () -> Void
+
+    var body: some View {
+        ZStack {
+            Rectangle()
+                .fill(AppTheme.separator)
+                .frame(width: 1)
+            Capsule()
+                .fill(AppTheme.focus.opacity(0.55))
+                .frame(width: 3, height: 36)
+            VStack(spacing: 3) {
+                ForEach(0..<3, id: \.self) { _ in
+                    Circle()
+                        .fill(.white.opacity(0.55))
+                        .frame(width: 2, height: 2)
+                }
+            }
+        }
+        .frame(width: 10)
+        .frame(maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 1)
+                .onChanged { value in onDrag(value.translation.width) }
+                .onEnded { _ in onEnd() }
+        )
+        .onTapGesture(count: 2) { onReset() }
+        .help("Drag to resize panes; double-click to reset")
+        .accessibilityLabel("Resize split panes")
+    }
+}
+
 private final class UIState: ObservableObject {
     @Published var showSettings = false
     @Published var showMarkdown = false
     @Published var showRemoteFiles = false
     @Published var showSkills = false
     @Published var showModelServer = false
+    @Published var showShortcuts = false
 }
 
 // MARK: - App shell
@@ -68,16 +130,13 @@ struct ContentView: View {
         VStack(spacing: 0) {
             appBar
             if let secondary = panes.secondary {
-                HSplitView {
-                    ChatPaneView(chat: panes.primary)
-                    ChatPaneView(chat: secondary)
-                }
+                splitPanes(secondary)
             } else {
-                ChatPaneView(chat: panes.primary)
+                ChatPaneView(chat: panes.primary, isFocused: false)
             }
             statusStrip
         }
-        .background(Color.black.ignoresSafeArea())
+        .background(AppTheme.surface.ignoresSafeArea())
         .background(WindowTabbingAccessor())
         .tint(.cyan)
         .sheet(isPresented: $ui.showSettings) { SettingsView(panes: panes) }
@@ -90,6 +149,9 @@ struct ContentView: View {
         .sheet(isPresented: $ui.showModelServer) {
             ModelServerView(chat: panes.primary, store: modelServer)
         }
+        .sheet(isPresented: $ui.showShortcuts) {
+            ShortcutsView()
+        }
         .sheet(isPresented: $ui.showRemoteFiles) {
             if let config = panes.primary.activeWorkspace.sshConfig {
                 RemoteWorkspaceView(config: config)
@@ -100,8 +162,9 @@ struct ContentView: View {
         }
         .task {
             panes.refreshBionicProjects()
-            await modelServer.refreshRuntime()
+            let serverRefresh = Task { await modelServer.refreshAll() }
             await panes.refreshAll()
+            await serverRefresh.value
         }
         .onReceive(NotificationCenter.default.publisher(for: .showMarkdownViewer)) { _ in
             ui.showMarkdown = true
@@ -111,6 +174,9 @@ struct ContentView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .showModelServer)) { _ in
             ui.showModelServer = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .showShortcuts)) { _ in
+            ui.showShortcuts = true
         }
         .onAppear {
             NSApplication.shared.setActivationPolicy(.regular)
@@ -125,9 +191,9 @@ struct ContentView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
-        .background(Color.black)
+        .background(AppTheme.surface)
         .overlay(alignment: .top) {
-            Rectangle().fill(Color.white.opacity(0.12)).frame(height: 1)
+            Rectangle().fill(AppTheme.separator).frame(height: 1)
         }
     }
 
@@ -173,52 +239,80 @@ struct ContentView: View {
             .fixedSize()
             .help("Workspace folder — open a Bionic project or another folder")
             Spacer()
-            if panes.primary.activeWorkspace.sshConfig != nil {
-                Button { ui.showRemoteFiles = true } label: {
-                    Image(systemName: "folder.badge.gearshape")
-                }
-                .buttonStyle(.plain)
-                .help("Remote workspace files")
+            toolsMenu
+            AppBarAction(icon: panes.isSplit
+                         ? "rectangle.split.2x1.fill" : "rectangle.split.2x1",
+                         help: "Toggle side-by-side panes") {
+                panes.toggleSplit()
             }
-            Button { ui.showMarkdown = true } label: {
-                Image(systemName: "doc.text.magnifyingglass")
+            AppBarAction(
+                icon: "server.rack",
+                help: "Local model server (⇧⌘L)",
+                badge: modelServer.server == nil
+                    ? .gray : (modelServer.isRunning ? .green : .red)
+            ) {
+                ui.showModelServer = true
             }
-            .buttonStyle(.plain)
-            .help("Markdown viewer")
-            Button { panes.toggleSplit() } label: {
-                Image(systemName: panes.isSplit
-                      ? "rectangle.split.2x1.fill" : "rectangle.split.2x1")
+            AppBarAction(icon: "gearshape", help: "Settings") {
+                ui.showSettings = true
             }
-            .buttonStyle(.plain)
-            .help("Toggle side-by-side panes")
-            Button { ui.showSkills = true } label: {
-                Image(systemName: "wand.and.stars")
-            }
-            .buttonStyle(.plain)
-            .help("Installed skills")
-            Button { ui.showModelServer = true } label: {
-                ZStack(alignment: .topTrailing) {
-                    Image(systemName: "server.rack")
-                    Circle()
-                        .fill(modelServer.server == nil
-                              ? Color.gray
-                              : (modelServer.isRunning ? Color.green : Color.red))
-                        .frame(width: 5, height: 5)
-                        .offset(x: 4, y: -2)
-                }
-            }
-            .buttonStyle(.plain)
-            .help("Local model server")
-            Button { ui.showSettings = true } label: {
-                Image(systemName: "gearshape")
-            }
-            .buttonStyle(.plain)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(Color.black)
+        .background(AppTheme.surface)
         .overlay(alignment: .bottom) {
-            Rectangle().fill(Color.white.opacity(0.12)).frame(height: 1)
+            Rectangle().fill(AppTheme.separator).frame(height: 1)
+        }
+    }
+
+    private var toolsMenu: some View {
+        Menu {
+            Button("Markdown Viewer…") { ui.showMarkdown = true }
+            Button("Skills…") { ui.showSkills = true }
+            if panes.primary.activeWorkspace.sshConfig != nil {
+                Divider()
+                Button("Remote Workspace Files…") { ui.showRemoteFiles = true }
+            }
+            Divider()
+            Button("Keyboard Shortcuts…") { ui.showShortcuts = true }
+        } label: {
+            Image(systemName: "wrench.and.screwdriver")
+                .frame(width: 22, height: 20)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Tools")
+        .accessibilityLabel("Tools")
+    }
+
+    private func splitPanes(_ secondary: ChatModel) -> some View {
+        GeometryReader { geometry in
+            let dividerWidth: CGFloat = 10
+            let available = max(1, geometry.size.width - dividerWidth)
+            let primaryWidth = available * CGFloat(panes.splitFraction)
+            HStack(spacing: 0) {
+                ChatPaneView(chat: panes.primary,
+                             isFocused: panes.activePane == .primary)
+                    .frame(width: primaryWidth)
+                    .simultaneousGesture(TapGesture().onEnded {
+                        panes.activate(.primary)
+                    })
+                SplitHandleView(
+                    onDrag: { translation in
+                        panes.updateSplitDrag(translation: translation,
+                                              totalWidth: available)
+                    },
+                    onEnd: panes.endSplitDrag,
+                    onReset: panes.resetSplit
+                )
+                ChatPaneView(chat: secondary,
+                             isFocused: panes.activePane == .secondary)
+                    .frame(width: available - primaryWidth)
+                    .simultaneousGesture(TapGesture().onEnded {
+                        panes.activate(.secondary)
+                    })
+            }
         }
     }
 
@@ -262,25 +356,36 @@ struct ContentView: View {
 
 struct ChatPaneView: View {
     @ObservedObject var chat: ChatModel
+    let isFocused: Bool
+
+    private var activity: ChatActivity {
+        ChatStatusClassifier.activity(
+            isStreaming: chat.isStreaming,
+            hasApproval: chat.pendingApproval != nil,
+            status: chat.status)
+    }
 
     var body: some View {
-        ZStack {
+        VStack(spacing: 8) {
+            paneBar
             MetalView(transcript: chat.transcript, isStreaming: chat.isStreaming)
-                .ignoresSafeArea()
-            VStack(spacing: 0) {
-                paneBar
-                Spacer(minLength: 0)
-                if chat.isStreaming && chat.pendingApproval == nil {
-                    thinkingPill.padding(.bottom, 8)
-                }
-                if let pending = chat.pendingApproval {
-                    approvalCard(pending).padding(.bottom, 10)
-                }
-                inputBar
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if chat.isStreaming && chat.pendingApproval == nil {
+                thinkingPill
             }
-            .padding(12)
+            if let pending = chat.pendingApproval {
+                approvalCard(pending)
+            }
+            inputBar
         }
-        .background(Color.black)
+        .padding(12)
+        .background(AppTheme.surface)
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(isFocused ? AppTheme.focus.opacity(0.65) : .clear,
+                        lineWidth: 1.5)
+        )
+        .animation(.easeOut(duration: 0.15), value: isFocused)
     }
 
     private var paneBar: some View {
@@ -317,8 +422,11 @@ struct ChatPaneView: View {
             } label: {
                 Text(chat.models.first(where: { $0.id == chat.selectedModel })?.label
                      ?? "model")
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
             .frame(maxWidth: 300, alignment: .leading)
+            .accessibilityLabel("Model")
 
             Menu {
                 ForEach(["auto", "off", "low", "medium", "high"], id: \.self) { level in
@@ -329,14 +437,21 @@ struct ChatPaneView: View {
             }
             .menuStyle(.borderlessButton)
             .frame(width: 24)
+            .help("Reasoning level")
+            .accessibilityLabel("Reasoning level")
 
             if chat.isStreaming {
                 ProgressView().controlSize(.small).tint(.cyan)
             }
-            Text(chat.status)
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(statusColor)
-                .lineLimit(1)
+            statusBadge
+            if activity != .ready {
+                Text(chat.status)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(activity.color)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .help(chat.status)
+            }
             Spacer(minLength: 4)
             Button { chat.regenerate() } label: {
                 Image(systemName: "arrow.counterclockwise")
@@ -344,24 +459,35 @@ struct ChatPaneView: View {
             .buttonStyle(.plain)
             .disabled(chat.isStreaming)
             .help("Regenerate")
+            .accessibilityLabel("Regenerate response")
             if chat.isStreaming {
                 Button { chat.stop() } label: {
                     Image(systemName: "stop.fill")
                 }
                 .buttonStyle(.plain)
                 .help("Stop")
+                .accessibilityLabel("Stop response")
             }
         }
         .padding(8)
-        .background(Color.black.opacity(0.92), in: RoundedRectangle(cornerRadius: 10))
+        .background(AppTheme.elevated, in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10)
-            .stroke(Color.white.opacity(0.28), lineWidth: 1))
+            .stroke(AppTheme.separator, lineWidth: 1))
     }
 
-    private var statusColor: Color {
-        if chat.status.hasPrefix("error") { return .red }
-        if chat.isStreaming { return .cyan }
-        return .white.opacity(0.9)
+    private var statusBadge: some View {
+        HStack(spacing: 4) {
+            Image(systemName: activity.icon)
+            Text(activity.label)
+                .fontWeight(.semibold)
+        }
+        .font(.system(size: 9, design: .monospaced))
+        .foregroundStyle(activity.color)
+        .padding(.horizontal, 6).padding(.vertical, 3)
+        .background(activity.color.opacity(0.10), in: Capsule())
+        .overlay(Capsule().stroke(activity.color.opacity(0.35), lineWidth: 1))
+        .help(chat.status)
+        .accessibilityLabel(activity.label)
     }
 
     private var thinkingPill: some View {
@@ -377,7 +503,7 @@ struct ChatPaneView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
-        .background(Color.black.opacity(0.92), in: Capsule())
+        .background(AppTheme.elevated, in: Capsule())
         .overlay(Capsule().stroke(Color.cyan.opacity(0.7), lineWidth: 1))
     }
 
@@ -398,12 +524,13 @@ struct ChatPaneView: View {
             HStack {
                 Spacer()
                 Button("Deny") { chat.deny() }
+                    .keyboardShortcut(.cancelAction)
                 Button("Approve") { chat.approve() }
                     .keyboardShortcut(.defaultAction)
             }
         }
         .padding(12)
-        .background(Color.black.opacity(0.95), in: RoundedRectangle(cornerRadius: 12))
+        .background(AppTheme.elevated, in: RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12)
             .stroke(Color.yellow.opacity(0.85), lineWidth: 1))
         .frame(maxWidth: 560)
@@ -420,9 +547,9 @@ struct ChatPaneView: View {
                 .disabled(chat.isStreaming || chat.input.isEmpty)
         }
         .padding(12)
-        .background(Color.black.opacity(0.92), in: RoundedRectangle(cornerRadius: 10))
+        .background(AppTheme.elevated, in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10)
-            .stroke(Color.white.opacity(0.28), lineWidth: 1))
+            .stroke(AppTheme.separator, lineWidth: 1))
     }
 }
 
@@ -448,7 +575,7 @@ private struct SettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Settings").font(.headline)
+            SheetTitle(systemImage: "gearshape", title: "Settings")
             VStack(alignment: .leading, spacing: 4) {
                 Text("Workspace folder (sessions + agent sandbox)")
                     .font(.caption).opacity(0.7)
@@ -560,6 +687,7 @@ private struct SettingsView: View {
             }
         }
         .padding(20)
+        .background(AppTheme.surface)
         .onAppear { draft.url = chat.serverURLString }
     }
 
