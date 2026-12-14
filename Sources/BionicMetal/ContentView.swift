@@ -54,6 +54,7 @@ private final class UIState: ObservableObject {
     @Published var showMarkdown = false
     @Published var showRemoteFiles = false
     @Published var showSkills = false
+    @Published var showModelServer = false
 }
 
 // MARK: - App shell
@@ -61,6 +62,7 @@ private final class UIState: ObservableObject {
 struct ContentView: View {
     @StateObject private var panes = PaneStore()
     @StateObject private var ui = UIState()
+    @StateObject private var modelServer = LMSServerStore()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -85,6 +87,9 @@ struct ContentView: View {
         .sheet(isPresented: $ui.showSkills) {
             SkillsView(workspaceURL: panes.primary.workspaceURL)
         }
+        .sheet(isPresented: $ui.showModelServer) {
+            ModelServerView(chat: panes.primary, store: modelServer)
+        }
         .sheet(isPresented: $ui.showRemoteFiles) {
             if let config = panes.primary.activeWorkspace.sshConfig {
                 RemoteWorkspaceView(config: config)
@@ -95,6 +100,7 @@ struct ContentView: View {
         }
         .task {
             panes.refreshBionicProjects()
+            await modelServer.refreshRuntime()
             await panes.refreshAll()
         }
         .onReceive(NotificationCenter.default.publisher(for: .showMarkdownViewer)) { _ in
@@ -102,6 +108,9 @@ struct ContentView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .showSkillsViewer)) { _ in
             ui.showSkills = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .showModelServer)) { _ in
+            ui.showModelServer = true
         }
         .onAppear {
             NSApplication.shared.setActivationPolicy(.regular)
@@ -187,6 +196,19 @@ struct ContentView: View {
             }
             .buttonStyle(.plain)
             .help("Installed skills")
+            Button { ui.showModelServer = true } label: {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: "server.rack")
+                    Circle()
+                        .fill(modelServer.server == nil
+                              ? Color.gray
+                              : (modelServer.isRunning ? Color.green : Color.red))
+                        .frame(width: 5, height: 5)
+                        .offset(x: 4, y: -2)
+                }
+            }
+            .buttonStyle(.plain)
+            .help("Local model server")
             Button { ui.showSettings = true } label: {
                 Image(systemName: "gearshape")
             }
@@ -278,7 +300,9 @@ struct ChatPaneView: View {
             Menu {
                 let local = chat.models.filter { !$0.isCloud }
                 let cloud = chat.models.filter { $0.isCloud }
-                Section("LM Studio · local + LM Link") {
+                Section(chat.activeWorkspace.kind == .remoteHTTP
+                        ? "LM Studio · remote endpoint"
+                        : "LM Studio · local + LM Link") {
                     ForEach(local) { model in
                         Button(model.label) { chat.selectedModel = model.id }
                     }
@@ -294,7 +318,7 @@ struct ChatPaneView: View {
                 Text(chat.models.first(where: { $0.id == chat.selectedModel })?.label
                      ?? "model")
             }
-            .frame(maxWidth: 230, alignment: .leading)
+            .frame(maxWidth: 300, alignment: .leading)
 
             Menu {
                 ForEach(["auto", "off", "low", "medium", "high"], id: \.self) { level in

@@ -5,6 +5,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
 ## Unreleased
 
+## v0.23.0 — 2026-12-14
+### Added
+- Local Model Server panel (toolbar server button or ⇧⌘L), backed by the
+  installed `lms` CLI: start/stop the server, inspect loaded models, load a
+  downloaded local LLM, and unload local models.
+- Model source labels distinguish **This Mac**, **LM Link · device**, **Remote
+  endpoint · workspace**, and unresolved LM Studio models in the server panel and
+  chat model picker.
+- Loaded and downloaded model lists show source, status, context length, and
+  size; LM Link and remote endpoint models remain read-only.
+
 ## v0.22.3 — 2026-12-14
 ### Fixed
 - The skills page only listed `~/.lmstudio/skills`. It now also shows the skills

@@ -19,6 +19,9 @@ struct BionicMetalApp: App {
         if args.contains("--skills-test") {
             SelfTest.skillsTest()
         }
+        if args.contains("--model-server-test") {
+            SelfTest.modelServerTest()
+        }
         if args.contains("--bionic-projects") {
             SelfTest.bionicProjectsReport()
         }
@@ -72,6 +75,10 @@ struct BionicMetalApp: App {
                     NotificationCenter.default.post(name: .showSkillsViewer, object: nil)
                 }
                 .keyboardShortcut("k", modifiers: [.command, .shift])
+                Button("Local Model Server…") {
+                    NotificationCenter.default.post(name: .showModelServer, object: nil)
+                }
+                .keyboardShortcut("l", modifiers: [.command, .shift])
             }
         }
     }
