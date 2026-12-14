@@ -5,6 +5,17 @@ Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
 ## Unreleased
 
+## v0.22.3 — 2026-12-14
+### Fixed
+- The skills page only listed `~/.lmstudio/skills`. It now also shows the skills
+  bundled with LM Studio Bionic and project skills from the workspace folder
+  (`skills/` or `.agents/skills`).
+- Project skill lookup no longer depends on the process working directory, which
+  is `/` when the app is launched from Finder.
+### Changed
+- The skills list re-scans when the page opens, so skills installed elsewhere
+  appear without restarting.
+
 ## v0.22.2 — 2026-12-14
 ### Added
 - `scripts/make_dmg.sh` builds a drag-to-Applications disk image from the
