@@ -10,7 +10,7 @@ let package = Package(
             path: "Sources/BionicMetal",
             swiftSettings: [
                 // Maximum release speed for a local app: no bounds/overflow
-                // checks in optimized builds (validated by --selftest).
+                // checks in optimized builds.
                 .unsafeFlags(["-Ounchecked"], .when(configuration: .release)),
             ],
             linkerSettings: [
