@@ -82,7 +82,9 @@ struct ContentView: View {
         .sheet(isPresented: $ui.showMarkdown) {
             MarkdownViewerView(workspace: panes.primary.workspaceURL)
         }
-        .sheet(isPresented: $ui.showSkills) { SkillsView() }
+        .sheet(isPresented: $ui.showSkills) {
+            SkillsView(workspaceURL: panes.primary.workspaceURL)
+        }
         .sheet(isPresented: $ui.showRemoteFiles) {
             if let config = panes.primary.activeWorkspace.sshConfig {
                 RemoteWorkspaceView(config: config)

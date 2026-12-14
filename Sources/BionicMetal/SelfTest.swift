@@ -392,6 +392,19 @@ enum SelfTest {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("bm-skill-\(UUID().uuidString.prefix(6))")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // Discovery must find project skills in the workspace folder (Bionic uses
+        // <workspace>/skills) and never depend on the process working directory.
+        let projectRoot = dir.appendingPathComponent("project/skills/demo-skill",
+                                                    isDirectory: true)
+        try? FileManager.default.createDirectory(at: projectRoot,
+                                                 withIntermediateDirectories: true)
+        try? "---\nname: demo-skill\ndescription: fixture\n---\n".write(
+            to: projectRoot.appendingPathComponent("SKILL.md"),
+            atomically: true, encoding: .utf8)
+        let discovered = SkillStore.discover(workspaceURL: dir.appendingPathComponent("project"))
+        let discoveryOK = discovered.contains {
+            $0.source == "project" && $0.name == "demo-skill"
+        }
         let file = dir.appendingPathComponent("SKILL.md")
         let original = "---\nname: demo\ndescription: \"demo skill\"\n---\n\n# Demo\nBody text.\n"
         try? original.write(to: file, atomically: true, encoding: .utf8)
@@ -408,8 +421,9 @@ enum SelfTest {
                 && parsed.body.contains("Body text.")
         } catch { ok = false }
         try? FileManager.default.removeItem(at: dir)
-        emit(["status": ok ? "ok" : "error"])
-        exit(ok ? 0 : 1)
+        emit(["status": (ok && discoveryOK) ? "ok" : "error",
+              "front_matter_edits": ok, "project_discovery": discoveryOK])
+        exit((ok && discoveryOK) ? 0 : 1)
     }
 
     /// `--bionic-projects`: lists Bionic projects discovered on this machine.

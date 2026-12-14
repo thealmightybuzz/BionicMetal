@@ -32,8 +32,13 @@ final class SkillEditor: ObservableObject {
 }
 
 struct SkillsView: View {
-    @StateObject private var store = SkillStore()
+    @StateObject private var store: SkillStore
     @StateObject private var editor = SkillEditor()
+
+    init(workspaceURL: URL? = nil) {
+        _store = StateObject(wrappedValue: SkillStore(workspaceURL: workspaceURL))
+    }
+
     @Environment(\.dismiss) private var dismiss
 
     private var selectedSkill: SkillInfo? {
@@ -65,6 +70,7 @@ struct SkillsView: View {
         .frame(minWidth: 940, minHeight: 600)
         .background(Color.black)
         .tint(.cyan)
+        .onAppear { store.reload() }
         .onChange(of: store.selection) { _, _ in
             if let skill = selectedSkill { editor.load(skill) }
         }

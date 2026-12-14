@@ -78,35 +78,55 @@ final class SkillStore: ObservableObject {
     @Published var selection: String?
     @Published var errorText: String?
 
-    init() { reload() }
+    private var workspaceURL: URL?
 
+    init(workspaceURL: URL? = nil) {
+        self.workspaceURL = workspaceURL
+        reload()
+    }
+
+    /// Re-scans the skill folders. Called on open so skills installed in Bionic
+    /// since launch show up without restarting.
     func reload() {
-        skills = Self.discover()
+        let found = Self.discover(workspaceURL: workspaceURL)
+        skills = found
         if selection == nil || !skills.contains(where: { $0.id == selection }) {
             selection = skills.first?.id
         }
     }
 
-    nonisolated private static func roots() -> [(URL, String)] {
-        var roots: [(URL, String)] = []
-        roots.append((FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".lmstudio/skills", isDirectory: true), "global"))
-        let project = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent(".agents/skills", isDirectory: true)
-        roots.append((project, "project"))
+    /// Skill locations Bionic itself uses:
+    ///   global  — ~/.lmstudio/skills (installed by the user)
+    ///   bundled — skills shipped inside LM Studio Bionic
+    ///   project — <workspace folder>/skills and <workspace folder>/.agents/skills
+    nonisolated private static func roots(workspaceURL: URL?) -> [(URL, String)] {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        var roots: [(URL, String)] = [
+            (home.appendingPathComponent(".lmstudio/skills", isDirectory: true), "global"),
+            (home.appendingPathComponent(
+                ".lmstudio/apps/bionic/.internal/skills", isDirectory: true), "bundled"),
+        ]
+        let workspace = workspaceURL
+            ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        roots.append((workspace.appendingPathComponent("skills", isDirectory: true),
+                      "project"))
+        roots.append((workspace.appendingPathComponent(".agents/skills",
+                                                       isDirectory: true), "project"))
         return roots
     }
 
-    nonisolated static func discover() -> [SkillInfo] {
+    nonisolated static func discover(workspaceURL: URL? = nil) -> [SkillInfo] {
         var found: [SkillInfo] = []
+        var seen = Set<String>()
         let fm = FileManager.default
-        for (root, source) in roots() {
+        for (root, source) in roots(workspaceURL: workspaceURL) {
             guard let dirs = try? fm.contentsOfDirectory(
                 at: root, includingPropertiesForKeys: [.isDirectoryKey],
                 options: [.skipsHiddenFiles]) else { continue }
             for dir in dirs {
                 let skillFile = dir.appendingPathComponent("SKILL.md")
-                guard fm.fileExists(atPath: skillFile.path),
+                guard !seen.contains(skillFile.path),
+                      fm.fileExists(atPath: skillFile.path),
                       let text = try? String(contentsOf: skillFile, encoding: .utf8)
                 else { continue }
                 let fields = SkillFrontMatter.parse(text).fields
@@ -133,10 +153,17 @@ final class SkillStore: ObservableObject {
                         SkillFrontMatter.bool(fields["disable-model-invocation"]),
                     userInvocable: fields["user-invocable"].map(SkillFrontMatter.bool) ?? true,
                     configFiles: configs))
+                seen.insert(skillFile.path)
             }
         }
+        // User skills first, then project ones, then the bundled Bionic set.
+        func rank(_ source: String) -> Int {
+            switch source { case "global": return 0; case "project": return 1; default: return 2 }
+        }
         return found.sorted {
-            ($0.name.lowercased(), $0.source) < ($1.name.lowercased(), $1.source)
+            let lhs = (rank($0.source), $0.name.lowercased())
+            let rhs = (rank($1.source), $1.name.lowercased())
+            return lhs < rhs
         }
     }
 
