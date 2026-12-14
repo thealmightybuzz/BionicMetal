@@ -1,6 +1,6 @@
 # BionicMetal
 
-**Version 0.23.0** · [Changelog](CHANGELOG.md) · MIT License
+**Version 0.23.0** · [Instruction guide](GUIDE.md) · [Changelog](CHANGELOG.md) · MIT License
 
 A Metal-optimized agent app for macOS. GPU-first rendering (solid black canvas
 with a CoreText transcript atlas), a native tool-calling agent loop against
@@ -111,8 +111,9 @@ Optional: `scripts/build_metallib.sh` compiles `scripts/Shaders.metal` into a
   `http://127.0.0.1:1234/v1`; also editable in Settings).
 - `BIONIC_METAL_EXCLUDE_DEVICES=name1,name2` — hides matching LM Link devices
   from the workspace switcher (substring match, comma separated).
-- `GEMINI_API_KEY` — enables the cloud provider; alternatively create
-  `config.json` (`{"api_key": "..."}`) beside the binary.
+- `GEMINI_API_KEY` — enables the cloud provider. BionicMetal otherwise reads
+  the local model-router configuration at
+  `~/.lmstudio/skills/model-router/config.json` when present.
 - `default.metallib` beside a standalone binary — preferred precompiled
   shaders; otherwise the embedded shader source is compiled at launch.
 
@@ -120,7 +121,8 @@ Optional: `scripts/build_metallib.sh` compiles `scripts/Shaders.metal` into a
 
 - Session and workspace data stays under `.bionic-metal/` in the chosen
   workspace.
-- `config.json` holds your API key and is gitignored — never commit it.
+- API keys stay in the environment or local configuration and are never
+  committed to the repository.
 - Remote workspaces connect only to hosts you configure, using key-based SSH
   (`BatchMode`, no password prompts).
 
@@ -133,6 +135,8 @@ Optional: `scripts/build_metallib.sh` compiles `scripts/Shaders.metal` into a
 - The app is pre-1.0: features bump the minor number (0.22 → 0.23) and fixes
   bump the patch number (0.22.0 → 0.22.1). Reaching 1.0 is a deliberate
   decision once the feature set is complete.
+- [GUIDE.md](GUIDE.md) is versioned with the app. Each revision updates its
+  header, affected instructions, and revision-history table.
 - CI (`.github/workflows/ci.yml`) builds the release binary and runs the
   headless self-test on every push and pull request.
 

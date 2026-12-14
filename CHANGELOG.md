@@ -15,6 +15,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
   chat model picker.
 - Loaded and downloaded model lists show source, status, context length, and
   size; LM Link and remote endpoint models remain read-only.
+- Added a draft 0.23 instruction guide covering installation, local model-server
+  control, source labels, workspaces, tools, skills, privacy, and troubleshooting.
 
 ## v0.22.3 — 2026-12-14
 ### Fixed
