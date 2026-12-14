@@ -63,8 +63,17 @@ final class ChatModel: ObservableObject {
     /// Shared across windows: all session writes serialize through one queue so
     /// multiple tabbed windows cannot interleave index/session files.
     private static let sessionIOQueue = DispatchQueue(label: "com.bionicmetal.session.io")
-    /// Main-actor-only claim set: prevents two windows opening the same session.
-    private static var claimedSessions = Set<String>()
+    /// Main-actor-only ownership map: one window per session file. Weak owners
+    /// let a closed window's claim expire instead of locking the session forever.
+    private final class SessionClaim {
+        weak var owner: ChatModel?
+        init(_ owner: ChatModel) { self.owner = owner }
+    }
+    private static var sessionClaims: [String: SessionClaim] = [:]
+    private var ownedSessionKeys: Set<String> = []
+    private var runToken = UUID()
+    /// Bumped whenever the active client changes; stale model refreshes drop out.
+    private var clientGeneration = 0
     private var streamTask: Task<Void, Never>?
     private var approvalContinuation: CheckedContinuation<Bool, Never>?
     private var approvalTimeoutTask: Task<Void, Never>?
@@ -72,6 +81,8 @@ final class ChatModel: ObservableObject {
 
     @Published private(set) var transcript: NSAttributedString = NSAttributedString()
     private var transcriptCache = NSMutableAttributedString()
+    private var messageEstimateCache: [Int] = []
+    private var lastEstimateRefresh = Date.distantPast
     private var transcriptLastBlockRange: NSRange?
     private var renderedMessageCount = -1
 
@@ -97,9 +108,26 @@ final class ChatModel: ObservableObject {
         }
     }
 
+    /// Per-message token estimates, recomputed only when the message set changes
+    /// and at most twice a second for the growing streaming message.
+    private func messageEstimates() -> [Int] {
+        if messageEstimateCache.count != messages.count {
+            messageEstimateCache = messages.map { TokenEstimator.estimate($0.text) + 6 }
+            lastEstimateRefresh = Date()
+            return messageEstimateCache
+        }
+        if !messages.isEmpty, Date().timeIntervalSince(lastEstimateRefresh) >= 0.5 {
+            messageEstimateCache[messages.count - 1] =
+                TokenEstimator.estimate(messages[messages.count - 1].text) + 6
+            lastEstimateRefresh = Date()
+        }
+        return messageEstimateCache
+    }
+
     private func rebuildTranscriptCache() {
         let (window, dropped) = TranscriptBuilder.windowed(
-            messages: messages, tokenBudget: Self.tokenBudget)
+            messages: messages, tokenBudget: Self.tokenBudget,
+            estimates: messageEstimates())
         let cache = NSMutableAttributedString()
         if dropped > 0 { cache.append(TranscriptBuilder.marker()) }
         var lastRange = NSRange(location: 0, length: 0)
@@ -122,7 +150,10 @@ final class ChatModel: ObservableObject {
             return
         }
         transcriptCache.deleteCharacters(in: range)
-        let block = TranscriptBuilder.block(for: last)
+        // While tokens stream in, render plain text: a full Markdown parse of the
+        // growing message on every flush is quadratic. The finished message is
+        // re-rendered with Markdown once streaming ends.
+        let block = TranscriptBuilder.block(for: last, markdown: !isStreaming)
         transcriptCache.append(block)
         transcriptLastBlockRange = NSRange(location: range.location, length: block.length)
         transcript = transcriptCache
@@ -160,14 +191,14 @@ final class ChatModel: ObservableObject {
         migrateLegacyBaseDirectoryIfNeeded()
         migrateLegacySessionsIfNeeded()
         loadIndex()
-        if let first = sessions.first, !Self.claimedSessions.contains(first.id) {
+        if let first = sessions.first, !isClaimedByOther("\(activeWorkspaceID)/\(first.id)") {
             loadSession(id: first.id)
         } else if activeWorkspaceID != "local" {
             // Selected remote workspace has no history here; prefer the local
             // workspace's existing sessions instead of showing an empty pane.
             let localEntries = sessionEntries(workspaceID: "local")
             if let firstLocal = localEntries.first,
-               !Self.claimedSessions.contains(firstLocal.id) {
+               !isClaimedByOther("local/\(firstLocal.id)") {
                 activeWorkspaceID = "local"
                 WorkspaceStore.setActiveID("local")
                 sessions = localEntries
@@ -199,7 +230,7 @@ final class ChatModel: ObservableObject {
         migrateLegacyBaseDirectoryIfNeeded()
         migrateLegacySessionsIfNeeded()
         loadIndex()
-        if let first = sessions.first, !Self.claimedSessions.contains(first.id) {
+        if let first = sessions.first, !isClaimedByOther("\(activeWorkspaceID)/\(first.id)") {
             loadSession(id: first.id)
         } else {
             newSession()
@@ -283,6 +314,8 @@ final class ChatModel: ObservableObject {
         saveCurrent()
         activeWorkspaceID = id
         WorkspaceStore.setActiveID(id)
+        releaseSessionClaims()
+        clientGeneration += 1
         sessions = []
         currentSessionId = ""
         selectedModel = ""
@@ -392,19 +425,25 @@ final class ChatModel: ObservableObject {
     var geminiKeyAvailable: Bool { ModelCatalog.resolveGeminiKey() != nil }
 
     func refreshModels() async {
+        clientGeneration += 1
+        let generation = clientGeneration
+        let activeClient = client
         var catalog: [AppModel] = []
         do {
-            let ids = try await client.listModels()
+            let ids = try await activeClient.listModels()
+            guard generation == clientGeneration else { return }
             catalog = ids.filter { !$0.contains("embedding") }.map {
                 AppModel(id: AppModel.qualify(provider: .lmstudio, name: $0),
                          provider: .lmstudio, name: $0, label: "◉ " + $0)
             }
             status = "connected"
         } catch {
+            guard generation == clientGeneration else { return }
             status = ModelCatalog.resolveGeminiKey() != nil
                 ? "LM Studio offline — cloud models only"
                 : "offline — start the LM Studio server"
         }
+        guard generation == clientGeneration else { return }
         catalog += ModelCatalog.geminiModels()
         models = catalog
         if selectedModel.isEmpty || !catalog.contains(where: { $0.id == selectedModel }) {
@@ -423,6 +462,7 @@ final class ChatModel: ObservableObject {
         AppSettings.saveServerURL(base)
         serverURLString = base
         client = LLMClient(baseURL: url)
+        clientGeneration += 1
         Task { await refreshModels() }
     }
 
@@ -452,6 +492,7 @@ final class ChatModel: ObservableObject {
     }
 
     func stop() {
+        runToken = UUID()          // invalidate in-flight tool results
         streamTask?.cancel()
         streamTask = nil
         if approvalContinuation != nil {
@@ -486,6 +527,8 @@ final class ChatModel: ObservableObject {
     private func runAgent() {
         let modelId = selectedModel
         let (provider, modelName) = AppModel.parse(modelId)
+        runToken = UUID()
+        let token = runToken
         isStreaming = true
         status = toolsEnabled
             ? "thinking via \(modelName) (\(provider.rawValue))"
@@ -517,14 +560,20 @@ final class ChatModel: ObservableObject {
                     } else {
                         result = .error("User denied permission for \(call.name).")
                     }
+                    // A stopped or superseded run must never publish its result.
+                    guard token == self.runToken, !Task.isCancelled else { return }
                     self.messages.append(Message(role: .tool, text: result.text,
                                                  toolCallId: call.id,
                                                  toolName: call.name))
                     self.refreshTranscript()
                 }
+                guard token == self.runToken else { return }
                 self.saveCurrentDebounced()
             }
+            guard token == self.runToken else { return }
             self.isStreaming = false
+            // Re-render the finished message with full Markdown styling.
+            self.rebuildTranscriptCache()
             if !Task.isCancelled && !self.status.hasPrefix("error") {
                 self.status = "connected"
             }
@@ -695,8 +744,9 @@ final class ChatModel: ObservableObject {
 
     func newSession() {
         saveCurrent()
-        currentSessionId = String(UUID().uuidString.prefix(8)).lowercased()
-        Self.claimedSessions.insert(currentSessionId)
+        let fresh = String(UUID().uuidString.prefix(8)).lowercased()
+        _ = takeOwnership(of: "\(activeWorkspaceID)/\(fresh)")
+        currentSessionId = fresh
         messages = []
         refreshTranscript()
         status = status.isEmpty ? "new session" : status
@@ -721,8 +771,12 @@ final class ChatModel: ObservableObject {
 
     private func loadSession(id: String) {
         guard let id = safeSessionID(id) else { messages = []; return }
+        let key = "\(activeWorkspaceID)/\(id)"
+        guard takeOwnership(of: key) else {
+            status = "session \(id) is open in another window"
+            return
+        }
         currentSessionId = id
-        Self.claimedSessions.insert(id)
         let url = sessionsDir.appendingPathComponent(id + ".json")
         guard let data = try? Data(contentsOf: url),
               let stored = try? JSONDecoder().decode(StoredSession.self, from: data) else {
@@ -741,30 +795,56 @@ final class ChatModel: ObservableObject {
         refreshTranscript()
     }
 
+    /// True when a different live window owns the session file.
+    private func isClaimedByOther(_ key: String) -> Bool {
+        if let holder = Self.sessionClaims[key]?.owner, holder !== self { return true }
+        return false
+    }
+
+    /// Takes exclusive ownership of a session file for this window.
+    private func takeOwnership(of key: String) -> Bool {
+        if let holder = Self.sessionClaims[key]?.owner, holder !== self { return false }
+        releaseSessionClaims()
+        Self.sessionClaims[key] = SessionClaim(self)
+        ownedSessionKeys = [key]
+        return true
+    }
+
+    private func releaseSessionClaims() {
+        for key in ownedSessionKeys where Self.sessionClaims[key]?.owner === self {
+            Self.sessionClaims.removeValue(forKey: key)
+        }
+        ownedSessionKeys.removeAll()
+    }
+
     func saveCurrentDebounced() {
         saveTask?.cancel()
-        // Capture the identity + content at schedule time: a late fire must never
-        // write one session's messages under a different (newly switched) id.
+        // Capture identity + content + settings at schedule time: a late fire must
+        // never write one session's messages under a different (newly switched)
+        // id, workspace or reasoning level.
         let sessionId = currentSessionId
         let snapshot = messages
         let model = selectedModel
         let workspaceID = activeWorkspaceID
+        let reasoningSnapshot = reasoning
         saveTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 500_000_000)
             if !Task.isCancelled {
                 self?.saveSession(workspaceID: workspaceID, id: sessionId,
-                                  messages: snapshot, model: model)
+                                  messages: snapshot, model: model,
+                                  reasoning: reasoningSnapshot)
             }
         }
     }
 
     func saveCurrent() {
         saveSession(workspaceID: activeWorkspaceID, id: currentSessionId,
-                    messages: messages, model: selectedModel)
+                    messages: messages, model: selectedModel, reasoning: reasoning)
     }
 
     private func saveSession(workspaceID: String, id: String,
-                             messages msgs: [Message], model: String) {
+                             messages msgs: [Message], model: String,
+                             reasoning reason: String) {
         guard !id.isEmpty else { return }
         let title = msgs.first(where: { $0.role == .user })?.text
             .prefix(60).description.replacingOccurrences(of: "\n", with: " ")
@@ -779,12 +859,15 @@ final class ChatModel: ObservableObject {
                               toolCalls: $0.toolCalls.isEmpty ? nil : $0.toolCalls)
             },
             updated: Date(),
-            reasoning: reasoning)
-        var entries = sessions.filter { $0.id != id }
-        entries.append(SessionIndexEntry(id: stored.id, title: stored.title,
-                                         updated: stored.updated))
-        entries.sort { $0.updated > $1.updated }
-        sessions = entries
+            reasoning: reason)
+        let entry = SessionIndexEntry(id: stored.id, title: stored.title,
+                                      updated: stored.updated)
+        if workspaceID == activeWorkspaceID, id == currentSessionId {
+            var entries = sessions.filter { $0.id != id }
+            entries.append(entry)
+            entries.sort { $0.updated > $1.updated }
+            sessions = entries
+        }
 
         let dir = stateDir(workspaceID: workspaceID)
             .appendingPathComponent("sessions", isDirectory: true)
@@ -805,13 +888,14 @@ final class ChatModel: ObservableObject {
                 // Chat history is private: owner-only permissions.
                 try? FileManager.default.setAttributes([.posixPermissions: 0o600],
                                                        ofItemAtPath: sessionURL.path)
-                // Merge with what is on disk so other windows' sessions survive.
-                var merged = entries
+                // Merge only this session's entry into the on-disk index so other
+                // windows and other workspaces keep their history.
+                var merged = [entry]
                 if let existingData = try? Data(contentsOf: idx),
                    let existing = try? JSONDecoder().decode(
                        [SessionIndexEntry].self, from: existingData) {
                     var byID = Dictionary(uniqueKeysWithValues: existing.map { ($0.id, $0) })
-                    for entry in entries { byID[entry.id] = entry }
+                    byID[entry.id] = entry
                     merged = byID.values.sorted { $0.updated > $1.updated }
                 }
                 try enc.encode(merged).write(to: idx, options: .atomic)
@@ -856,7 +940,8 @@ enum TranscriptBuilder {
 
     /// One message rendered as label + body + spacer. Rendering a single block
     /// lets the streaming path re-render only the growing message.
-    static func block(for m: ChatModel.Message) -> NSAttributedString {
+    static func block(for m: ChatModel.Message,
+                      markdown: Bool = true) -> NSAttributedString {
         let out = NSMutableAttributedString()
         switch m.role {
         case .user:
@@ -868,7 +953,12 @@ enum TranscriptBuilder {
             appendLabel("ASSISTANT", color: NSColor(calibratedWhite: 0.95, alpha: 1.0),
                         to: out)
             if !m.text.isEmpty {
-                out.append(MarkdownRenderer.attributed(from: m.text))
+                out.append(markdown
+                    ? MarkdownRenderer.attributed(from: m.text)
+                    : NSAttributedString(string: m.text + "\n", attributes: [
+                        .font: NSFont.monospacedSystemFont(ofSize: 14, weight: .regular),
+                        .foregroundColor: NSColor(calibratedWhite: 0.92, alpha: 1.0),
+                    ]))
             }
         case .tool:
             appendLabel("TOOL · \(m.toolName ?? "?")",
@@ -884,20 +974,33 @@ enum TranscriptBuilder {
     }
 
     /// Heuristic token window: drops oldest messages (whole) until within budget.
-    static func windowed(messages: [ChatModel.Message], tokenBudget: Int)
+    /// Character ceiling for the rendered transcript. The GPU texture is capped
+    /// at 4096 px, which holds roughly this many characters at the default
+    /// type size; keeping the window under it means nothing is invisible.
+    static let characterBudget = 24_000
+
+    static func windowed(messages: [ChatModel.Message], tokenBudget: Int,
+                         characterBudget: Int = TranscriptBuilder.characterBudget,
+                         estimates cached: [Int]? = nil)
         -> (messages: ArraySlice<ChatModel.Message>, dropped: Int) {
         guard !messages.isEmpty else { return (messages[0...], 0) }
-        var estimates = [Int]()
-        estimates.reserveCapacity(messages.count)
-        var total = 0
-        for message in messages {
-            let estimate = TokenEstimator.estimate(message.text) + 6  // label/spacing
-            estimates.append(estimate)
-            total += estimate
+        let estimates: [Int]
+        if let cached, cached.count == messages.count {
+            estimates = cached
+        } else {
+            estimates = messages.map { TokenEstimator.estimate($0.text) + 6 }
         }
+        var total = estimates.reduce(0, +)
         var drop = 0
         while drop < messages.count - 1 && total > tokenBudget {
             total -= estimates[drop]
+            drop += 1
+        }
+        // Also bound by characters so every kept message fits the texture.
+        var chars = 0
+        for message in messages[drop...] { chars += message.text.count }
+        while drop < messages.count - 1 && chars > characterBudget {
+            chars -= messages[drop].text.count
             drop += 1
         }
         return (messages[drop...], drop)

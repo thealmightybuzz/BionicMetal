@@ -28,16 +28,24 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     let queue: MTLCommandQueue
     private(set) var textPSO: MTLRenderPipelineState?
     private var transcriptTexture: MTLTexture?
+    private var cachedContext: CGContext?
+    private var cachedHeight = 0
     private var pendingTranscript: NSAttributedString?
     private var transcriptDirty = true
     private var lastTranscriptHash = ""
     private var lastTextureBuild = Date.distantPast
     private var scrollOffset: Float = 0
     private var stickToBottom = true
+    /// Set from the MTKView delegate callbacks so a throttled rebuild can ask
+    /// for exactly one more on-demand draw instead of stranding dirty text.
+    private weak var attachedView: MTKView?
 
+    /// Vertex order matches `encodeScene`: bottom edge first, then top edge.
+    /// The bitmap is drawn into a y-flipped context, so the lower edge samples
+    /// v=0 and the upper edge samples v=1.
     private let quadUVs: [SIMD2<Float>] = [
-        SIMD2<Float>(0, 1), SIMD2<Float>(1, 1),
         SIMD2<Float>(0, 0), SIMD2<Float>(1, 0),
+        SIMD2<Float>(0, 1), SIMD2<Float>(1, 1),
     ]
 
     init?(device: MTLDevice? = nil) {
@@ -103,7 +111,18 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             // Coalesce rasterization to ~30 Hz during streaming; scrolling and
             // discrete updates stay instant because they don't change text.
             let now = Date()
-            guard now.timeIntervalSince(lastTextureBuild) >= (1.0 / 30.0) else { return }
+            let interval = 1.0 / 30.0
+            let elapsed = now.timeIntervalSince(lastTextureBuild)
+            if elapsed < interval {
+                // Defer to the end of the throttle window; paused views draw only
+                // on demand, so without this the last tokens would never appear.
+                DispatchQueue.main.asyncAfter(
+                    deadline: .now() + (interval - elapsed)) { [weak self] in
+                    guard let self, self.transcriptDirty else { return }
+                    self.attachedView?.needsDisplay = true
+                }
+                return
+            }
             lastTextureBuild = now
         }
         transcriptDirty = false
@@ -131,7 +150,8 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    private func renderTranscriptTexture(_ attr: NSAttributedString) -> MTLTexture? {
+    private func renderTranscriptTexture(_ attr: NSAttributedString,
+                                         allowTailRetry: Bool = true) -> MTLTexture? {
         let width = Self.transcriptWidth
         let inset = Self.transcriptInset
         let framesetter = CTFramesetterCreateWithAttributedString(attr)
@@ -140,19 +160,43 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
                                 height: CGFloat(Self.transcriptMaxHeight) - inset * 2)
         let suggested = CTFramesetterSuggestFrameSizeWithConstraints(
             framesetter, CFRange(location: 0, length: 0), nil, constraint, &fitRange)
+        let overflows = fitRange.length > 0 && fitRange.length < attr.length
+        if overflows && allowTailRetry {
+            // Never silently drop the newest lines: re-render the tail instead.
+            let start = max(0, attr.length - fitRange.length)
+            let tail = NSMutableAttributedString(string: TranscriptBuilder.trimMarker,
+                                                 attributes: attr.length > start
+                                                    ? attr.attributes(at: start, effectiveRange: nil)
+                                                    : nil)
+            tail.append(attr.attributedSubstring(
+                from: NSRange(location: start, length: attr.length - start)))
+            return renderTranscriptTexture(tail, allowTailRetry: false)
+        }
         let height = max(64, min(Self.transcriptMaxHeight,
                                  Int(ceil(suggested.height)) + Int(inset * 2)))
 
-        guard let ctx = CGContext(
-            data: nil, width: width, height: height,
-            bitsPerComponent: 8, bytesPerRow: width * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return nil }
-        ctx.clear(CGRect(x: 0, y: 0, width: width, height: height))
-        ctx.textMatrix = .identity
-        ctx.translateBy(x: 0, y: CGFloat(height))
-        ctx.scaleBy(x: 1, y: -1)
+        // Reuse the bitmap context when the height is unchanged: the transcript
+        // usually sits at the same size while streaming, and a fresh 4–16 MiB
+        // allocation per rebuild is pure churn.
+        let ctx: CGContext
+        if let cached = cachedContext, cachedHeight == height {
+            ctx = cached
+            ctx.clear(CGRect(x: 0, y: 0, width: width, height: height))
+        } else {
+            guard let created = CGContext(
+                data: nil, width: width, height: height,
+                bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return nil }
+            ctx = created
+            cachedContext = created
+            cachedHeight = height
+            ctx.clear(CGRect(x: 0, y: 0, width: width, height: height))
+            ctx.textMatrix = .identity
+            ctx.translateBy(x: 0, y: CGFloat(height))
+            ctx.scaleBy(x: 1, y: -1)
+        }
 
         let path = CGPath(rect: CGRect(x: inset, y: inset,
                                        width: CGFloat(width) - inset * 2,
@@ -163,13 +207,20 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         CTFrameDraw(frame, ctx)
 
         guard let data = ctx.data else { return nil }
-        let desc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .rgba8Unorm, width: width, height: height, mipmapped: false)
-        desc.usage = [.shaderRead]
-        // Apple Silicon unified memory: zero-copy shared textures, no managed
-        // staging or explicit synchronize.
-        desc.storageMode = device.hasUnifiedMemory ? .shared : .managed
-        guard let tex = device.makeTexture(descriptor: desc) else { return nil }
+        let tex: MTLTexture
+        if let existing = transcriptTexture,
+           existing.width == width, existing.height == height {
+            tex = existing
+        } else {
+            let desc = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .rgba8Unorm, width: width, height: height, mipmapped: false)
+            desc.usage = [.shaderRead]
+            // Apple Silicon unified memory: shared textures avoid a managed
+            // staging copy and an explicit synchronize.
+            desc.storageMode = device.hasUnifiedMemory ? .shared : .managed
+            guard let created = device.makeTexture(descriptor: desc) else { return nil }
+            tex = created
+        }
         tex.replace(region: MTLRegionMake2D(0, 0, width, height),
                     mipmapLevel: 0, withBytes: data, bytesPerRow: width * 4)
         return tex
@@ -203,7 +254,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             let topPixels: Float = contentH <= availH
                 ? margin + (availH - contentH) / 2
                 : margin - scrollOffset   // tall content: anchor top, pan down
-            let bottomPixels = topPixels - contentH
+            let bottomPixels = topPixels + contentH
             let left = -1 + 2 * margin / vw
             let right = -1 + 2 * (margin + Float(tex.width) * scale) / vw
             let top = 1 - 2 * topPixels / vh
@@ -232,10 +283,12 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     // MARK: - MTKViewDelegate
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+        attachedView = view
         view.needsDisplay = true   // on-demand mode: redraw after a resize
     }
 
     func draw(in view: MTKView) {
+        attachedView = view
         guard let drawable = view.currentDrawable,
               let pass = view.currentRenderPassDescriptor,
               let cb = queue.makeCommandBuffer() else { return }

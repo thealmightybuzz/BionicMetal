@@ -1,6 +1,6 @@
 # BionicMetal
 
-**Version 0.22.0** · [Changelog](CHANGELOG.md) · MIT License
+**Version 0.22.1** · [Changelog](CHANGELOG.md) · MIT License
 
 A Metal-optimized agent app for macOS. GPU-first rendering (solid black canvas
 with a CoreText transcript atlas), a native tool-calling agent loop against
@@ -61,8 +61,11 @@ Optional: `scripts/build_metallib.sh` compiles `scripts/Shaders.metal` into a
   memory footprint, refreshed every 3 s.
 - **Agent loop:** native OpenAI `tool_calls` streaming with `list_dir` and
   `read_file` auto-approved, and `write_file` / `run_shell` requiring explicit
-  approval. Paths are sandboxed to the workspace; timed-out shell commands kill
-  their whole descendant process tree.
+  approval. File tools stay inside the workspace; an approved shell command
+  runs with your user account's full access (and the remote account's access in
+  SSH workspaces) — approve it only when you trust the command. Timed-out shell
+  commands kill their whole descendant process tree, and output is capped at
+  64 KB per call.
 - **Providers:** LM Studio models (local and LM Link remote, both served by the
   LM Studio API) plus a cloud provider on the Gemini free tier. Grouped model
   menu, per-session reasoning level, Settings sheet for the server base URL.

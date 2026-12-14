@@ -161,6 +161,11 @@ final class BPETokenizer {
 enum TokenEstimator {
     private static let lock = NSLock()
     private static var tokenizer: BPETokenizer?
+    /// Small memo of recent estimates: the transcript re-asks for unchanged
+    /// messages on every rebuild, and BPE counting is the expensive part.
+    private static var memo: [String: Int] = [:]
+    private static var memoOrder: [String] = []
+    private static let memoLimit = 64
 
     /// Load the tokenizer off the main thread at app startup.
     static func prewarm() {
@@ -178,10 +183,20 @@ enum TokenEstimator {
 
     static func estimate(_ text: String) -> Int {
         lock.lock()
+        if let hit = memo[text] { lock.unlock(); return hit }
         let current = tokenizer
         lock.unlock()
-        if let current { return current.count(text) }
-        return heuristic(text)
+
+        let value = current.map { $0.count(text) } ?? heuristic(text)
+
+        lock.lock()
+        memo[text] = value
+        memoOrder.append(text)
+        while memoOrder.count > memoLimit {
+            memo.removeValue(forKey: memoOrder.removeFirst())
+        }
+        lock.unlock()
+        return value
     }
 
     /// Fallback until the tokenizer loads (or when tokenizer.json is absent).

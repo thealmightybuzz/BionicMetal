@@ -38,6 +38,7 @@ enum SSHError: Error, LocalizedError {
 final class SSHClient {
     let config: SSHConfig
     private var rootCache: String?
+    private let cacheLock = NSLock()
 
     init(config: SSHConfig) { self.config = config }
 
@@ -86,15 +87,25 @@ final class SSHClient {
             let group = DispatchGroup()
         }
         let buffer = Buffer()
+        let cap = 1 * 1024 * 1024
+        func drain(_ handle: FileHandle, into assign: @escaping (Data) -> Void) {
+            var kept = Data()
+            while let chunk = try? handle.read(upToCount: 64 * 1024), !chunk.isEmpty {
+                if kept.count <= cap {
+                    kept.append(chunk.prefix(cap + 1 - kept.count))
+                }
+            }
+            assign(kept)
+        }
         buffer.group.enter()
         DispatchQueue.global(qos: .utility).async {
-            buffer.out = outPipe.fileHandleForReading.readDataToEndOfFile()
+            drain(outPipe.fileHandleForReading) { buffer.out = $0 }
             buffer.group.leave()
         }
         let errGroup = DispatchGroup()
         errGroup.enter()
         DispatchQueue.global(qos: .utility).async {
-            buffer.err = errPipe.fileHandleForReading.readDataToEndOfFile()
+            drain(errPipe.fileHandleForReading) { buffer.err = $0 }
             errGroup.leave()
         }
 
@@ -134,15 +145,54 @@ final class SSHClient {
         return result.output.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Quotes a remote path, letting a leading `~` (or `~/…`) expand.
+    private static func shellPath(_ raw: String) -> String {
+        if raw == "~" { return "~" }
+        if raw.hasPrefix("~/") { return "~/" + sq(String(raw.dropFirst(2))) }
+        return sq(raw)
+    }
+
     func resolvedRoot() throws -> String {
-        if let rootCache { return rootCache }
-        let result = try run("cd \(Self.sq(config.root)) && pwd -P")
+        cacheLock.lock()
+        if let cached = rootCache { cacheLock.unlock(); return cached }
+        cacheLock.unlock()
+
+        let result = try run("cd \(Self.shellPath(config.root)) && pwd -P")
         guard result.status == 0 else {
             throw SSHError.commandFailed(result.error.isEmpty ? result.output : result.error)
         }
         let root = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        cacheLock.lock()
         rootCache = root
+        cacheLock.unlock()
         return root
+    }
+
+    /// Canonicalizes a remote path. Existing leaves (including symlinks) resolve
+    /// through `realpath`; missing leaves resolve through their canonical parent.
+    private func canonicalPath(_ path: String) throws -> String {
+        let script = """
+        p=\(Self.sq(path))
+        if [ -e "$p" ] || [ -L "$p" ]; then
+          realpath "$p" 2>/dev/null || echo "$p"
+        else
+          d=$(dirname "$p"); b=$(basename "$p")
+          cd "$d" && printf '%s/%s\\n' "$(pwd -P)" "$b"
+        fi
+        """
+        let result = try run(script)
+        guard result.status == 0 else {
+            throw SSHError.commandFailed(result.error.isEmpty ? result.output : result.error)
+        }
+        let real = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        return real.isEmpty ? path : real
+    }
+
+    private func assertWithinRoot(_ real: String, input: String) throws {
+        let root = try resolvedRoot()
+        guard real == root || real.hasPrefix(root + "/") else {
+            throw SSHError.unsafePath(input)
+        }
     }
 
     private func absolutePath(_ input: String) throws -> String {
@@ -165,31 +215,20 @@ final class SSHClient {
         return path
     }
 
-    /// Resolve symlinks of the target's parent and verify containment.
-    private func assertContained(_ path: String) throws {
-        let root = try resolvedRoot()
-        if path == root { return }   // the workspace root itself is always valid
-        let parent = (path as NSString).deletingLastPathComponent
-        let result = try run("cd \(Self.sq(parent)) && pwd -P")
-        guard result.status == 0 else {
-            throw SSHError.commandFailed(result.error.isEmpty ? result.output : result.error)
-        }
-        let realParent = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard realParent == root || realParent.hasPrefix(root + "/") else {
-            throw SSHError.unsafePath(path)
-        }
-    }
-
     func list(_ relative: String) throws -> [RemoteEntry] {
         let path = try absolutePath(relative)
-        try assertContained(path)
-        let result = try run("cd \(Self.sq(path)) && pwd -P && LC_ALL=C ls -1Ap")
+        let real = try canonicalPath(path)
+        try assertWithinRoot(real, input: relative)
+        let result = try run("cd \(Self.sq(real)) && LC_ALL=C ls -1Ap")
         guard result.status == 0 else {
             throw SSHError.commandFailed(result.error.isEmpty ? result.output : result.error)
         }
-        var lines = result.output.split(whereSeparator: \.isNewline).map(String.init)
+        if relative.hasPrefix("/") {
+            // Absolute inputs may name the root itself; resolve once for display.
+        }
+        let base = real
+        let lines = result.output.split(whereSeparator: \.isNewline).map(String.init)
         guard !lines.isEmpty else { return [] }
-        let base = lines.removeFirst().trimmingCharacters(in: .whitespaces)
         let entries: [RemoteEntry] = lines.compactMap { line in
             guard line != "./" && line != "../" && !line.isEmpty else { return nil }
             let isDir = line.hasSuffix("/")
@@ -204,31 +243,49 @@ final class SSHClient {
 
     func read(_ relative: String, maxBytes: Int = 2_000_000) throws -> String {
         let path = try absolutePath(relative)
-        try assertContained(path)
-        let size = try run("wc -c < \(Self.sq(path))")
-        if let value = Int(size.output.trimmingCharacters(in: .whitespacesAndNewlines)),
-           value > maxBytes {
-            throw SSHError.tooLarge
-        }
-        let result = try run("cat \(Self.sq(path))")
+        let real = try canonicalPath(path)
+        try assertWithinRoot(real, input: relative)
+        // One bounded round-trip: never buffer more than the cap from the remote.
+        let cap = max(0, maxBytes)
+        let result = try run("head -c \(cap + 1) \(Self.sq(real))")
         guard result.status == 0 else {
             throw SSHError.commandFailed(result.error.isEmpty ? result.output : result.error)
         }
+        if result.output.utf8.count > cap { throw SSHError.tooLarge }
         return result.output
     }
 
     func write(_ relative: String, content: String) throws {
         let path = try absolutePath(relative)
-        let parent = (path as NSString).deletingLastPathComponent
-        let mk = try run("mkdir -p \(Self.sq(parent))")
-        guard mk.status == 0 else {
-            throw SSHError.commandFailed(mk.error.isEmpty ? mk.output : mk.error)
-        }
-        try assertContained(path)
+        let root = try resolvedRoot()
         let payload = Data(content.utf8).base64EncodedString() + "\n"
-        let script = "base64 -D > \(Self.sq(path)).mb.tmp 2>/dev/null || base64 -d > \(Self.sq(path)).mb.tmp; " +
-            "mv -f \(Self.sq(path)).mb.tmp \(Self.sq(path)) && chmod 600 \(Self.sq(path))"
-        let result = try run(script, stdin: Data(payload.utf8))
+        let allowed = "case \"$1\" in \(Self.sq(root))|\(Self.sq(root))/*) ;; "
+            + "*) echo \"path escapes the workspace root\" >&2; exit 3 ;; esac"
+        let script = """
+        set -e
+        p=\(Self.sq(path))
+        d=$(dirname "$p")
+        # Validate the nearest existing ancestor before creating anything.
+        a="$d"
+        while [ ! -d "$a" ] && [ "$a" != "/" ]; do a=$(dirname "$a"); done
+        real=$(cd "$a" && pwd -P)
+        \(allowed)
+        mkdir -p "$d"
+        real=$(cd "$d" && pwd -P)
+        \(allowed)
+        if [ -L "$p" ]; then
+          t=$(realpath "$p" 2>/dev/null || echo "$p")
+          set -- "$t"
+          \(allowed)
+        fi
+        tmp="$d/.bionicmetal-write-$$-$(date +%s)"
+        trap 'rm -f "$tmp"' EXIT
+        base64 -D > "$tmp" 2>/dev/null || base64 -d > "$tmp"
+        mv -f "$tmp" "$p"
+        chmod 600 "$p" 2>/dev/null || true
+        """
+        // `$1` is used by the containment case statement; feed it the candidate.
+        let result = try run("set -- " + Self.sq(path) + "\n" + script, stdin: Data(payload.utf8))
         guard result.status == 0 else {
             let message = result.error.isEmpty ? result.output : result.error
             throw SSHError.commandFailed(message.isEmpty ? "remote write failed" : message)
