@@ -1,0 +1,57 @@
+#!/bin/bash
+# Builds BionicMetal.app (release) with icon, Info.plist and ad-hoc signature.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+VERSION="$(cat VERSION 2>/dev/null || echo 0.0.0)"
+BUILD_NUMBER="$(date +%Y%m%d%H%M)"
+
+swift build -c release
+
+# Build-time Metal compilation when the toolchain is available.
+METALLIB=".build/default.metallib"
+./scripts/build_metallib.sh "$METALLIB" || true
+
+APP="BionicMetal.app"
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp .build/release/BionicMetal "$APP/Contents/MacOS/BionicMetal"
+strip -x "$APP/Contents/MacOS/BionicMetal" 2>/dev/null || true
+lipo -info "$APP/Contents/MacOS/BionicMetal" 2>/dev/null || true
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+.build/release/BionicMetal --export-icon "$TMP/icon-1024.png"
+mkdir -p "$TMP/AppIcon.iconset"
+for s in 16 32 128 256 512; do
+  sips -z $s $s "$TMP/icon-1024.png" --out "$TMP/AppIcon.iconset/icon_${s}x${s}.png" >/dev/null
+  d=$((s*2))
+  sips -z $d $d "$TMP/icon-1024.png" --out "$TMP/AppIcon.iconset/icon_${s}x${s}@2x.png" >/dev/null
+done
+iconutil -c icns "$TMP/AppIcon.iconset" -o "$APP/Contents/Resources/AppIcon.icns"
+if [ -f "$METALLIB" ]; then
+  cp "$METALLIB" "$APP/Contents/Resources/default.metallib"
+  echo "metallib: bundled build-time shaders"
+fi
+
+cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>BionicMetal</string>
+  <key>CFBundleDisplayName</key><string>BionicMetal</string>
+  <key>CFBundleIdentifier</key><string>local.bionicmetal.app</string>
+  <key>CFBundleExecutable</key><string>BionicMetal</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+  <key>CFBundleVersion</key><string>${BUILD_NUMBER}</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+PLIST
+
+codesign --force --deep --sign - "$APP" 2>/dev/null || echo "note: ad-hoc codesign skipped (harmless for local use)"
+echo "Built $APP v${VERSION}"
