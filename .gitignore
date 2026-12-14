@@ -1,0 +1,11 @@
+.build/
+.DS_Store
+*.xcodeproj
+.bionic-metal/
+.metal-bionic/
+BionicMetal.app/
+BionicMetal
+default.metallib
+*.zip
+config.json
+docs/perf/*.png
