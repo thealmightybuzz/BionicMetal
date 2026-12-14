@@ -1,0 +1,72 @@
+import SwiftUI
+import AppKit
+
+@main
+struct BionicMetalApp: App {
+    init() {
+        DefaultsMigration.run()
+        CrashLogger.install()
+        NSWindow.allowsAutomaticWindowTabbing = true
+        Task.detached(priority: .utility) { TokenEstimator.prewarm() }
+        let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "--export-icon"), i + 1 < args.count {
+            let path = args[i + 1]
+            exit(IconExport.export(to: path) ? 0 : 1)
+        }
+        if args.contains("--skills") {
+            SelfTest.skillsReport()
+        }
+        if args.contains("--skills-test") {
+            SelfTest.skillsTest()
+        }
+        if args.contains("--bionic-projects") {
+            SelfTest.bionicProjectsReport()
+        }
+        if args.contains("--ssh-test") {
+            SelfTest.sshTest()
+        }
+        if args.contains("--shelltimeout") {
+            SelfTest.shellTimeout()
+        }
+        if args.contains("--workspaces") {
+            SelfTest.listWorkspaces()
+        }
+        if args.contains("--agent-ping") {
+            SelfTest.agentPing()
+        }
+        if args.contains("--chat-ping") {
+            SelfTest.chatPing()
+        }
+        if args.contains("--perf") {
+            SelfTest.perf()
+        }
+        if args.contains("--selftest") {
+            SelfTest.run()  // prints JSON report and exits
+        }
+        NSApplication.shared.setActivationPolicy(.regular)
+    }
+
+    var body: some Scene {
+        WindowGroup("BionicMetal") {
+            ContentView()
+                .frame(minWidth: 760, minHeight: 520)
+        }
+        .defaultSize(width: 960, height: 640)
+        .commands {
+            CommandGroup(after: .newItem) {
+                Button("New Tab") {
+                    NSApp.newWindowForTab(nil)
+                }
+                .keyboardShortcut("t", modifiers: .command)
+                Button("Markdown Viewer…") {
+                    NotificationCenter.default.post(name: .showMarkdownViewer, object: nil)
+                }
+                .keyboardShortcut("m", modifiers: [.command, .shift])
+                Button("Skills…") {
+                    NotificationCenter.default.post(name: .showSkillsViewer, object: nil)
+                }
+                .keyboardShortcut("k", modifiers: [.command, .shift])
+            }
+        }
+    }
+}
