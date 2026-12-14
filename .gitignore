@@ -7,4 +7,5 @@ BionicMetal.app/
 /BionicMetal
 default.metallib
 *.zip
+*.dmg
 config.json

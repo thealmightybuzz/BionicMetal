@@ -4,6 +4,9 @@ All notable changes to BionicMetal are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
 ## Unreleased
+### Added
+- `scripts/make_dmg.sh` builds a drag-to-Applications disk image from the
+  packaged app bundle.
 
 ## v0.22.1 — 2026-12-14
 ### Changed
