@@ -5,6 +5,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
 ## Unreleased
 
+## v0.22.0 — 2026-12-14
+### Changed
+- Project version numbering restarted at 0.22.0 while the app is pre-1.0.
+  Feature work bumps the minor number, fixes bump the patch number (e.g.
+  0.22.1, 0.23.0). Earlier v2.x entries keep their original numbers.
+
 ## v2.1.1 — 2026-12-14
 ### Changed
 - README rewritten as setup and usage documentation: requirements, build

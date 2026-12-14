@@ -1,6 +1,6 @@
 # BionicMetal
 
-**Version 2.1.1** · [Changelog](CHANGELOG.md) · MIT License
+**Version 0.22.0** · [Changelog](CHANGELOG.md) · MIT License
 
 A Metal-optimized agent app for macOS. GPU-first rendering (solid black canvas
 with a CoreText transcript atlas), a native tool-calling agent loop against
@@ -114,6 +114,9 @@ Optional: `scripts/build_metallib.sh` compiles `scripts/Shaders.metal` into a
   app's `Info.plist` (`CFBundleShortVersionString` and build number).
 - `scripts/bump_version.sh [patch|minor|major]` bumps `VERSION` and inserts a
   new section in [CHANGELOG.md](CHANGELOG.md). Fill in the notes, then build.
+- The app is pre-1.0: features bump the minor number (0.22 → 0.23) and fixes
+  bump the patch number (0.22.0 → 0.22.1). Reaching 1.0 is a deliberate
+  decision once the feature set is complete.
 - CI (`.github/workflows/ci.yml`) builds the release binary and runs the
   headless self-test on every push and pull request.
 
