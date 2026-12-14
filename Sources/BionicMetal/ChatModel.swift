@@ -40,6 +40,7 @@ final class ChatModel: ObservableObject {
     struct PendingApproval: Identifiable {
         let id = UUID()
         let call: ToolCall
+        var reviewReason: String? = nil
     }
 
     @Published var messages: [Message] = []
@@ -92,7 +93,15 @@ final class ChatModel: ObservableObject {
 
     // MARK: - Transcript cache (incremental assembly)
 
-    private func refreshTranscript() {
+    private var showToolCalls = ToolPreferences.shared.showToolCalls
+
+    func setShowToolCalls(_ value: Bool) {
+        guard showToolCalls != value else { return }
+        showToolCalls = value
+        refreshTranscript(force: true)
+    }
+
+    private func refreshTranscript(force: Bool = false) {
         if messages.isEmpty {
             transcriptCache = NSMutableAttributedString(
                 attributedString: TranscriptBuilder.welcome())
@@ -101,7 +110,7 @@ final class ChatModel: ObservableObject {
             transcript = transcriptCache
             return
         }
-        if renderedMessageCount != messages.count || transcriptLastBlockRange == nil {
+        if force || renderedMessageCount != messages.count || transcriptLastBlockRange == nil {
             rebuildTranscriptCache()
         } else {
             updateLastTranscriptBlock()
@@ -125,9 +134,20 @@ final class ChatModel: ObservableObject {
     }
 
     private func rebuildTranscriptCache() {
+        let estimates = messageEstimates()
+        let visible: [(message: Message, estimate: Int)] = zip(messages, estimates)
+            .filter { message, _ in
+                ToolVisibility.shouldDisplay(
+                    role: message.role.rawValue,
+                    text: message.text,
+                    hasToolCalls: !message.toolCalls.isEmpty,
+                    includeToolCalls: showToolCalls)
+            }
+            .map { ($0.0, $0.1) }
+        let visibleMessages = visible.map(\.message)
         let (window, dropped) = TranscriptBuilder.windowed(
-            messages: messages, tokenBudget: Self.tokenBudget,
-            estimates: messageEstimates())
+            messages: visibleMessages, tokenBudget: Self.tokenBudget,
+            estimates: visible.map(\.estimate))
         let cache = NSMutableAttributedString()
         if dropped > 0 { cache.append(TranscriptBuilder.marker()) }
         var lastRange = NSRange(location: 0, length: 0)
@@ -144,7 +164,12 @@ final class ChatModel: ObservableObject {
 
     /// Only the last (streaming) message changed: re-render just that block.
     private func updateLastTranscriptBlock() {
-        guard let last = messages.last, let range = transcriptLastBlockRange,
+        guard let last = messages.last,
+              ToolVisibility.shouldDisplay(
+                role: last.role.rawValue, text: last.text,
+                hasToolCalls: !last.toolCalls.isEmpty,
+                includeToolCalls: showToolCalls),
+              let range = transcriptLastBlockRange,
               range.location + range.length <= transcriptCache.length else {
             rebuildTranscriptCache()
             return
@@ -248,6 +273,13 @@ final class ChatModel: ObservableObject {
         activeWorkspace.isLocal || activeWorkspace.kind == .ssh
     }
 
+    var researchBackend: WorkspaceBackend {
+        if activeWorkspace.kind == .ssh, let config = activeWorkspace.sshConfig {
+            return SSHBackend(config: config)
+        }
+        return LocalBackend(workspace: workspaceURL)
+    }
+
     private func makeTools(for workspace: Workspace) -> ToolRegistry {
         if workspace.kind == .ssh, let config = workspace.sshConfig {
             return ToolRegistry(ssh: config)
@@ -300,6 +332,7 @@ final class ChatModel: ObservableObject {
         if isStreaming { stop() }   // never append a live stream to another workspace
         saveCurrent()
         activeWorkspaceID = id
+        RouterClient.workspaceID = id
         WorkspaceStore.setActiveID(id)
         releaseSessionClaims()
         clientGeneration += 1
@@ -395,7 +428,9 @@ final class ChatModel: ObservableObject {
     }
 
     func removeWorkspace(id: String) {
-        guard id.hasPrefix("remote-") else { return }
+        // SSH workspaces are stored with an `ssh-` id; HTTP remotes with
+        // `remote-`. Accept both so every saved custom workspace is removable.
+        guard id.hasPrefix("remote-") || id.hasPrefix("ssh-") else { return }
         var custom = WorkspaceStore.customWorkspaces()
         custom.removeAll { $0.id == id }
         WorkspaceStore.saveCustom(custom)
@@ -405,7 +440,7 @@ final class ChatModel: ObservableObject {
 
     // MARK: - Models
 
-    var geminiKeyAvailable: Bool { ModelCatalog.resolveGeminiKey() != nil }
+    var geminiKeyAvailable: Bool { RouterClient.isAvailable }
 
     func refreshModels() async {
         clientGeneration += 1
@@ -419,6 +454,7 @@ final class ChatModel: ObservableObject {
             inventory = snapshot.models
             sources = snapshot.sources
         }
+        RouterClient.workspaceID = workspace.id
         var catalog: [AppModel] = []
         do {
             let ids = try await activeClient.listModels()
@@ -431,12 +467,12 @@ final class ChatModel: ObservableObject {
             status = "connected"
         } catch {
             guard generation == clientGeneration else { return }
-            status = ModelCatalog.resolveGeminiKey() != nil
-                ? "LM Studio offline — cloud models only"
+            status = RouterClient.isAvailable
+                ? "LM Studio offline — Gemini via router"
                 : "offline — start the LM Studio server"
         }
         guard generation == clientGeneration else { return }
-        catalog += ModelCatalog.geminiModels()
+        catalog += await ModelCatalog.geminiModels(using: RouterClient())
         models = catalog
         if selectedModel.isEmpty || !catalog.contains(where: { $0.id == selectedModel }) {
             selectedModel = catalog.first(where: { $0.id.hasPrefix("lmstudio:qwen3-14b") })?.id
@@ -557,9 +593,19 @@ final class ChatModel: ObservableObject {
                 if Task.isCancelled || calls.isEmpty { break }
                 for call in calls {
                     if Task.isCancelled { break }
-                    var approved = true
-                    if ToolRegistry.needsApproval(call.name) {
-                        approved = await self.requestApproval(call)
+                    let policy = ToolPreferences.shared.executionPolicy
+                    var review: ToolCheckReview?
+                    if policy == .modelCheck {
+                        self.status = "checking \(call.name)…"
+                        review = await self.modelCheck(call, token: token)
+                    }
+                    if Task.isCancelled { break }
+                    var approved = false
+                    switch ToolPolicyDecision.decide(policy: policy, review: review) {
+                    case .execute:
+                        approved = true
+                    case .ask(let reason):
+                        approved = await self.requestApproval(call, reason: reason)
                     }
                     if Task.isCancelled { break }
                     let result: ToolResult
@@ -611,12 +657,7 @@ final class ChatModel: ObservableObject {
                                            tools: toolsEnabled ? ToolRegistry.specs : nil,
                                            reasoning: reasoning)
             case .gemini:
-                guard let key = ModelCatalog.resolveGeminiKey() else {
-                    throw NSError(domain: "BionicMetal", code: 3, userInfo:
-                        [NSLocalizedDescriptionKey: "Gemini API key missing"])
-                }
-                stream = client.streamGemini(model: modelName, messages: history,
-                                             apiKey: key)
+                stream = client.streamGemini(model: modelName, messages: history)
             }
             // Coalesce streamed tokens: publish UI/transcript updates at ~20 Hz
             // instead of once per token (keeps long transcripts responsive).
@@ -672,9 +713,10 @@ final class ChatModel: ObservableObject {
         return calls
     }
 
-    private func requestApproval(_ call: ToolCall) async -> Bool {
+    private func requestApproval(_ call: ToolCall,
+                                 reason: String? = nil) async -> Bool {
         await withCheckedContinuation { cont in
-            pendingApproval = PendingApproval(call: call)
+            pendingApproval = PendingApproval(call: call, reviewReason: reason)
             approvalContinuation = cont
             status = "approval needed: \(call.name)"
             // Auto-deny after 120 s so the agent loop can never hang forever on
@@ -687,6 +729,46 @@ final class ChatModel: ObservableObject {
             }
             approvalTimeoutTask = timeout
         }
+    }
+
+    private func modelCheck(_ call: ToolCall, token: UUID) async -> ToolCheckReview {
+        let (provider, modelName) = AppModel.parse(selectedModel)
+        guard provider == .lmstudio else {
+            return .malformed(reason: "model checking requires an LM Studio model")
+        }
+        let request = messages.last(where: { $0.role == .user })?.text ?? ""
+        let arguments = String(call.arguments.prefix(6_000))
+        let truncated = call.arguments.count > arguments.count ? "\n[arguments truncated]" : ""
+        let prompt = """
+        Review a proposed tool call before execution. Allow it only when it directly
+        advances the user's request and stays within the selected workspace. Deny
+        destructive, unrelated, credential-seeking, or exfiltration-like actions.
+
+        User request:
+        \(String(request.prefix(4_000)))
+
+        Tool: \(call.name)
+        Arguments:
+        \(arguments)\(truncated)
+
+        Return JSON only, exactly: {"allow":true|false,"reason":"short reason"}
+        """
+        var text = ""
+        do {
+            for try await event in client.streamChat(
+                model: modelName,
+                messages: [.init(role: "system", content: "You are a strict tool-safety reviewer."),
+                           .init(role: "user", content: prompt)],
+                tools: nil,
+                reasoning: "off") {
+                if Task.isCancelled || token != runToken { break }
+                if case .text(let delta) = event { text += delta }
+            }
+        } catch {
+            return .malformed(reason: error.localizedDescription)
+        }
+        guard token == runToken else { return .malformed(reason: "run stopped") }
+        return ToolCheckReview.parse(text)
     }
 
     private func chatMessage(_ m: Message) -> ChatMessage {
@@ -963,7 +1045,7 @@ enum TranscriptBuilder {
         ]))
         out.append(NSAttributedString(
             string: "Agent mode · ask a question or request file/shell work. "
-                + "Write and shell tools require approval.\n",
+                + "Tool execution follows the selected safety mode.\n",
             attributes: [
                 .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .regular),
                 .foregroundColor: NSColor(calibratedWhite: 0.80, alpha: 1.0),

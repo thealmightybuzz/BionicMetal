@@ -14,6 +14,7 @@ struct ShortcutsView: View {
             ("⇧⌘M", "Open Markdown viewer"),
             ("⇧⌘K", "Open Skills manager"),
             ("⇧⌘L", "Open Local Model Server"),
+            ("⇧⌘R", "Open Deep Research"),
             ("⇧⌘/", "Show keyboard shortcuts"),
         ]),
         ("Chat", [

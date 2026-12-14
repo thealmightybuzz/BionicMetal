@@ -49,13 +49,11 @@ struct AppModel: Identifiable, Hashable {
 }
 
 enum ModelCatalog {
-    /// Free-tier chat models verified against the bundled Gemini key (2026-12).
-    static let geminiFreeModels = [
-        "gemini-flash-lite-latest",
-        "gemini-3.1-flash-lite",
-        "gemini-flash-latest",
-    ]
+    /// Last router-reported Gemini tiers, keyed by canonical model name.
+    nonisolated(unsafe) static var geminiTiers: [String: String] = [:]
 
+    /// Managed research still uses the interactions endpoint directly; the
+    /// normal chat/research path goes through RouterClient.
     static func resolveGeminiKey() -> String? {
         if let key = ProcessInfo.processInfo.environment["GEMINI_API_KEY"],
            !key.isEmpty {
@@ -72,12 +70,26 @@ enum ModelCatalog {
         return key
     }
 
-    static func geminiModels() -> [AppModel] {
-        guard resolveGeminiKey() != nil else { return [] }
-        return geminiFreeModels.map {
-            AppModel(id: AppModel.qualify(provider: .gemini, name: $0),
-                     provider: .gemini, name: $0, label: "☁︎ " + $0)
-        }
+    static func geminiCatalog(using router: RouterClient?) async -> [RouterClient.ModelInfo] {
+        guard let router else { return [] }
+        let models = (try? await router.listGeminiModels()) ?? []
+        geminiTiers = Dictionary(uniqueKeysWithValues: models.map { ($0.name, $0.tier) })
+        return models
+    }
+
+    static func geminiModels(using router: RouterClient?) async -> [AppModel] {
+        await geminiCatalog(using: router)
+            .filter(\.isFree)
+            .map {
+                AppModel(id: AppModel.qualify(provider: .gemini, name: $0.name),
+                         provider: .gemini, name: $0.name, label: "☁︎ " + $0.name)
+            }
+    }
+
+    static func isPaidGemini(_ name: String) -> Bool {
+        let bare = name.replacingOccurrences(of: "models/", with: "")
+        if let tier = geminiTiers[bare] { return tier != "free" }
+        return bare.lowercased().contains("pro")
     }
 }
 

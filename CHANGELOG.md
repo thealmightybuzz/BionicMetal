@@ -3,6 +3,73 @@
 All notable changes to BionicMetal are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.24.0 — 2026-12-14
+### Added
+- Per-pane tool execution control: Automatic, Ask every time, or Model check.
+  Model check reviews each proposed call with the selected LM Studio model and
+  falls back to user approval when the review denies or cannot be parsed.
+- Show/hide tool calls toggle. Hidden tool activity remains in session history
+  and model context.
+- Deep Research workspace with a primary research agent, bounded parallel
+  workers, editable plan approval, workspace/web retrieval, source ledger,
+  citation audit, durable checkpoints/resume, activity timeline, cited reports,
+  and follow-up questions.
+- Automatic research-model discovery across local LM Studio, LM Link,
+  configured REST endpoints, and private-LAN LM Studio servers.
+- Ability-based Auto assignment for Lead, Workers, and Verifier, with
+  user-changeable selectors for every role.
+- User-defined research worker count from 1–8.
+- Explicit paid-model enablement and a per-project approximate paid-token cap.
+- Optional managed Gemini and OpenAI Deep Research adapters behind both the
+  in-app paid toggle and an environment opt-in.
+- A 24-case research benchmark dataset and structural quality evaluator.
+### Changed
+- Gemini chat and research now run through the `model-router` skill via a new
+  `RouterClient`: quota reservations, the paid gate, idempotency, cost
+  accounting, and the shared cross-workspace ledger apply to the app. Swift no
+  longer handles the Gemini key on those paths.
+- Gemini model discovery comes from `router.py list --json`; the hard-coded
+  free/paid lists and the JSON config-key read were removed from the chat path.
+- LM Studio streams request a final usage chunk and log real input/output tokens
+  to the router ledger instead of relying only on local estimates.
+- Gemini tool-result turns are preserved as text instead of being silently
+  dropped from the request body.
+- Model execution defaults to Ask every time when no prior preference exists.
+- Tool approval cards show the model-check denial or failure reason.
+- Research tasks use explicit reasoning-depth and research-depth controls;
+  provider-native hidden reasoning is never fabricated or exposed.
+### Security
+- SSH write containment now canonicalizes and re-validates every step (nearest
+  existing ancestor, post-mkdir parent, and the leaf), so an intermediate
+  symlink inside the workspace can no longer direct a write outside the root.
+  Only newly created files are forced to mode 0600; overwrites preserve modes.
+- SSH reads respect the requested cap: output capture is bounded by the read
+  limit (capped at 16 MiB) and oversized files raise an explicit error instead of
+  being silently truncated. A 1.5 MB file now returns in full.
+- `run_shell` no longer hangs past its timeout when a background grandchild holds
+  the output pipe: descendants are reaped and the read end is force-closed on
+  both normal exit and timeout.
+- Per-project paid-token limits are hard caps. Paid calls reserve input plus a
+  conservative output allowance atomically before execution (and send that as the
+  provider max-output limit), worker batches are reserved up front, and managed
+  Deep Research enforces the cap live while polling.
+- Discovered LAN/REST model endpoints require explicit user trust before they can
+  be auto-assigned or receive workspace content; untrusted endpoints stay visible
+  but unusable.
+- Research web fetches block loopback, private, link-local, carrier-grade-NAT,
+  and cloud-metadata addresses (IPv4 + IPv6) and cap redirects at five hops with
+  per-hop re-validation.
+- Session, research, and crash files are created with mode 0600 from the start.
+### Fixed
+- `removeWorkspace` accepts both `remote-` and `ssh-` workspace ids so every saved
+  custom workspace can be removed.
+- Release builds use `-O` instead of `-Ounchecked`, keeping bounds/overflow checks
+  on in optimized binaries.
+- Verification and synthesis prompts repeat the untrusted-content boundary so
+  embedded directives in findings or sources cannot alter tool policy.
+- Tool approval is default-deny: Deny stays on Esc and Approve has no keyboard
+  shortcut, so a stray Return while typing can never approve a call.
+
 ## v0.23.1 — 2026-12-14
 ### Fixed
 - Port numbers and technical counts no longer use locale grouping separators;
@@ -103,6 +170,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 ### Changed
 - README rewritten as setup and usage documentation: requirements, build
   steps, features, shortcuts, configuration, privacy and limitations.
+- Removed internal engineering notes and screenshots from the repository.
+- Cleaned code comments so they describe behavior rather than project history.
 ### Fixed
 - `.gitignore` binary pattern is now anchored, so `Sources/BionicMetal` is
   included in the published repository.

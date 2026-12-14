@@ -9,3 +9,4 @@ default.metallib
 *.zip
 *.dmg
 config.json
+scripts/prepare_public_copy.sh

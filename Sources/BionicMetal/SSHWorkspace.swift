@@ -49,7 +49,8 @@ final class SSHClient {
     private func hostArguments() -> [String] {
         var args = [
             "-o", "BatchMode=yes",
-            "-o", "StrictHostKeyChecking=accept-new",
+            "-o", "StrictHostKeyChecking=yes",
+            "-o", "UserKnownHostsFile=\(NSHomeDirectory())/.ssh/known_hosts",
             "-o", "ConnectTimeout=6",
             "-o", "ControlMaster=auto",
             "-o", "ControlPath=\(NSHomeDirectory())/.ssh/bionic-metal-%C",
@@ -65,7 +66,8 @@ final class SSHClient {
 
     @discardableResult
     func run(_ script: String, timeout: TimeInterval = 20,
-             stdin: Data? = nil) throws -> (status: Int32, output: String, error: String) {
+             stdin: Data? = nil,
+             outputCap: Int = 1_048_576) throws -> (status: Int32, output: String, error: String) {
         guard FileManager.default.isExecutableFile(atPath: "/usr/bin/ssh") else {
             throw SSHError.unavailable
         }
@@ -87,7 +89,7 @@ final class SSHClient {
             let group = DispatchGroup()
         }
         let buffer = Buffer()
-        let cap = 1 * 1024 * 1024
+        let cap = outputCap
         func drain(_ handle: FileHandle, into assign: @escaping (Data) -> Void) {
             var kept = Data()
             while let chunk = try? handle.read(upToCount: 64 * 1024), !chunk.isEmpty {
@@ -246,8 +248,9 @@ final class SSHClient {
         let real = try canonicalPath(path)
         try assertWithinRoot(real, input: relative)
         // One bounded round-trip: never buffer more than the cap from the remote.
-        let cap = max(0, maxBytes)
-        let result = try run("head -c \(cap + 1) \(Self.sq(real))")
+        let cap = max(0, min(maxBytes, 16 * 1024 * 1024))
+        let result = try run("head -c \(cap + 1) \(Self.sq(real))",
+                             outputCap: cap + 1)
         guard result.status == 0 else {
             throw SSHError.commandFailed(result.error.isEmpty ? result.output : result.error)
         }
@@ -255,6 +258,16 @@ final class SSHClient {
         return result.output
     }
 
+    /// Writes a file inside the SSH workspace root.
+    ///
+    /// Containment: every step canonicalizes and re-validates against the root
+    /// allowlist, and the final write is an atomic temp-file + `mv` inside the
+    /// validated directory. A residual TOCTOU window remains between leaf
+    /// validation and the `mv`: a *concurrent* process with write access to the
+    /// remote workspace could swap the leaf for an out-of-root symlink in that
+    /// instant. This is accepted as full-remote-admin trust (the SSH root is the
+    /// user's own machine/directory) — closing it fully would require remote-side
+    /// O_NOFOLLOW semantics unavailable over plain SSH.
     func write(_ relative: String, content: String) throws {
         let path = try absolutePath(relative)
         let root = try resolvedRoot()
@@ -265,26 +278,31 @@ final class SSHClient {
         set -e
         p=\(Self.sq(path))
         d=$(dirname "$p")
-        # Validate the nearest existing ancestor before creating anything.
+        # Walk up to the nearest existing ancestor and canonicalize it.
         a="$d"
         while [ ! -d "$a" ] && [ "$a" != "/" ]; do a=$(dirname "$a"); done
         real=$(cd "$a" && pwd -P)
-        \(allowed)
+        set -- "$real"; \(allowed)
         mkdir -p "$d"
-        real=$(cd "$d" && pwd -P)
-        \(allowed)
-        if [ -L "$p" ]; then
-          t=$(realpath "$p" 2>/dev/null || echo "$p")
-          set -- "$t"
-          \(allowed)
+        real2=$(cd "$d" && pwd -P)
+        set -- "$real2"; \(allowed)
+        # Canonicalize the leaf, then validate the canonical path exactly like
+        # read/list do (a symlinked intermediate can no longer escape).
+        leaf="$real2/$(basename "$p")"
+        if [ -e "$leaf" ] || [ -L "$leaf" ]; then
+          target=$(realpath "$leaf" 2>/dev/null || echo "$leaf")
+        else
+          target="$leaf"
         fi
-        tmp="$d/.bionicmetal-write-$$-$(date +%s)"
+        set -- "$target"; \(allowed)
+        if [ -e "$target" ] || [ -L "$target" ]; then isNew=0; else isNew=1; fi
+        tmp="$real2/.bionicmetal-write-$$-$(date +%s)"
         trap 'rm -f "$tmp"' EXIT
         base64 -D > "$tmp" 2>/dev/null || base64 -d > "$tmp"
-        mv -f "$tmp" "$p"
-        chmod 600 "$p" 2>/dev/null || true
+        mv -f "$tmp" "$target"
+        # Set restrictive mode on newly created files only; preserve overrides.
+        if [ "$isNew" = 1 ]; then chmod 600 "$target" 2>/dev/null || true; fi
         """
-        // `$1` is used by the containment case statement; feed it the candidate.
         let result = try run("set -- " + Self.sq(path) + "\n" + script, stdin: Data(payload.utf8))
         guard result.status == 0 else {
             let message = result.error.isEmpty ? result.output : result.error

@@ -64,13 +64,14 @@ Optional: `scripts/build_metallib.sh` compiles `scripts/Shaders.metal` into a
   tool awaits your decision.
 - **Live RAM readout:** the bottom-right status strip shows the app's physical
   memory footprint, refreshed every 3 s.
-- **Agent loop:** native OpenAI `tool_calls` streaming with `list_dir` and
-  `read_file` auto-approved, and `write_file` / `run_shell` requiring explicit
-  approval. File tools stay inside the workspace; an approved shell command
-  runs with your user account's full access (and the remote account's access in
-  SSH workspaces) — approve it only when you trust the command. Timed-out shell
-  commands kill their whole descendant process tree, and output is capped at
-  64 KB per call.
+- **Agent loop:** native OpenAI `tool_calls` streaming with `list_dir`,
+  `read_file`, `write_file`, and `run_shell`. The pane shield menu selects the
+  execution policy: **Automatic**, **Ask every time**, or **Model check**. Model
+  check asks the selected LM Studio model to review each proposed call and
+  falls back to user approval on a denial or unreadable response. A separate
+  toggle shows or hides tool activity without changing stored history or model
+  context. File tools stay inside the workspace; shell tools retain their
+  timeout and output bounds.
 - **Providers:** LM Studio models (local and LM Link remote, both served by the
   LM Studio API) plus a cloud provider on the Gemini free tier. Grouped model
   menu with source labels, per-session reasoning level, Settings sheet for the
@@ -81,6 +82,15 @@ Optional: `scripts/build_metallib.sh` compiles `scripts/Shaders.metal` into a
   Models are labelled **This Mac**, **LM Link · device**, **Remote endpoint ·
   workspace**, or neutral **LM Studio** when identity is unresolved. LM Link and
   configured remote-endpoint models are visible but read-only here.
+- **Deep Research:** primary-agent research planner with a user-defined 1–8
+  workers, workspace and web source retrieval, editable plan approval, live
+  activity, durable checkpoints/resume, a source ledger, citation audit, cited
+  Markdown reports, and report follow-ups. A discovery module finds local,
+  LM Link, configured REST, and private-LAN LM Studio models, scores them per
+  role, and auto-assigns Lead, Workers, and Verifier. Paid model access is off
+  until explicitly enabled, requires a per-project approximate paid-token
+  limit, and optional managed Gemini/OpenAI Deep Research adapters also require
+  `BIONIC_METAL_ENABLE_MANAGED_RESEARCH=1`.
 - **Remote workspaces:** switcher for LM Link devices, custom remote LM Studio
   endpoints (probed for reachability and model count), and remote Bionic
   machines over SSH (`user@host:path`). SSH workspaces get a file
@@ -89,6 +99,10 @@ Optional: `scripts/build_metallib.sh` compiles `scripts/Shaders.metal` into a
   stored per workspace.
 - **Chat core:** SSE streaming from both providers, stop/regenerate, and
   markdown rendering (headings, bullets, fenced code, quotes).
+- **Router-owned Gemini:** chat and research Gemini calls run through the
+  `model-router` skill’s `stream`/`call` commands, so quota reservations, the
+  paid gate, idempotency, cost accounting, and the shared ledger apply to the
+  app. Swift never handles the Gemini key on those paths.
 - **Sessions:** workspace-local persistence in `.bionic-metal/` (session index
   plus per-session JSON) with the workspace label in the top bar.
 - **Polish:** app icon and crash logs at `~/Library/Logs/BionicMetal/`.
@@ -101,6 +115,7 @@ Optional: `scripts/build_metallib.sh` compiles `scripts/Shaders.metal` into a
 | `⇧⌘M` | Markdown viewer |
 | `⇧⌘K` | Skills manager |
 | `⇧⌘L` | Local model server |
+| `⇧⌘R` | Deep Research |
 | `⇧⌘/` | Keyboard shortcuts |
 | `⌘↩` | Send message |
 
@@ -112,9 +127,17 @@ Optional: `scripts/build_metallib.sh` compiles `scripts/Shaders.metal` into a
   `http://127.0.0.1:1234/v1`; also editable in Settings).
 - `BIONIC_METAL_EXCLUDE_DEVICES=name1,name2` — hides matching LM Link devices
   from the workspace switcher (substring match, comma separated).
-- `GEMINI_API_KEY` — enables the cloud provider. BionicMetal otherwise reads
-  the local model-router configuration at
-  `~/.lmstudio/skills/model-router/config.json` when present.
+- `MODEL_ROUTER_SCRIPT` — explicit path to `router.py` (default:
+  `~/.lmstudio/skills/model-router/router.py`, then project skill roots).
+- `MODEL_ROUTER_PYTHON` — Python interpreter for the router (default `python3`).
+- `GEMINI_API_KEY` — only used by the optional managed Deep Research adapter.
+  Normal chat/research Gemini traffic goes through the router, which owns the
+  key (`GEMINI_API_KEY` or its `config.json`).
+- `BIONIC_METAL_DISABLE_LAN_SCAN=1` — disables private-LAN model discovery.
+- `BIONIC_METAL_ENABLE_MANAGED_RESEARCH=1` — enables the optional paid managed
+  Deep Research adapters after the in-app paid-model toggle is also enabled.
+- `OPENAI_API_KEY` and optional `BIONIC_METAL_OPENAI_RESEARCH_MODEL` — enable
+  and configure the managed OpenAI research adapter.
 - `default.metallib` beside a standalone binary — preferred precompiled
   shaders; otherwise the embedded shader source is compiled at launch.
 

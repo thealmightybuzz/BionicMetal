@@ -117,6 +117,7 @@ private final class UIState: ObservableObject {
     @Published var showSkills = false
     @Published var showModelServer = false
     @Published var showShortcuts = false
+    @Published var showResearch = false
 }
 
 // MARK: - App shell
@@ -152,6 +153,9 @@ struct ContentView: View {
         .sheet(isPresented: $ui.showShortcuts) {
             ShortcutsView()
         }
+        .sheet(isPresented: $ui.showResearch) {
+            ResearchView(chat: panes.primary)
+        }
         .sheet(isPresented: $ui.showRemoteFiles) {
             if let config = panes.primary.activeWorkspace.sshConfig {
                 RemoteWorkspaceView(config: config)
@@ -177,6 +181,9 @@ struct ContentView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .showShortcuts)) { _ in
             ui.showShortcuts = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .showResearch)) { _ in
+            ui.showResearch = true
         }
         .onAppear {
             NSApplication.shared.setActivationPolicy(.regular)
@@ -239,6 +246,10 @@ struct ContentView: View {
             .fixedSize()
             .help("Workspace folder — open a Bionic project or another folder")
             Spacer()
+            AppBarAction(icon: "binoculars.fill",
+                         help: "Deep Research (⇧⌘R)") {
+                ui.showResearch = true
+            }
             toolsMenu
             AppBarAction(icon: panes.isSplit
                          ? "rectangle.split.2x1.fill" : "rectangle.split.2x1",
@@ -356,6 +367,7 @@ struct ContentView: View {
 
 struct ChatPaneView: View {
     @ObservedObject var chat: ChatModel
+    @ObservedObject private var toolPrefs = ToolPreferences.shared
     let isFocused: Bool
 
     private var activity: ChatActivity {
@@ -386,6 +398,10 @@ struct ChatPaneView: View {
                         lineWidth: 1.5)
         )
         .animation(.easeOut(duration: 0.15), value: isFocused)
+        .onAppear { chat.setShowToolCalls(toolPrefs.showToolCalls) }
+        .onChange(of: toolPrefs.showToolCalls) { _, value in
+            chat.setShowToolCalls(value)
+        }
     }
 
     private var paneBar: some View {
@@ -440,6 +456,8 @@ struct ChatPaneView: View {
             .help("Reasoning level")
             .accessibilityLabel("Reasoning level")
 
+            toolModeMenu
+
             if chat.isStreaming {
                 ProgressView().controlSize(.small).tint(.cyan)
             }
@@ -473,6 +491,44 @@ struct ChatPaneView: View {
         .background(AppTheme.elevated, in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10)
             .stroke(AppTheme.separator, lineWidth: 1))
+    }
+
+    private var toolModeMenu: some View {
+        Menu {
+            Section("Automatic tool running") {
+                ForEach(ToolExecutionPolicy.allCases) { policy in
+                    Button {
+                        toolPrefs.executionPolicy = policy
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: toolPrefs.executionPolicy == policy
+                                  ? "checkmark" : "circle")
+                                .font(.system(size: 9))
+                                .frame(width: 10)
+                            Label(policy.label, systemImage: policy.icon)
+                        }
+                    }
+                }
+            }
+            Text(toolPrefs.executionPolicy.detail)
+            if toolPrefs.executionPolicy == .automatic {
+                Text("Warning: write and shell tools run without confirmation.")
+            }
+            if !chat.toolsEnabled {
+                Text("Tools are unavailable in HTTP-only workspaces.")
+            }
+            Divider()
+            Toggle(isOn: $toolPrefs.showToolCalls) {
+                Label("Show tool calls", systemImage: "eye")
+            }
+        } label: {
+            Image(systemName: toolPrefs.executionPolicy.icon)
+                .foregroundStyle(toolPrefs.executionPolicy == .automatic ? .orange : .cyan)
+        }
+        .menuStyle(.borderlessButton)
+        .frame(width: 24)
+        .help("Tool execution: \(toolPrefs.executionPolicy.label)")
+        .accessibilityLabel("Tool execution settings")
     }
 
     private var statusBadge: some View {
@@ -514,6 +570,11 @@ struct ChatPaneView: View {
                 Text("Approval required — \(pending.call.name)")
                     .font(.system(size: 13, weight: .semibold))
             }
+            if let reason = pending.reviewReason {
+                Text(reason)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.yellow.opacity(0.9))
+            }
             ScrollView {
                 Text(pending.call.arguments)
                     .font(.system(size: 11, design: .monospaced))
@@ -523,10 +584,12 @@ struct ChatPaneView: View {
             .frame(maxHeight: 110)
             HStack {
                 Spacer()
+                // Deny is the escape hatch (Esc). Approve deliberately has NO
+                // keyboard shortcut: a stray Return while typing in the message
+                // field must never approve a tool call (QA-8 default-deny).
                 Button("Deny") { chat.deny() }
                     .keyboardShortcut(.cancelAction)
                 Button("Approve") { chat.approve() }
-                    .keyboardShortcut(.defaultAction)
             }
         }
         .padding(12)

@@ -5,6 +5,7 @@ extension Notification.Name {
     static let showSkillsViewer = Notification.Name("BionicMetal.ShowSkillsViewer")
     static let showModelServer = Notification.Name("BionicMetal.ShowModelServer")
     static let showShortcuts = Notification.Name("BionicMetal.ShowShortcuts")
+    static let showResearch = Notification.Name("BionicMetal.ShowResearch")
 }
 
 final class SkillEditor: ObservableObject {
