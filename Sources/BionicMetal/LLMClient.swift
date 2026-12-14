@@ -35,6 +35,7 @@ enum SSEParser {
         var tools: [ToolFragment] = []
         var error: String?
         var blockReason: String?
+        var usage: [String: Any]?
     }
 
     static func event(from line: String) -> LineEvent? {
@@ -76,6 +77,9 @@ enum SSEParser {
         if let feedback = obj["promptFeedback"] as? [String: Any],
            let reason = feedback["blockReason"] as? String {
             event.blockReason = reason
+        }
+        if let usage = obj["usage"] as? [String: Any] {
+            event.usage = usage
         }
         return event
     }
@@ -180,7 +184,8 @@ struct LLMClient {
     func streamChat(model: String,
                     messages: [ChatMessage],
                     tools: [[String: Any]]? = nil,
-                    reasoning: String? = nil) -> AsyncThrowingStream<StreamEvent, Error> {
+                    reasoning: String? = nil,
+                    maxOutputTokens: Int? = nil) -> AsyncThrowingStream<StreamEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
@@ -194,7 +199,11 @@ struct LLMClient {
                         "model": model,
                         "messages": messages.map { $0.jsonObject() },
                         "stream": true,
+                        // Ask LM Studio for the final usage chunk so the router
+                        // ledger records real tokens instead of estimates.
+                        "stream_options": ["include_usage": true],
                     ]
+                    if let maxOutputTokens { body["max_tokens"] = maxOutputTokens }
                     if let tools, !tools.isEmpty {
                         body["tools"] = tools
                         body["tool_choice"] = "auto"
@@ -216,6 +225,8 @@ struct LLMClient {
                         throw ClientError.http(http.statusCode, detail)
                     }
 
+                    let started = Date()
+                    var usage: [String: Any]?
                     var acc: [Int: (id: String, name: String, args: String)] = [:]
                     for try await line in bytes.lines {
                         if Task.isCancelled { break }
@@ -225,6 +236,7 @@ struct LLMClient {
                         if let block = event.blockReason {
                             throw ClientError.provider("request blocked by provider (\(block))")
                         }
+                        if let u = event.usage { usage = u }
                         if let d = event.text, !d.isEmpty {
                             continuation.yield(.text(d))
                         }
@@ -244,6 +256,15 @@ struct LLMClient {
                         }
                         continuation.yield(.toolCalls(calls))
                     }
+                    if let usage,
+                       let tin = usage["prompt_tokens"] as? Int,
+                       let tout = usage["completion_tokens"] as? Int,
+                       let router = RouterClient() {
+                        router.logUsageSync(model: model, tokensIn: tin,
+                                            tokensOut: tout,
+                                            duration: Date().timeIntervalSince(started),
+                                            family: "lmstudio-local")
+                    }
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)
@@ -253,57 +274,26 @@ struct LLMClient {
         }
     }
 
-    /// Streams text from Gemini's streamGenerateContent (SSE) endpoint.
-    /// Cloud provider: no tool calls (agent tools stay local-only for now).
+    /// Streams Gemini through the model-router skill. The router owns the key,
+    /// quota reservation, paid gate and ledger; Swift only parses SSE text.
     func streamGemini(model: String,
                       messages: [ChatMessage],
-                      apiKey: String) -> AsyncThrowingStream<StreamEvent, Error> {
+                      maxOutputTokens: Int? = nil) -> AsyncThrowingStream<StreamEvent, Error> {
         AsyncThrowingStream { continuation in
+            guard let router = RouterClient() else {
+                continuation.finish(throwing: RouterClient.Failure(
+                    code: 6, kind: "router_unavailable",
+                    detail: "model-router skill not found; set MODEL_ROUTER_SCRIPT"))
+                return
+            }
+            let body = RouterClient.geminiBody(messages: messages)
+            let upstream = router.streamText(model: model, body: body,
+                                             maxOutputTokens: maxOutputTokens)
             let task = Task {
                 do {
-                    let system = messages.filter { $0.role == "system" }
-                        .map(\.content).joined(separator: "\n")
-                    let contents: [[String: Any]] = messages
-                        .filter { $0.role != "system" && $0.role != "tool" }
-                        .map {
-                            ["role": $0.role == "assistant" ? "model" : "user",
-                             "parts": [["text": $0.content]]]
-                        }
-                    var body: [String: Any] = ["contents": contents]
-                    if !system.isEmpty {
-                        body["systemInstruction"] = ["parts": [["text": system]]]
-                    }
-                    var comps = URLComponents(
-                        string: "https://generativelanguage.googleapis.com")!
-                    comps.path = "/v1beta/models/\(model):streamGenerateContent"
-                    comps.queryItems = [URLQueryItem(name: "alt", value: "sse")]
-                    guard let url = comps.url else { throw ClientError.badResponse }
-                    var req = URLRequest(url: url)
-                    req.httpMethod = "POST"
-                    req.timeoutInterval = 600
-                    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                    req.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
-                    req.httpBody = try JSONSerialization.data(withJSONObject: body)
-
-                    let (bytes, resp) = try await URLSession.shared.bytes(for: req)
-                    guard let http = resp as? HTTPURLResponse else {
-                        throw ClientError.badResponse
-                    }
-                    guard http.statusCode == 200 else {
-                        let detail = await Self.boundedBody(bytes, limit: 2_000)
-                        throw ClientError.http(http.statusCode, detail)
-                    }
-                    for try await line in bytes.lines {
+                    for try await delta in upstream {
                         if Task.isCancelled { break }
-                        guard let event = SSEParser.event(from: line) else { continue }
-                        if event.isDone { break }
-                        if let error = event.error { throw ClientError.provider(error) }
-                        if let block = event.blockReason {
-                            throw ClientError.provider("request blocked by provider (\(block))")
-                        }
-                        if let delta = event.text, !delta.isEmpty {
-                            continuation.yield(.text(delta))
-                        }
+                        continuation.yield(.text(delta))
                     }
                     continuation.finish()
                 } catch {

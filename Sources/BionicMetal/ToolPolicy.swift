@@ -1,0 +1,139 @@
+import Combine
+import Foundation
+
+enum ToolExecutionPolicy: String, CaseIterable, Identifiable {
+    case automatic
+    case askEveryTime
+    case modelCheck
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .automatic: return "Automatic"
+        case .askEveryTime: return "Ask every time"
+        case .modelCheck: return "Model check"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .automatic:
+            return "Run read, write, and shell tools without confirmation."
+        case .askEveryTime:
+            return "Require approval before every tool call."
+        case .modelCheck:
+            return "Let the model review each call; ask you if it denies or cannot verify."
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .automatic: return "shield.slash.fill"
+        case .askEveryTime: return "hand.raised.fill"
+        case .modelCheck: return "checkmark.shield.fill"
+        }
+    }
+}
+
+enum ToolCheckReview: Equatable {
+    case allowed(reason: String)
+    case denied(reason: String)
+    case malformed(reason: String)
+
+    static func parse(_ text: String) -> ToolCheckReview {
+        var cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.hasPrefix("```") {
+            if let firstNewline = cleaned.firstIndex(of: "\n") {
+                cleaned = String(cleaned[cleaned.index(after: firstNewline)...])
+            }
+            if let fence = cleaned.range(of: "```", options: .backwards) {
+                cleaned = String(cleaned[..<fence.lowerBound])
+            }
+        }
+        guard let first = cleaned.firstIndex(of: "{"),
+              let last = cleaned.lastIndex(of: "}"), first <= last else {
+            return .malformed(reason: "response was not JSON")
+        }
+        let json = Data(cleaned[first...last].utf8)
+        guard let object = try? JSONSerialization.jsonObject(with: json) as? [String: Any],
+              let allow = object["allow"] as? Bool else {
+            return .malformed(reason: "missing boolean allow field")
+        }
+        let reason = (object["reason"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let usefulReason = reason.isEmpty ? "no reason provided" : reason
+        return allow ? .allowed(reason: usefulReason) : .denied(reason: usefulReason)
+    }
+}
+
+enum ToolPolicyDecision: Equatable {
+    case execute
+    case ask(reason: String?)
+
+    static func decide(policy: ToolExecutionPolicy,
+                       review: ToolCheckReview?) -> ToolPolicyDecision {
+        switch policy {
+        case .automatic:
+            return .execute
+        case .askEveryTime:
+            return .ask(reason: nil)
+        case .modelCheck:
+            switch review {
+            case .allowed:
+                return .execute
+            case .denied(let reason):
+                return .ask(reason: "Model check denied: \(reason)")
+            case .malformed(let reason):
+                return .ask(reason: "Model check could not verify this call: \(reason)")
+            case nil:
+                return .ask(reason: "Model check did not return a decision")
+            }
+        }
+    }
+}
+
+enum ToolVisibility {
+    static func shouldDisplay(role: String, text: String,
+                              hasToolCalls: Bool,
+                              includeToolCalls: Bool) -> Bool {
+        if includeToolCalls { return true }
+        if role == "tool" { return false }
+        if role == "assistant", hasToolCalls, text.hasPrefix("🔧 ") {
+            return false
+        }
+        return true
+    }
+}
+
+@MainActor
+final class ToolPreferences: ObservableObject {
+    static let shared = ToolPreferences()
+
+    private static let policyKey = "BionicMetalToolExecutionPolicy"
+    private static let showCallsKey = "BionicMetalShowToolCalls"
+
+    @Published var executionPolicy: ToolExecutionPolicy {
+        didSet {
+            UserDefaults.standard.set(executionPolicy.rawValue,
+                                      forKey: Self.policyKey)
+        }
+    }
+
+    @Published var showToolCalls: Bool {
+        didSet {
+            UserDefaults.standard.set(showToolCalls, forKey: Self.showCallsKey)
+        }
+    }
+
+    init(defaults: UserDefaults = .standard) {
+        executionPolicy = ToolExecutionPolicy(
+            rawValue: defaults.string(forKey: Self.policyKey) ?? "")
+            ?? .askEveryTime
+        if defaults.object(forKey: Self.showCallsKey) == nil {
+            showToolCalls = true
+        } else {
+            showToolCalls = defaults.bool(forKey: Self.showCallsKey)
+        }
+    }
+}

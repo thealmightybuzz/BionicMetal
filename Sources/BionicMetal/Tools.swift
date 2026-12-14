@@ -19,15 +19,10 @@ enum ToolResult {
 }
 
 /// Workspace-sandboxed tool registry exposed to the model via native
-/// OpenAI tool_calls. Read-only tools auto-run; write_file and run_shell
-/// require explicit user approval.
+/// OpenAI tool_calls. Tool execution approval is selected by ToolPreferences.
 /// The backend decides whether operations run locally (sandbox) or on a remote
 /// Bionic machine over SSH.
 final class ToolRegistry: @unchecked Sendable {
-    static func needsApproval(_ name: String) -> Bool {
-        name == "write_file" || name == "run_shell"
-    }
-
     let backend: WorkspaceBackend
 
     init(backend: WorkspaceBackend) {
@@ -60,14 +55,14 @@ final class ToolRegistry: @unchecked Sendable {
                                "required": ["path"]]]],
             ["type": "function", "function": [
                 "name": "write_file",
-                "description": "Create or overwrite a text file inside the workspace. Requires user approval.",
+                "description": "Create or overwrite a text file inside the workspace. May require approval based on tool policy.",
                 "parameters": ["type": "object",
                                "properties": ["path": ["type": "string"],
                                               "content": ["type": "string"]],
                                "required": ["path", "content"]]]],
             ["type": "function", "function": [
                 "name": "run_shell",
-                "description": "Run a shell command in the workspace (30 s timeout). Requires user approval.",
+                "description": "Run a shell command in the workspace (30 s timeout). May require approval based on tool policy.",
                 "parameters": ["type": "object",
                                "properties": ["command": ["type": "string"]],
                                "required": ["command"]]]],

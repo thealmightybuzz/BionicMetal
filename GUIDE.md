@@ -254,15 +254,16 @@ Safety boundaries:
 
 ## 12. Gemini cloud models
 
-Gemini models appear only when BionicMetal detects a Google API key. The app
-checks, in order:
+Gemini chat and research calls run through the `model-router` skill. BionicMetal
+launches `router.py stream` (chat) or `router.py call` (research); the router owns
+the Gemini key, quota reservation, paid gate, idempotency journal, and shared
+cost ledger. The app discovers Gemini models with `router.py list --json`, so the
+catalog comes from the router registry rather than a hard-coded list.
 
-1. The `GEMINI_API_KEY` environment variable.
-2. The local model-router configuration at
-   `~/.lmstudio/skills/model-router/config.json`.
-
-The Settings page shows whether a key is detected. Keys are read locally and are
-not written into the repository, app bundle, chat history, or guide.
+Set `MODEL_ROUTER_SCRIPT` if the skill is not installed at
+`~/.lmstudio/skills/model-router/router.py`. `GEMINI_API_KEY` is only needed by
+the optional managed Deep Research adapter; normal Gemini traffic never handles
+the key in Swift.
 
 ## 13. Keyboard shortcuts
 
@@ -327,8 +328,11 @@ SSH works outside BionicMetal. BionicMetal does not accept password prompts.
 
 ### Gemini models do not appear
 
-Set `GEMINI_API_KEY` or configure the local model-router key, then reopen the
-model menu. The Settings page shows whether a key was detected.
+Confirm the `model-router` skill is installed at
+`~/.lmstudio/skills/model-router/router.py` (or set `MODEL_ROUTER_SCRIPT`), then
+reopen the model menu. `python3 router.py status --json` should report
+`"gemini_key_present": true`; set `GEMINI_API_KEY` in the router environment if
+it does not. BionicMetal discovers the list with `router.py list --json`.
 
 ### A model load is taking a long time
 

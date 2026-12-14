@@ -25,11 +25,26 @@ struct BionicMetalApp: App {
         if args.contains("--ui-test") {
             SelfTest.uiTest()
         }
+        if args.contains("--research-test") {
+            SelfTest.researchTest()
+        }
+        if args.contains("--research-smoke") {
+            SelfTest.researchSmoke()
+        }
+        if args.contains("--research-web-test") {
+            SelfTest.researchWebTest()
+        }
+        if args.contains("--research-models") {
+            SelfTest.researchModelsTest()
+        }
         if args.contains("--bionic-projects") {
             SelfTest.bionicProjectsReport()
         }
         if args.contains("--ssh-test") {
             SelfTest.sshTest()
+        }
+        if args.contains("--remote-browser-test") {
+            SelfTest.remoteBrowserTest()
         }
         if args.contains("--shelltimeout") {
             SelfTest.shellTimeout()
@@ -48,6 +63,12 @@ struct BionicMetalApp: App {
         }
         if args.contains("--chat-ping") {
             SelfTest.chatPing()
+        }
+        if args.contains("--router-models") {
+            SelfTest.routerModels()
+        }
+        if args.contains("--router-call") {
+            SelfTest.routerCall()
         }
         if args.contains("--perf") {
             SelfTest.perf()
@@ -82,6 +103,10 @@ struct BionicMetalApp: App {
                     NotificationCenter.default.post(name: .showModelServer, object: nil)
                 }
                 .keyboardShortcut("l", modifiers: [.command, .shift])
+                Button("Deep Research…") {
+                    NotificationCenter.default.post(name: .showResearch, object: nil)
+                }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
                 Button("Keyboard Shortcuts…") {
                     NotificationCenter.default.post(name: .showShortcuts, object: nil)
                 }

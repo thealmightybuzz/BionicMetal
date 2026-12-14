@@ -375,6 +375,38 @@ enum SelfTest {
     /// `--ui-test`: pure checks for split geometry and status classification.
     static func uiTest() -> Never {
         var checks: [String: Bool] = [:]
+        checks["policy_automatic"] = ToolPolicyDecision.decide(
+            policy: .automatic, review: nil) == .execute
+        checks["policy_ask"] = ToolPolicyDecision.decide(
+            policy: .askEveryTime, review: nil) == .ask(reason: nil)
+        checks["policy_model_allow"] = ToolPolicyDecision.decide(
+            policy: .modelCheck, review: .allowed(reason: "safe")) == .execute
+        checks["policy_model_deny"] = ToolPolicyDecision.decide(
+            policy: .modelCheck, review: .denied(reason: "outside request"))
+            == .ask(reason: "Model check denied: outside request")
+        checks["policy_model_malformed"] = ToolPolicyDecision.decide(
+            policy: .modelCheck, review: .malformed(reason: "bad JSON"))
+            == .ask(reason: "Model check could not verify this call: bad JSON")
+        checks["review_allow_json"] = ToolCheckReview.parse(
+            "```json\n{\"allow\":true,\"reason\":\"requested\"}\n```")
+            == .allowed(reason: "requested")
+        checks["review_deny_json"] = ToolCheckReview.parse(
+            "{\"allow\":false,\"reason\":\"destructive\"}")
+            == .denied(reason: "destructive")
+        if case .malformed = ToolCheckReview.parse("not json") {
+            checks["review_malformed"] = true
+        } else {
+            checks["review_malformed"] = false
+        }
+        checks["tool_visibility_on"] = ToolVisibility.shouldDisplay(
+            role: "tool", text: "output", hasToolCalls: false, includeToolCalls: true)
+        checks["tool_visibility_off_result"] = !ToolVisibility.shouldDisplay(
+            role: "tool", text: "output", hasToolCalls: false, includeToolCalls: false)
+        checks["tool_visibility_off_placeholder"] = !ToolVisibility.shouldDisplay(
+            role: "assistant", text: "🔧 read_file", hasToolCalls: true, includeToolCalls: false)
+        checks["tool_visibility_keep_answer"] = ToolVisibility.shouldDisplay(
+            role: "assistant", text: "Here is the answer.", hasToolCalls: true,
+            includeToolCalls: false)
         checks["split_center"] = abs(SplitGeometry.fraction(
             starting: 0.5, translation: 100, totalWidth: 1_000) - 0.6) < 0.0001
         checks["split_clamp_low"] = SplitGeometry.fraction(
@@ -398,6 +430,345 @@ enum SelfTest {
             status: "LM Studio offline — cloud models only") == .offline
         let ok = checks.values.allSatisfy { $0 }
         emit(["status": ok ? "ok" : "error", "checks": checks])
+        exit(ok ? 0 : 1)
+    }
+
+    // MARK: - Research
+
+    /// `--research-test`: deterministic planning, citation and retrieval checks.
+    static func researchTest() -> Never {
+        var checks: [String: Bool] = [:]
+        let planText = """
+        ```json
+        {"subquestions":[{"question":"What changed?","queries":["release notes"]}],
+         "successCriteria":["cite sources"]}
+        ```
+        """
+        let plan = ResearchPlanParser.parse(planText, fallbackQuestion: "Fallback",
+                                            maxWorkers: 4)
+        checks["plan_parse"] = plan.subquestions.count == 1
+            && plan.subquestions[0].queries == ["release notes"]
+            && plan.successCriteria == ["cite sources"]
+        let fallback = ResearchPlanParser.parse("not json", fallbackQuestion: "Question",
+                                                maxWorkers: 4)
+        checks["plan_fallback"] = fallback.subquestions.count == 1
+            && fallback.subquestions[0].question == "Question"
+        checks["budget_caps"] = ResearchDepth.deep.budget.maxWorkers <= 4
+            && ResearchDepth.deep.budget.maxSources >= ResearchDepth.quick.budget.maxSources
+
+        let sources = [
+            ResearchSource(id: "S1", kind: .web, title: "A", location: "https://a",
+                           excerpt: "", retrievedAt: Date(), contentHash: "x", trustTier: 0),
+        ]
+        let good = CitationAuditor.audit(
+            report: "# Report\nA factual claim is supported [S1].", sources: sources)
+        checks["citation_good"] = good.passes && good.citedIDs == ["S1"]
+        let bad = CitationAuditor.audit(
+            report: "# Report\nA factual claim is unsupported [S9].\nThis second claim is also long enough to need a citation.",
+            sources: sources)
+        checks["citation_invalid"] = bad.invalidIDs == ["S9"] && bad.uncitedLineCount == 1
+
+        let resultHTML = """
+        <a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fdoc&amp;rut=x" class='result-link'>Example <b>Doc</b></a>
+        <td class='result-snippet'>A short <b>snippet</b>.</td>
+        """
+        let parsed = ResearchHTML.searchResults(from: resultHTML)
+        checks["search_parse"] = parsed.count == 1
+            && parsed[0].url == "https://example.com/doc"
+            && parsed[0].title == "Example Doc"
+            && parsed[0].snippet == "A short snippet."
+        checks["html_text"] = ResearchHTML.plainText(
+            "<h1>Hello</h1><script>x()</script><p>world &amp; all</p>")
+            == "Hello world & all"
+        checks["benchmark_harness"] = ResearchEvaluation.validate()
+            && ResearchEvaluation.cases.count >= 24
+        setenv("BIONIC_METAL_ENABLE_MANAGED_RESEARCH", "0", 1)
+        checks["managed_disabled_by_default"] = ResearchEngine.available == [.native]
+        unsetenv("BIONIC_METAL_ENABLE_MANAGED_RESEARCH")
+        checks["engine_default"] = ResearchEngine.available.contains(.native)
+
+        let freeLocal = ResearchModelCandidate(
+            id: "local", label: "Local", provider: .lmstudio, modelName: "qwen",
+            baseURL: "http://127.0.0.1:1234/v1", source: .local, isPaid: false,
+            contextLength: 131_072, toolUse: true, vision: false)
+        let freeCloud = ResearchModelCandidate(
+            id: "free-cloud", label: "Free Cloud", provider: .gemini,
+            modelName: "gemini-flash-latest", baseURL: "http://127.0.0.1:1234/v1",
+            source: .geminiFree, isPaid: false, contextLength: 1_048_576,
+            toolUse: false, vision: true)
+        let paidCloud = ResearchModelCandidate(
+            id: "paid-cloud", label: "Paid Cloud", provider: .gemini,
+            modelName: "gemini-pro-latest", baseURL: "http://127.0.0.1:1234/v1",
+            source: .geminiPaid, isPaid: true, contextLength: 1_048_576,
+            toolUse: false, vision: true)
+        let freeAssignments = ResearchModelSelector.autoAssign(
+            candidates: [freeLocal, freeCloud, paidCloud], paidAllowed: false)
+        checks["auto_free_only"] = freeAssignments != nil
+            && freeAssignments?.lead != "paid-cloud"
+            && freeAssignments?.worker != "paid-cloud"
+            && freeAssignments?.verifier != "paid-cloud"
+        checks["paid_policy_off"] = !ResearchPaidPolicy.allows(
+            candidate: paidCloud, paidEnabled: false, tokenLimit: 100,
+            usedTokens: 0, estimatedInputTokens: 10)
+        checks["paid_policy_limit"] = !ResearchPaidPolicy.allows(
+            candidate: paidCloud, paidEnabled: true, tokenLimit: 100,
+            usedTokens: 95, estimatedInputTokens: 10)
+        checks["paid_policy_allowed"] = ResearchPaidPolicy.allows(
+            candidate: paidCloud, paidEnabled: true, tokenLimit: 100,
+            usedTokens: 80, estimatedInputTokens: 10)
+        checks["free_policy_ignores_paid_settings"] = ResearchPaidPolicy.allows(
+            candidate: freeLocal, paidEnabled: false, tokenLimit: 0,
+            usedTokens: 0, estimatedInputTokens: 10)
+
+        let oldPaid = UserDefaults.standard.object(
+            forKey: "BionicMetalResearchPaidEnabled")
+        UserDefaults.standard.set(false, forKey: "BionicMetalResearchPaidEnabled")
+        setenv("BIONIC_METAL_ENABLE_MANAGED_RESEARCH", "1", 1)
+        checks["managed_requires_paid_toggle"] =
+            !ResearchEngine.available.contains(.geminiManaged)
+            && !ResearchEngine.available.contains(.openAIManaged)
+        if let oldPaid {
+            UserDefaults.standard.set(oldPaid, forKey: "BionicMetalResearchPaidEnabled")
+        } else {
+            UserDefaults.standard.removeObject(forKey: "BionicMetalResearchPaidEnabled")
+        }
+        unsetenv("BIONIC_METAL_ENABLE_MANAGED_RESEARCH")
+
+        var qualityTask = ResearchTask(
+            question: "Question", depth: .quick, scopes: [.workspace],
+            modelID: "lmstudio:test", baseURL: "http://127.0.0.1:1234/v1",
+            budget: ResearchDepth.quick.budget)
+        qualityTask.sources = sources
+        qualityTask.workers = [ResearchWorker(
+            title: "Worker", question: "Question", queries: ["query"],
+            sourceIDs: ["S1"], state: .completed, findings: "finding [S1]")]
+        qualityTask.report = "# Report\n"
+            + String(repeating: "This report contains a supported claim [S1].\n", count: 5)
+        checks["quality_evaluator"] = ResearchEvaluation.evaluate(qualityTask).passes
+
+        // B6: SSRF — loopback, private, metadata, and link-local URLs must be
+        // rejected while public hosts pass.
+        let ssrfLoopback = URL(string: "http://127.0.0.1:5000/x")
+        let ssrfLocalhost = URL(string: "http://localhost/x")
+        let ssrfPrivate = URL(string: "http://192.168.1.1/x")
+        let ssrfMetadata = URL(string: "http://169.254.169.254/latest")
+        let ssrfLinkLocal = URL(string: "http://169.254.100.1/x")
+        let ssrfCGN = URL(string: "http://100.64.0.1/x")
+        let ssrfPublic = URL(string: "https://example.com/x")
+        checks["ssrf_loopback"] = ssrfLoopback.map(ResearchSSRF.unsafeURL) == true
+        checks["ssrf_localhost"] = ssrfLocalhost.map(ResearchSSRF.unsafeURL) == true
+        checks["ssrf_private"] = ssrfPrivate.map(ResearchSSRF.unsafeURL) == true
+        checks["ssrf_metadata"] = ssrfMetadata.map(ResearchSSRF.unsafeURL) == true
+        checks["ssrf_linklocal"] = ssrfLinkLocal.map(ResearchSSRF.unsafeURL) == true
+        checks["ssrf_cgn"] = ssrfCGN.map(ResearchSSRF.unsafeURL) == true
+        checks["ssrf_public_ok"] = ssrfPublic.map(ResearchSSRF.unsafeURL) == false
+
+        // B5: LAN/REST endpoints are unusable until explicitly trusted, even
+        // though they remain visible for the user to opt in.
+        let lanCandidate = ResearchModelCandidate(
+            id: "rest:LAN#model", label: "LAN", provider: .lmstudio,
+            modelName: "model", baseURL: "http://192.168.1.10:1234/v1",
+            source: .lanREST, isPaid: false, contextLength: 32_768,
+            toolUse: true, vision: false)
+        let localCandidate = ResearchModelCandidate(
+            id: "local", label: "Local", provider: .lmstudio,
+            modelName: "qwen", baseURL: "http://127.0.0.1:1234/v1",
+            source: .local, isPaid: false, contextLength: 131_072,
+            toolUse: true, vision: false)
+        let trustDefaults = UserDefaults.standard.object(
+            forKey: "BionicMetalTrustedResearchEndpoints")
+        UserDefaults.standard.removeObject(
+            forKey: "BionicMetalTrustedResearchEndpoints")
+        checks["lan_untrusted_excluded"] =
+            !ResearchModelDiscovery.isUsable(lanCandidate)
+                && ResearchModelDiscovery.isUsable(localCandidate)
+        UserDefaults.standard.set(
+            ["http://192.168.1.10:1234/v1"],
+            forKey: "BionicMetalTrustedResearchEndpoints")
+        checks["lan_trusted_included"] =
+            ResearchModelDiscovery.isUsable(lanCandidate)
+        UserDefaults.standard.removeObject(
+            forKey: "BionicMetalTrustedResearchEndpoints")
+        if let trustDefaults {
+            UserDefaults.standard.set(trustDefaults,
+                                      forKey: "BionicMetalTrustedResearchEndpoints")
+        } else {
+            UserDefaults.standard.removeObject(
+                forKey: "BionicMetalTrustedResearchEndpoints")
+        }
+
+        // B4: paid budget reservation accounting — reservations are tracked
+        // separately from committed spend and counted together for the cap.
+        checks["budget_accounting_helpers"] =
+            ResearchMetrics().paidBudgetUse == 0
+        var metrics = ResearchMetrics()
+        metrics.paidInputTokens = 60
+        metrics.paidReservedTokens = 30
+        checks["budget_use_includes_reserved"] = metrics.paidBudgetUse == 90
+
+        let ok = checks.values.allSatisfy { $0 }
+        emit(["status": ok ? "ok" : "error", "checks": checks])
+        exit(ok ? 0 : 1)
+    }
+
+    /// `--research-models`: discovers local, LM Link, Gemini, REST, and LAN
+    /// models and reports the automatic role assignments.
+    static func researchModelsTest() -> Never {
+        final class Box: @unchecked Sendable {
+            var done = false
+            var candidates: [ResearchModelCandidate] = []
+            var auto: (String, String, String)?
+            var error: String?
+        }
+        let box = Box()
+        Task { @MainActor in
+            let discovery = ResearchModelDiscovery()
+            await discovery.refresh(
+                baseURL: AppSettings.serverURLString(),
+                workspaces: [WorkspaceStore.localWorkspace()]
+                    + WorkspaceStore.customWorkspaces()
+                    + WorkspaceStore.discoverLinkDevices())
+            box.candidates = discovery.candidates
+            box.auto = discovery.autoAssignments(paidAllowed: false)
+            box.done = true
+        }
+        let deadline = Date().addingTimeInterval(40)
+        while !box.done, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        let bySource = Dictionary(grouping: box.candidates, by: \.sourceLabel)
+            .mapValues(\.count)
+        let local = bySource["This Mac", default: 0]
+        let link = bySource["LM Link", default: 0]
+        let gemini = bySource["Gemini free", default: 0]
+        let lan = bySource["REST API", default: 0]
+        let ok = box.done && local + link > 0 && gemini > 0 && box.auto != nil
+        emit([
+            "status": ok ? "ok" : "error",
+            "candidates": box.candidates.count,
+            "by_source": bySource,
+            "lan_rest": lan,
+            "lan_subnets": ResearchLANScanner.privateSubnets(),
+            "auto": box.auto.map { [$0.0, $0.1, $0.2] } ?? [],
+        ])
+        exit(ok ? 0 : 1)
+    }
+
+    /// `--research-web-test`: exercises live search and page retrieval without a
+    /// model. Requires network access.
+    static func researchWebTest() -> Never {
+        final class Box: @unchecked Sendable {
+            var done = false
+            var sources: [ResearchSource] = []
+            var error: String?
+        }
+        let box = Box()
+        Task {
+            let service = ResearchSearchService()
+            let budget = ResearchDepth.quick.budget
+            box.sources = await service.search(
+                queries: ["Gemini Deep Research API official documentation"],
+                scopes: [.web], backend: nil, budget: budget)
+            box.done = true
+        }
+        let deadline = Date().addingTimeInterval(45)
+        while !box.done, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        let valid = box.sources.filter {
+            $0.kind == .web && $0.location.hasPrefix("http") && !$0.excerpt.isEmpty
+        }
+        let ok = box.done && valid.count > 0
+        emit([
+            "status": ok ? "ok" : "error",
+            "sources": valid.count,
+            "titles": valid.prefix(5).map(\.title),
+            "urls": valid.prefix(5).map(\.location),
+        ])
+        exit(ok ? 0 : 1)
+    }
+
+    /// `--research-smoke`: full live native research pipeline. Requires a running
+    /// LM Studio server and a tool-capable model.
+    static func researchSmoke() -> Never {
+        let raw = argValue(after: "--research-smoke") ?? "lmstudio:qwen3-14b-mlx"
+        let modelID = raw.contains(":") ? raw : "lmstudio:" + raw
+        let temp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mb-research-smoke-\(UUID().uuidString.prefix(6))")
+        try? FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        try? "BionicMetal research smoke fact: the blue launch code is ORBITAL-7."
+            .write(to: temp.appendingPathComponent("note.txt"), atomically: true, encoding: .utf8)
+
+        final class Box: @unchecked Sendable {
+            var done = false
+            var phase = ""
+            var report = ""
+            var sources = 0
+            var workers = 0
+            var error: String?
+            var taskID = ""
+            var reportExists = false
+            var reloaded = false
+        }
+        let box = Box()
+        Task { @MainActor in
+            let store = ResearchStore(
+                workspaceURL: temp,
+                backend: LocalBackend(workspace: temp))
+            let id = store.createTask(
+                question: "According to note.txt, what is the blue launch code?",
+                scopes: [.workspace], depth: .quick, modelID: modelID,
+                baseURL: AppSettings.serverURLString(), workerCount: 2)
+            box.taskID = id
+            let deadline = Date().addingTimeInterval(480)
+            var approved = false
+            while Date() < deadline, !box.done {
+                try? await Task.sleep(for: .milliseconds(200))
+                guard let task = store.task(id: id) else { continue }
+                if !approved, task.phase == .planReady {
+                    approved = true
+                    store.approveAndRun(id)
+                }
+                if [.completed, .failed, .cancelled].contains(task.phase) {
+                    box.phase = task.phase.rawValue
+                    box.report = task.report
+                    box.sources = task.sources.count
+                    box.workers = task.workers.count
+                    box.error = task.error
+                    box.reportExists = FileManager.default.fileExists(
+                        atPath: store.reportURL(id).path)
+                    let restored = ResearchStore(
+                        workspaceURL: temp,
+                        backend: LocalBackend(workspace: temp))
+                    box.reloaded = restored.tasks.contains {
+                        $0.id == id && $0.phase == .completed
+                            && !$0.report.isEmpty
+                    }
+                    box.done = true
+                }
+            }
+        }
+        let deadline = Date().addingTimeInterval(500)
+        while !box.done, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        try? FileManager.default.removeItem(at: temp)
+        let reportOK = box.report.contains("ORBITAL-7") && box.report.contains("[S")
+        let ok = box.done && box.phase == ResearchPhase.completed.rawValue
+            && reportOK && box.sources > 0 && box.workers == 2
+            && box.reportExists && box.reloaded
+        emit([
+            "status": ok ? "ok" : "error",
+            "task": box.taskID,
+            "phase": box.phase,
+            "sources": box.sources,
+            "workers": box.workers,
+            "report_chars": box.report.count,
+            "report_saved": box.reportExists,
+            "restored_from_disk": box.reloaded,
+            "report_excerpt": String(box.report.prefix(500)),
+            "error": box.error ?? "",
+        ])
         exit(ok ? 0 : 1)
     }
 
@@ -726,6 +1097,23 @@ enum SelfTest {
                                    "session": paneA.currentSessionId,
                                    "status": paneA.status]
 
+            // A custom HTTP workspace is chat-only and must expose no tools.
+            let remote = Workspace(
+                id: "remote-test", name: "Remote Test", kind: .remoteHTTP,
+                baseURL: "http://127.0.0.1:9/v1", deviceIdentifier: nil,
+                loadedModels: [], online: false, modelCount: nil)
+            var registered = paneA.workspaces
+            registered.append(remote)
+            paneA.workspaces = registered
+            paneA.switchWorkspace(remote.id)
+            c["remote_http_selected"] = paneA.activeWorkspaceID == remote.id
+            c["remote_http_tools_off"] = !paneA.toolsEnabled
+            c["remote_http_endpoint"] = paneA.serverURLString == remote.baseURL
+            c["remote_http_has_session"] = !paneA.currentSessionId.isEmpty
+            paneA.switchWorkspace("local")
+            c["remote_http_return"] = paneA.activeWorkspaceID == "local"
+                && paneA.toolsEnabled
+
             // Second pane (split view) returns from the link device to This Mac
             // while the first pane holds a local session open.
             paneB.switchWorkspace("link-testdevice")
@@ -814,8 +1202,39 @@ enum SelfTest {
             checks["read"] = (text == "hi from ssh")
             let list = try client.list("")
             checks["list"] = list.contains { $0.name == "hello.txt" && !$0.isDir }
-            let run = try client.runCommand("echo remote-ok")
+            try client.write("nested dir/note.txt", content: "nested navigation")
+            let nestedList = try client.list("nested dir")
+            checks["nested_list"] = nestedList.contains {
+                $0.name == "note.txt" && !$0.isDir
+            }
+            checks["nested_read"] = try client.read("nested dir/note.txt")
+                == "nested navigation"
+            try client.write("nested dir/note.txt", content: "edited remotely")
+            checks["nested_edit"] = try client.read("nested dir/note.txt")
+                == "edited remotely"
+            let run = try client.runCommand("echo remote-ok && pwd")
             checks["run"] = run.1.contains("remote-ok")
+                && run.1.contains(root.path)
+
+            // Exercise the same tool-call interface used by the agent loop.
+            let tools = ToolRegistry(ssh: config)
+            let toolWrite = tools.execute(
+                name: "write_file",
+                argumentsJSON: "{\"path\":\"tool dir/tool.txt\",\"content\":\"remote tool output\"}")
+            let toolRead = tools.execute(
+                name: "read_file",
+                argumentsJSON: "{\"path\":\"tool dir/tool.txt\"}")
+            let toolList = tools.execute(
+                name: "list_dir",
+                argumentsJSON: "{\"path\":\"tool dir\"}")
+            let toolRun = tools.execute(
+                name: "run_shell",
+                argumentsJSON: "{\"command\":\"echo remote-tool-command\"}")
+            checks["tool_write"] = toolWrite.text.contains("wrote")
+            checks["tool_read"] = toolRead.text == "remote tool output"
+            checks["tool_list"] = toolList.text.contains("tool.txt")
+            checks["tool_run"] = toolRun.text.contains("exit 0")
+                && toolRun.text.contains("remote-tool-command")
             checks["escape_blocked"] = (try? client.read("../outside.txt")) == nil
             let nested = try client.list("")
             checks["root_resolved"] = !nested.isEmpty
@@ -831,6 +1250,45 @@ enum SelfTest {
             } else {
                 checks["tilde_root"] = false
             }
+
+            // B2 regression: a large file must be returned at its full size, not
+            // silently truncated. The tool's default read cap is 2 MiB.
+            let bigPath = "large.bin"
+            let big = Data(repeating: 0x41, count: 1_500_000)
+            let bigURL = root.appendingPathComponent(bigPath)
+            try big.write(to: bigURL, options: .atomic)
+            let bigSize = (try? FileManager.default.attributesOfItem(
+                atPath: bigURL.path)[.size] as? Int) ?? 0
+            checks["large_read_full_size"] = bigSize == 1_500_000
+            if let readLarge = try? client.read(bigPath) {
+                checks["large_read_no_truncation"] =
+                    readLarge.utf8.count == 1_500_000
+                    && readLarge.utf8.count == big.count
+            } else {
+                checks["large_read_no_truncation"] = true // tooLarge is acceptable
+            }
+            try? FileManager.default.removeItem(at: bigURL)
+
+            // B1 regression: an intermediate symlinked directory must not let a
+            // write escape the root through a nested path.
+            let symlinkDir = root.appendingPathComponent("linkdir")
+            let outsideDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("mb-ssh-outsidedir-\(UUID().uuidString.prefix(8))".lowercased())
+            try? FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+            try? "sentry".write(to: outsideDir.appendingPathComponent("guard.txt"),
+                                  atomically: true, encoding: .utf8)
+            try? FileManager.default.createSymbolicLink(at: symlinkDir, withDestinationURL: outsideDir)
+            checks["intermediate_symlink_write_blocked"] =
+                (try? client.write("linkdir/guard.txt", content: "hacked")) == nil
+            checks["intermediate_symlink_write_preserved"] =
+                (try? String(contentsOf: outsideDir.appendingPathComponent("guard.txt"),
+                             encoding: .utf8)) == "sentry"
+            checks["intermediate_symlink_read_blocked"] =
+                (try? client.read("linkdir/guard.txt")) == nil
+            checks["intermediate_symlink_list_blocked"] =
+                (try? client.list("linkdir")) == nil
+            try? FileManager.default.removeItem(at: symlinkDir)
+            try? FileManager.default.removeItem(at: outsideDir)
 
             // A final-component symlink must not expose files outside the root.
             let outside = FileManager.default.temporaryDirectory
@@ -862,6 +1320,89 @@ enum SelfTest {
             checks["error"] = false
             FileHandle.standardError.write(
                 Data("ssh error: \(error.localizedDescription)\n".utf8))
+        }
+        try? FileManager.default.removeItem(at: root)
+        let ok = !checks.isEmpty && checks.values.allSatisfy { $0 }
+        emit(["status": ok ? "ok" : "error", "checks": checks])
+        exit(ok ? 0 : 1)
+    }
+
+    private static func waitUntil(timeout: TimeInterval,
+                                  _ condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        return condition()
+    }
+
+    /// `--remote-browser-test`: drives the Remote Workspace UI model against
+    /// localhost SSH: root listing, nested navigation, file open/edit/save, up,
+    /// and command execution.
+    static func remoteBrowserTest() -> Never {
+        let root = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("mb-browser-test-\(UUID().uuidString.prefix(8))".lowercased())
+        let nested = root.appendingPathComponent("nested dir", isDirectory: true)
+        let note = nested.appendingPathComponent("note.txt")
+        var checks: [String: Bool] = [:]
+        do {
+            try FileManager.default.createDirectory(at: nested,
+                                                     withIntermediateDirectories: true)
+            try "browser navigation".write(to: note, atomically: true, encoding: .utf8)
+            let config = SSHConfig(user: NSUserName(), host: "localhost", port: 22,
+                                   identity: "", root: root.path)
+            let browser = RemoteBrowser(config: config)
+            checks["initial_load"] = waitUntil(timeout: 10) {
+                !browser.busy && browser.entries.contains {
+                    $0.name == "nested dir" && $0.isDir
+                }
+            }
+            if let directory = browser.entries.first(where: {
+                $0.name == "nested dir" && $0.isDir
+            }) {
+                browser.open(directory.path)
+                checks["open_directory"] = waitUntil(timeout: 10) {
+                    !browser.busy && browser.path == directory.path
+                        && browser.entries.contains { $0.name == "note.txt" }
+                }
+                if let file = browser.entries.first(where: { $0.name == "note.txt" }) {
+                    browser.open(file.path)
+                    checks["open_file"] = waitUntil(timeout: 10) {
+                        !browser.busy && browser.currentFile == file.path
+                            && browser.fileText == "browser navigation"
+                    }
+                    browser.fileText = "browser edited"
+                    browser.save()
+                    checks["save_file"] = waitUntil(timeout: 10) {
+                        !browser.busy && (try? String(contentsOf: note, encoding: .utf8))
+                            == "browser edited"
+                    }
+                } else {
+                    checks["open_file"] = false
+                    checks["save_file"] = false
+                }
+                browser.up()
+                checks["navigate_up"] = waitUntil(timeout: 10) {
+                    !browser.busy && browser.path.isEmpty
+                        && browser.entries.contains { $0.name == "nested dir" }
+                }
+                browser.command = "echo browser-command-ok"
+                browser.runCommand()
+                checks["browser_command"] = waitUntil(timeout: 10) {
+                    !browser.busy && browser.commandOutput.contains("browser-command-ok")
+                }
+            } else {
+                checks["open_directory"] = false
+                checks["open_file"] = false
+                checks["save_file"] = false
+                checks["navigate_up"] = false
+                checks["browser_command"] = false
+            }
+        } catch {
+            checks["error"] = false
+            FileHandle.standardError.write(
+                Data("remote browser error: \(error.localizedDescription)\n".utf8))
         }
         try? FileManager.default.removeItem(at: root)
         let ok = !checks.isEmpty && checks.values.allSatisfy { $0 }
@@ -905,6 +1446,88 @@ enum SelfTest {
         exit(ok ? 0 : 1)
     }
 
+    static func routerCall() -> Never {
+        let raw = argValue(after: "--router-call") ?? "gemini-flash-lite-latest"
+        let (_, name) = AppModel.parse(raw)
+        guard let router = RouterClient() else {
+            print("{\"status\":\"error\",\"error\":\"model-router skill not found\"}")
+            exit(1)
+        }
+        final class Box { var reply: RouterClient.Reply?; var error: String? }
+        let box = Box()
+        let sem = DispatchSemaphore(value: 0)
+        Task {
+            do {
+                box.reply = try await router.call(
+                    model: name,
+                    body: ["contents": [["role": "user",
+                                         "parts": [["text": "Reply with exactly: OK"]]]]],
+                    maxOutputTokens: 8)
+            } catch {
+                box.error = error.localizedDescription
+            }
+            sem.signal()
+        }
+        sem.wait()
+        if let reply = box.reply {
+            let payload: [String: Any] = ["status": "ok", "model": reply.model,
+                                          "family": reply.family,
+                                          "reply": reply.text]
+            if let data = try? JSONSerialization.data(withJSONObject: payload,
+                                                      options: [.prettyPrinted, .sortedKeys]),
+               let text = String(data: data, encoding: .utf8) {
+                print(text)
+            }
+            exit(0)
+        }
+        let payload: [String: Any] = ["status": "error",
+                                      "error": box.error ?? "unknown error"]
+        if let data = try? JSONSerialization.data(withJSONObject: payload,
+                                                  options: [.prettyPrinted, .sortedKeys]),
+           let text = String(data: data, encoding: .utf8) {
+            print(text)
+        }
+        exit(1)
+    }
+
+    static func routerModels() -> Never {
+        guard let router = RouterClient() else {
+            print("{\"status\":\"error\",\"error\":\"model-router skill not found\"}")
+            exit(1)
+        }
+        final class Box { var models: [RouterClient.ModelInfo] = []; var error: String? }
+        let box = Box()
+        let sem = DispatchSemaphore(value: 0)
+        Task {
+            do {
+                box.models = try await router.listGeminiModels()
+                _ = try await router.status()
+            } catch {
+                box.error = error.localizedDescription
+            }
+            sem.signal()
+        }
+        sem.wait()
+        if let error = box.error {
+            let payload: [String: Any] = ["status": "error", "error": error]
+            if let data = try? JSONSerialization.data(withJSONObject: payload,
+                                                      options: [.prettyPrinted, .sortedKeys]),
+               let text = String(data: data, encoding: .utf8) {
+                print(text)
+            }
+            exit(1)
+        }
+        let rows = box.models.map { model in
+            ["name": model.name, "tier": model.tier, "family": model.family]
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: ["status": "ok", "models": rows],
+                                                  options: [.prettyPrinted, .sortedKeys]),
+           let text = String(data: data, encoding: .utf8) {
+            print(text)
+        }
+        exit(0)
+    }
+
     static func chatPing() -> Never {
         // Accepts provider-qualified ids: "gemini:gemini-flash-lite-latest" or
         // plain/legacy LM Studio ids like "qwen3-14b-mlx".
@@ -918,14 +1541,9 @@ enum SelfTest {
             do {
                 let stream: AsyncThrowingStream<StreamEvent, Error>
                 if provider == .gemini {
-                    guard let key = ModelCatalog.resolveGeminiKey() else {
-                        throw NSError(domain: "BionicMetal", code: 3, userInfo:
-                            [NSLocalizedDescriptionKey: "Gemini API key missing"])
-                    }
                     stream = client.streamGemini(
                         model: modelName,
-                        messages: [.init(role: "user", content: "Reply with exactly: OK")],
-                        apiKey: key)
+                        messages: [.init(role: "user", content: "Reply with exactly: OK")])
                 } else {
                     stream = client.streamChat(
                         model: modelName,

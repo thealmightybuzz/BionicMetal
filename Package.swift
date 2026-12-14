@@ -9,9 +9,11 @@ let package = Package(
             name: "BionicMetal",
             path: "Sources/BionicMetal",
             swiftSettings: [
-                // Maximum release speed for a local app: no bounds/overflow
-                // checks in optimized builds.
-                .unsafeFlags(["-Ounchecked"], .when(configuration: .release)),
+                // Optimized release, but keep bounds/overflow checks on so a
+                // latent index or overflow bug fails loudly rather than corrupting
+                // memory. The Metal renderer is the hot path and remains O(1)
+                // per frame; `-O` is sufficient.
+                .unsafeFlags(["-O"], .when(configuration: .release)),
             ],
             linkerSettings: [
                 .unsafeFlags(["-Xlinker", "-dead_strip"], .when(configuration: .release)),

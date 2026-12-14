@@ -16,7 +16,7 @@ private func metalBionicHandleUncaught(_ exception: NSException) {
     Stack:
     \(exception.callStackSymbols.joined(separator: "\n"))
     """
-    try? text.write(to: url, atomically: true, encoding: .utf8)
+    try? secureWrite(text, to: url)
 }
 
 /// Uncaught exceptions are logged to

@@ -1,7 +1,7 @@
 import Foundation
 import Darwin
 
-protocol WorkspaceBackend {
+protocol WorkspaceBackend: Sendable {
     func list(path: String) -> ToolResult
     func read(path: String) -> ToolResult
     func write(path: String, content: String) -> ToolResult
@@ -163,7 +163,13 @@ final class LocalBackend: WorkspaceBackend, @unchecked Sendable {
             return .error("command timed out after \(Int(limit))s and was terminated")
         }
         process.waitUntilExit()
-        buffer.group.wait()
+        // Reap stragglers and force pipe EOF so a background grandchild holding
+        // the output pipe cannot keep the tool call blocked past its timeout.
+        for pid in descendantPIDs(of: process.processIdentifier).reversed() {
+            kill(pid, SIGKILL)
+        }
+        try? pipe.fileHandleForReading.close()
+        _ = buffer.group.wait(timeout: .now() + 2)
         let output = String(decoding: buffer.data.prefix(64 * 1024), as: UTF8.self)
         return .ok("exit \(process.terminationStatus)\n" + output)
     }
