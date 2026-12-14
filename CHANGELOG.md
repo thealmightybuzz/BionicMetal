@@ -9,6 +9,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 ### Changed
 - README rewritten as setup and usage documentation: requirements, build
   steps, features, shortcuts, configuration, privacy and limitations.
+### Fixed
+- `.gitignore` binary pattern is now anchored, so `Sources/BionicMetal` is
+  included in the published repository.
 
 ## v2.1.0 — 2026-12-14
 ### Added
