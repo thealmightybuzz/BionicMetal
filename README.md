@@ -20,6 +20,8 @@ swift build                 # debug build
 
 scripts/make_app.sh         # release .app bundle with icon
 open BionicMetal.app
+
+scripts/make_dmg.sh         # distributable DMG with an Applications shortcut
 ```
 
 Optional: `scripts/build_metallib.sh` compiles `scripts/Shaders.metal` into a
