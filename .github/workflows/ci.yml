@@ -19,10 +19,10 @@ jobs:
       - name: Build (debug)
         run: swift build
 
-      - name: Selftest (headless verification)
+      - name: Verify binary
         run: .build/debug/BionicMetal --selftest
 
-      - name: Skill front-matter toggle test
+      - name: Verify skill settings editing
         run: .build/debug/BionicMetal --skills-test
 
       - name: Build (release)

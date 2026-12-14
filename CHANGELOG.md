@@ -5,6 +5,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
 ## Unreleased
 
+## v2.1.1 — 2026-12-14
+### Changed
+- README rewritten as setup and usage documentation: requirements, build
+  steps, features, shortcuts, configuration, privacy and limitations.
+
 ## v2.1.0 — 2026-12-14
 ### Added
 - Skills manager page (wand icon / ⇧⌘K): lists installed global and project skills,
@@ -88,5 +93,5 @@ Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 ### Added
 - Metal-first transcript renderer (SwiftUI + MTKView, 120 fps while streaming),
   CoreText texture atlas, SSE chat against LM Studio, native tool-calling agent
-  loop with approval gates, per-workspace session persistence, selftest/perf/live
-  verification modes, packaged `.app`.
+  loop with approval gates, per-workspace session persistence, and a packaged
+  `.app`.
