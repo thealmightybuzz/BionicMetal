@@ -1,6 +1,6 @@
 # BionicMetal
 
-**Version 0.22.1** · [Changelog](CHANGELOG.md) · MIT License
+**Version 0.22.2** · [Changelog](CHANGELOG.md) · MIT License
 
 A Metal-optimized agent app for macOS. GPU-first rendering (solid black canvas
 with a CoreText transcript atlas), a native tool-calling agent loop against

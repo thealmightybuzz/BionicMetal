@@ -31,6 +31,12 @@ struct BionicMetalApp: App {
         if args.contains("--workspaces") {
             SelfTest.listWorkspaces()
         }
+        if args.contains("--ws-switch-test") {
+            SelfTest.workspaceSwitchTest()
+        }
+        if args.contains("--ws-state") {
+            SelfTest.workspaceState()
+        }
         if args.contains("--agent-ping") {
             SelfTest.agentPing()
         }
