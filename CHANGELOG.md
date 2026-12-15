@@ -3,6 +3,11 @@
 All notable changes to BionicMetal are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.27.1 — 2026-12-15
+### Fixed
+- GitHub Actions now checks out the pinned dispatcher-core dependency before
+  building, so CI no longer fails when the separate package is absent.
+
 ## v0.27.0 — 2026-12-15
 ### Added
 - Single / Dispatch switch in the chat toolbar: dispatcher control is now
