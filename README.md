@@ -6,6 +6,15 @@ A Metal-optimized agent app for macOS. GPU-first rendering (solid black canvas
 with a CoreText transcript atlas), a native tool-calling agent loop against
 LM Studio, and workspace-local session persistence.
 
+## Disclaimer
+
+This project is built and maintained mostly by AI agents working under human
+direction. Its code, documentation, and behavior may contain errors that
+automated checks missed. Do not trust BionicMetal for important tasks without
+constant monitoring and verification against other sources: review tool-call
+approvals carefully, keep backups of important work, and cross-check outputs
+before acting on them.
+
 ## How it compares
 
 BionicMetal is a lightweight alternative that sits alongside the LM Studio
