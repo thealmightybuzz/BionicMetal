@@ -140,31 +140,6 @@
         "capability_class": "lite"
       },
       {
-        "name": "models/gemini-3.8-flash-lite",
-        "tier": "free",
-        "family": "gemini-flash-lite",
-        "in": 1048576,
-        "out": 65536,
-        "context": 1048576,
-        "capabilities": {
-          "text": true,
-          "vision": true,
-          "tools": false,
-          "json": true,
-          "stream": true
-        },
-        "speed": "fast",
-        "strengths": [
-          "chat",
-          "summarization",
-          "extraction",
-          "polling"
-        ],
-        "privacy": "hosted",
-        "max_concurrency": 2,
-        "capability_class": "lite"
-      },
-      {
         "name": "models/gemini-3.1-flash-lite",
         "tier": "free",
         "family": "gemini-flash-lite",
@@ -217,31 +192,6 @@
       },
       {
         "name": "models/gemini-3.8-flash",
-        "tier": "free",
-        "family": "gemini-flash",
-        "in": 1048576,
-        "out": 65536,
-        "context": 1048576,
-        "capabilities": {
-          "text": true,
-          "vision": true,
-          "tools": false,
-          "json": true,
-          "stream": true
-        },
-        "speed": "balanced",
-        "strengths": [
-          "chat",
-          "research",
-          "code",
-          "summarization"
-        ],
-        "privacy": "hosted",
-        "max_concurrency": 2,
-        "capability_class": "standard"
-      },
-      {
-        "name": "models/gemini-2.5-flash",
         "tier": "free",
         "family": "gemini-flash",
         "in": 1048576,
@@ -342,7 +292,7 @@
         "capability_class": "strong"
       },
       {
-        "name": "models/gemini-2.5-pro",
+        "name": "models/gemini-3.1-pro-preview",
         "tier": "gated",
         "family": "gemini-pro",
         "in": 1048576,
@@ -367,12 +317,61 @@
         "capability_class": "strong"
       },
       {
-        "name": "models/gemini-3.1-pro-preview",
+        "name": "models/gemini-3-flash-preview",
+        "tier": "free",
+        "family": "gemini-flash",
+        "in": 1048576,
+        "out": 65536,
+        "context": 1048576,
+        "capabilities": {
+          "text": true,
+          "vision": true,
+          "tools": true,
+          "json": true,
+          "stream": true
+        },
+        "speed": "fast",
+        "strengths": [
+          "chat",
+          "multimodal",
+          "general"
+        ],
+        "privacy": "hosted",
+        "max_concurrency": 2,
+        "capability_class": "standard",
+        "note": "Early preview of Gemini 3 flash multimodal capabilities."
+      },
+      {
+        "name": "models/gemini-3.1-pro-preview-customtools",
         "tier": "gated",
         "family": "gemini-pro",
         "in": 1048576,
         "out": 65536,
-        "note": "PAID: approval poll required",
+        "context": 1048576,
+        "capabilities": {
+          "text": true,
+          "vision": true,
+          "tools": true,
+          "json": true,
+          "stream": true
+        },
+        "speed": "balanced",
+        "strengths": [
+          "function-calling",
+          "tool-use",
+          "reasoning"
+        ],
+        "privacy": "hosted",
+        "max_concurrency": 2,
+        "capability_class": "strong",
+        "note": "Advanced reasoning with custom tool invocation support."
+      },
+      {
+        "name": "models/gemini-3.1-flash-lite-preview",
+        "tier": "free",
+        "family": "gemini-flash-lite",
+        "in": 1048576,
+        "out": 65536,
         "context": 1048576,
         "capabilities": {
           "text": true,
@@ -381,15 +380,205 @@
           "json": true,
           "stream": true
         },
-        "speed": "slow",
+        "speed": "fast",
         "strengths": [
-          "reasoning",
-          "code",
-          "research"
+          "chat",
+          "summarization",
+          "low-latency"
         ],
         "privacy": "hosted",
         "max_concurrency": 2,
-        "capability_class": "strong"
+        "capability_class": "lite",
+        "note": "Lightweight model optimized for rapid response times."
+      },
+      {
+        "name": "models/gemini-3.5-flash",
+        "tier": "free",
+        "family": "gemini-flash",
+        "in": 1048576,
+        "out": 65536,
+        "context": 1048576,
+        "capabilities": {
+          "text": true,
+          "vision": true,
+          "tools": true,
+          "json": true,
+          "stream": true
+        },
+        "speed": "fast",
+        "strengths": [
+          "chat",
+          "multimodal",
+          "coding"
+        ],
+        "privacy": "hosted",
+        "max_concurrency": 2,
+        "capability_class": "standard",
+        "note": "High-throughput model balancing capability and execution speed."
+      },
+      {
+        "name": "models/gemini-3.5-flash-lite",
+        "tier": "free",
+        "family": "gemini-flash-lite",
+        "in": 1048576,
+        "out": 65536,
+        "context": 1048576,
+        "capabilities": {
+          "text": true,
+          "vision": true,
+          "tools": false,
+          "json": true,
+          "stream": true
+        },
+        "speed": "fast",
+        "strengths": [
+          "classification",
+          "extraction",
+          "chat"
+        ],
+        "privacy": "hosted",
+        "max_concurrency": 2,
+        "capability_class": "lite",
+        "note": "Cost-efficient lightweight variant for scalable workloads."
+      },
+      {
+        "name": "models/gemini-3.6-flash",
+        "tier": "free",
+        "family": "gemini-flash",
+        "in": 1048576,
+        "out": 65536,
+        "context": 1048576,
+        "capabilities": {
+          "text": true,
+          "vision": true,
+          "tools": true,
+          "json": true,
+          "stream": true
+        },
+        "speed": "fast",
+        "strengths": [
+          "multimodal",
+          "chat",
+          "context-retrieval"
+        ],
+        "privacy": "hosted",
+        "max_concurrency": 2,
+        "capability_class": "standard",
+        "note": "Optimized flash iteration for general multimodal tasks."
+      },
+      {
+        "name": "models/gemini-3.7-flash",
+        "tier": "gated",
+        "family": "gemini-flash",
+        "in": 1048576,
+        "out": 65536,
+        "context": 1048576,
+        "capabilities": {
+          "text": true,
+          "vision": true,
+          "tools": true,
+          "json": true,
+          "stream": true
+        },
+        "speed": "fast",
+        "strengths": [
+          "chat",
+          "reasoning",
+          "multimodal"
+        ],
+        "privacy": "hosted",
+        "max_concurrency": 2,
+        "capability_class": "standard",
+        "note": "Advanced fast multimodal model with extended context."
+      },
+      {
+        "name": "models/gemini-4-carbon",
+        "tier": "gated",
+        "family": "gemini-pro",
+        "in": 1048576,
+        "out": 32768,
+        "context": 1048576,
+        "capabilities": {
+          "text": true,
+          "vision": true,
+          "tools": true,
+          "json": true,
+          "stream": true
+        },
+        "speed": "balanced",
+        "strengths": [
+          "coding",
+          "complex-reasoning",
+          "analysis"
+        ],
+        "privacy": "hosted",
+        "max_concurrency": 2,
+        "capability_class": "strong",
+        "note": "Dense reasoning model for complex computational tasks."
+      },
+      {
+        "name": "models/gemini-4-hydrogen",
+        "tier": "free",
+        "family": "gemini-flash-lite",
+        "in": 1048576,
+        "out": 65536,
+        "context": 1048576,
+        "capabilities": {
+          "text": true,
+          "vision": true,
+          "tools": true,
+          "json": true,
+          "stream": true
+        },
+        "speed": "fast",
+        "strengths": [
+          "low-latency",
+          "chat",
+          "streaming"
+        ],
+        "privacy": "hosted",
+        "max_concurrency": 2,
+        "capability_class": "lite",
+        "note": "Ultra-lightweight engine targeted for minimal latency."
+      },
+      {
+        "name": "models/gemini-4-neon",
+        "tier": "gated",
+        "family": "gemini-flash",
+        "in": 1048576,
+        "out": 65536,
+        "context": 1048576,
+        "capabilities": {
+          "text": true,
+          "vision": true,
+          "tools": true,
+          "json": true,
+          "stream": true
+        },
+        "speed": "fast",
+        "strengths": [
+          "chat",
+          "agentic-workflows",
+          "instruction-following"
+        ],
+        "privacy": "hosted",
+        "max_concurrency": 2,
+        "capability_class": "standard",
+        "note": "Fast execution model tuned for interactive agent applications."
+      }
+    ],
+    "retired": [
+      {
+        "name": "models/gemini-3.8-flash-lite",
+        "removed": "2026-12-15"
+      },
+      {
+        "name": "models/gemini-2.5-flash",
+        "removed": "2026-12-15"
+      },
+      {
+        "name": "models/gemini-2.5-pro",
+        "removed": "2026-12-15"
       }
     ]
   },

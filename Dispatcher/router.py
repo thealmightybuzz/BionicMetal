@@ -2834,22 +2834,331 @@ def cmd_quality(args):
 
 # ---------- commands: maintenance ----------
 
+PROBE_CACHE_PATH = os.path.join(STATE_DIR, "gemini_probe.json")
+
+# Models that are callable but not chat/completion models: they must never be
+# merged into the routing registry, whose entries assume text-in/text-out.
+REGISTRY_EXCLUDE_HINTS = (
+    "tts", "transcribe", "embedding", "image", "veo", "lyria", "omni",
+    "live", "robotics", "computer-use", "deep-research", "antigravity",
+    "nano-banana")
+
+
+def _registry_eligible(name):
+    low = name.lower()
+    return not any(h in low for h in REGISTRY_EXCLUDE_HINTS)
+
+
+def _guess_family(name):
+    low = name.lower()
+    if "gemma" in low:
+        return "gemma4-api"
+    if "pro" in low:
+        return "gemini-pro"
+    if "lite" in low:
+        return "gemini-flash-lite"
+    return "gemini-flash"
+
+
+def _default_registry_entry(m, tier="free"):
+    """Registry entry for a newly discovered model, matching the curated schema."""
+    name = m["name"]
+    fam = _guess_family(name)
+    lite = fam == "gemini-flash-lite"
+    cap_in = m.get("inputTokenLimit")
+    cap_out = m.get("outputTokenLimit")
+    return {
+        "name": name,
+        "tier": tier,
+        "family": fam,
+        "in": cap_in,
+        "out": cap_out,
+        "context": cap_in,
+        "capabilities": {"text": True, "vision": True,
+                         "tools": fam != "gemini-flash-lite",
+                         "json": True, "stream": True},
+        "speed": "fast" if lite else "balanced",
+        "strengths": (["chat", "summarization", "extraction", "polling"]
+                      if lite else ["chat", "code", "reasoning"]),
+        "privacy": "hosted",
+        "max_concurrency": 2,
+        "capability_class": ("strong" if fam == "gemini-pro"
+                             else "lite" if lite else "standard"),
+        "note": "auto-discovered %s" % pacific_today(),
+    }
+
+
+def _fetch_all_models(key):
+    models, token = [], None
+    while True:
+        url = API_BASE + "?pageSize=1000" + (
+            "&pageToken=" + urllib.parse.quote(token) if token else "")
+        req = urllib.request.Request(url, headers={"x-goog-api-key": key})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        models += data.get("models", [])
+        token = data.get("nextPageToken")
+        if not token:
+            return models
+
+
+def _probe_http(url, key, cfg, timeout):
+    body = {"contents": [{"parts": [{"text": "hi"}]}],
+            "generationConfig": cfg}
+    req = urllib.request.Request(
+        url, data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json", "x-goog-api-key": key})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        resp.read()
+
+
+def _generate_content_url(name):
+    """API_BASE already ends in /models, so accept both 'models/x' and 'x'."""
+    bare = name[len("models/"):] if name.startswith("models/") else name
+    return "%s/%s:generateContent" % (API_BASE, urllib.parse.quote(bare))
+
+
+def _probe_gemini_model(name, key, timeout=45):
+    """One minimal live call; classifies access without spending real tokens.
+
+    Some models reject a zero thinking budget or a tiny output cap with a
+    generic 400, so a failure walks a small ladder of configs before it is
+    reported: thinking-less, then a slightly larger budget."""
+    url = _generate_content_url(name)
+    configs = ({"maxOutputTokens": 8, "thinkingConfig": {"thinkingBudget": 0}},
+               {"maxOutputTokens": 8},
+               {"maxOutputTokens": 32})
+    last = None
+    for cfg in configs:
+        try:
+            _probe_http(url, key, cfg, timeout)
+            return {"status": 200, "kind": "ok",
+                    "detail": "" if cfg is configs[0] else "fallback config"}
+        except urllib.error.HTTPError as e:
+            detail = ""
+            try:
+                detail = (json.loads(e.read().decode("utf-8", "replace"))
+                          .get("error") or {}).get("message", "")[:200]
+            except (ValueError, AttributeError):
+                pass
+            last = (e.code, detail)
+            if e.code != 400:
+                break
+        except Exception as e:  # noqa: BLE001 - socket timeouts, TLS, etc.
+            last = (-1, str(e)[:120])
+            break
+    code, detail = last or (-1, "no attempt")
+    kind = {429: "quota", 404: "not_found", 503: "busy"}.get(
+        code, "modality" if code == 400 else "error")
+    return {"status": code, "kind": kind, "detail": detail}
+
+
+def _assist_candidates(reg, probes, hint, extra=()):
+    """Ordered models able to classify new entries: explicit id, else working
+    free flash models (newest first), including ones discovered this run."""
+    if hint and hint != "auto":
+        return [hint if hint.startswith("models/") else "models/" + hint]
+
+    def usable(name):
+        return probes.get(name, {}).get("kind") in (None, "ok")
+
+    def flash_non_lite(name):
+        return "flash" in name and "lite" not in name
+
+    cands = [m.get("name", "") for m in (reg.get("gemini") or {}).get("models", [])
+             if m.get("tier") == "free" and flash_non_lite(m.get("name", ""))
+             and usable(m.get("name", ""))]
+    fresh = [m["name"] for m in extra
+             if _registry_eligible(m["name"]) and usable(m["name"])
+             and flash_non_lite(m["name"])]
+    ordered = sorted(set(cands) | set(fresh), reverse=True)
+    if ordered:
+        return ordered
+    any_ok = sorted((m["name"] for m in extra if usable(m["name"])), reverse=True)
+    return any_ok or ["models/gemini-flash-latest"]
+
+
+def _pick_assist_model(reg, probes, hint, extra=()):
+    return _assist_candidates(reg, probes, hint, extra)[0]
+
+
+def _assist_registry_entries(added, reg, probes, hint, key, extra=()):
+    """Ask a working model to classify newly added entries; strictly validated.
+
+    Only fills family/capability_class/speed/strengths/note for the provided
+    ids; anything malformed or out of the whitelist is ignored, and a failed
+    call simply leaves the deterministic defaults in place."""
+    allowed_families = {"gemini-flash", "gemini-flash-lite", "gemini-pro", "gemma4-api"}
+    prompt = ("You are maintaining a model registry. Return STRICT JSON only, no prose, "
+              'in the form {"models":[{"name":"<id>","family":"gemini-flash|'
+              'gemini-flash-lite|gemini-pro|gemma4-api","capability_class":'
+              '"lite|standard|strong","speed":"fast|balanced","strengths":'
+              '["chat",...],"note":"<=12 words"}]}. Include every model below '
+              "exactly once and nothing else.\n" +
+              json.dumps([{"name": m["name"], "context": m.get("in")} for m in added]))
+    payload = None
+    for model in _assist_candidates(reg, probes, hint, extra)[:3]:
+        url = _generate_content_url(model)
+        for cfg in ({"maxOutputTokens": 2048, "temperature": 0,
+                     "thinkingConfig": {"thinkingBudget": 0}},
+                    {"maxOutputTokens": 2048, "temperature": 0}):
+            try:
+                body = {"contents": [{"parts": [{"text": prompt}]}],
+                        "generationConfig": cfg}
+                req = urllib.request.Request(
+                    url, data=json.dumps(body).encode("utf-8"),
+                    headers={"Content-Type": "application/json",
+                             "x-goog-api-key": key})
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                parts = ((data.get("candidates") or [{}])[0]
+                         .get("content", {}).get("parts") or [])
+                text = "".join(p.get("text", "") for p in parts
+                               if isinstance(p, dict) and not p.get("thought"))
+                if "{" in text and "}" in text:
+                    payload = json.loads(text[text.index("{"): text.rindex("}") + 1])
+            except urllib.error.HTTPError as e:
+                detail = ""
+                try:
+                    detail = e.read().decode("utf-8", "replace")
+                except Exception:  # noqa: BLE001
+                    pass
+                if e.code == 400 and "thinking" in detail.lower():
+                    continue  # retry without the thinking config
+                if e.code == 429:
+                    time.sleep(3)  # brief per-minute penalty; try next model
+            except Exception:  # noqa: BLE001 - assistance is best-effort
+                pass
+            break
+        if isinstance(payload, dict):
+            break
+    if not isinstance(payload, dict):
+        return 0
+    by_name = {m["name"]: m for m in added}
+    applied = 0
+    for item in payload.get("models", []) if isinstance(payload, dict) else []:
+        if not isinstance(item, dict):
+            continue
+        entry = by_name.get(str(item.get("name") or ""))
+        if entry is None:
+            continue
+        fam = item.get("family")
+        if fam in allowed_families:
+            entry["family"] = fam
+        cls = item.get("capability_class")
+        if cls in ("lite", "standard", "strong"):
+            entry["capability_class"] = cls
+        speed = item.get("speed")
+        if speed in ("fast", "balanced"):
+            entry["speed"] = speed
+        strengths = item.get("strengths")
+        if isinstance(strengths, list) and strengths:
+            entry["strengths"] = [str(s)[:24] for s in strengths[:5] if str(s).strip()]
+        note = item.get("note")
+        if isinstance(note, str) and note.strip():
+            entry["note"] = note.strip()[:100]
+        applied += 1
+    return applied
+
+
+def _merge_registry(live_models, probes, assist=None, key=None, dry_run=False):
+    """Reconcile registry.json with the live catalog; assistant input is optional."""
+    with state_lock():
+        reg = load_json(REGISTRY_PATH, {})
+        gem = reg.get("gemini") or {}
+        current = [dict(m) for m in (gem.get("models") or [])]
+        live = {m["name"]: m for m in live_models}
+        eligible = [m for m in live_models
+                    if "generateContent" in (m.get("supportedGenerationMethods") or [])
+                    and _registry_eligible(m["name"])]
+
+        removed, kept = [], []
+        for m in current:
+            probe = probes.get(m["name"]) if probes else None
+            if m["name"] not in live or (probe and probe["kind"] == "not_found"):
+                removed.append(m)
+            else:
+                kept.append(m)
+
+        kept_names = {m["name"] for m in kept}
+        added, added_names = [], set()
+        for m in eligible:
+            if m["name"] in kept_names or m["name"] in added_names:
+                continue
+            probe = probes.get(m["name"]) or {}
+            if probe.get("kind") == "not_found":
+                continue  # listed but retired for this key; do not re-add
+            tier = "gated" if probe.get("kind") == "quota" else "free"
+            if _guess_family(m["name"]) == "gemini-pro" and probe.get("kind") != "ok":
+                tier = "gated"
+            added.append(_default_registry_entry(m, tier))
+            added_names.add(m["name"])
+
+        assisted = 0
+        if assist and added and key:
+            assisted = _assist_registry_entries(added, reg, probes or {}, assist, key,
+                                                extra=[m for m in eligible])
+
+        if not dry_run and (added or removed):
+            gem["models"] = kept + added
+            retired = list(gem.get("retired") or [])
+            retired += [{"name": m["name"], "removed": pacific_today()}
+                        for m in removed]
+            gem["retired"] = retired[-100:]
+            reg["gemini"] = gem
+            reg["updated"] = pacific_today()
+            save_json(REGISTRY_PATH, reg)
+
+        return {"added": [m["name"] for m in added],
+                "removed": [m["name"] for m in removed],
+                "unchanged": len(kept),
+                "assisted": assisted,
+                "dry_run": bool(dry_run)}
+
+
 def cmd_refresh(args):
     key = load_api_key()
     if not key:
         fail(EXIT_FAIL, "api_key", "No Gemini API key.")
-    req = urllib.request.Request(API_BASE, headers={"x-goog-api-key": key})
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+        models = _fetch_all_models(key)
     except Exception as e:  # noqa: BLE001
         print(json.dumps({"error": "refresh_failed", "detail": str(e)}), file=sys.stderr)
         return 1
-    models = data.get("models", [])
     with state_lock():
         save_json(GEMINI_CACHE_PATH, {"fetched": now_iso(),
                                       "count": len(models), "models": models})
-    print("refreshed: %d Gemini models cached to state/gemini_models.json" % len(models))
+    result = {"refreshed": len(models), "fetched": now_iso()}
+    probes = {}
+    if getattr(args, "probe", False):
+        for m in models:
+            if "generateContent" not in (m.get("supportedGenerationMethods") or []):
+                continue
+            if not _registry_eligible(m["name"]):
+                continue
+            probes[m["name"]] = _probe_gemini_model(m["name"], key)
+            time.sleep(1.0)  # stay well under free-tier per-minute limits
+        with state_lock():
+            save_json(PROBE_CACHE_PATH, {"fetched": now_iso(), "results": probes})
+        result["probed"] = {n: p["kind"] for n, p in probes.items()}
+    if getattr(args, "update_registry", False):
+        result["registry"] = _merge_registry(
+            models, probes,
+            assist=getattr(args, "assist_model", None), key=key,
+            dry_run=getattr(args, "dry_run", False))
+    if getattr(args, "json", False):
+        print(json.dumps(result, indent=2))
+    else:
+        print("refreshed: %d Gemini models cached to state/gemini_models.json"
+              % len(models))
+        if "probed" in result:
+            ok = sum(1 for v in result["probed"].values() if v == "ok")
+            print("probed: %d models (%d ok)" % (len(result["probed"]), ok))
+        if "registry" in result:
+            r = result["registry"]
+            print("registry: +%d added, -%d removed, %d unchanged, %d assisted"
+                  % (len(r["added"]), len(r["removed"]),
+                     r["unchanged"], r["assisted"]))
     return 0
 
 
@@ -3834,6 +4143,15 @@ def main():
     sp.set_defaults(func=cmd_capabilities)
 
     sp = sub.add_parser("refresh", help="re-fetch live Gemini model list")
+    sp.add_argument("--probe", action="store_true",
+                    help="probe each eligible model with one minimal live call")
+    sp.add_argument("--update-registry", action="store_true",
+                    help="merge the live catalog into registry.json")
+    sp.add_argument("--assist-model", default=None, metavar="MODEL",
+                    help="classify newly added models with this model ('auto' preferred)")
+    sp.add_argument("--dry-run", action="store_true",
+                    help="with --update-registry: report changes without writing")
+    sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=cmd_refresh)
 
     sp = sub.add_parser("interact", help="dispatch and enqueue an async external-model interaction")

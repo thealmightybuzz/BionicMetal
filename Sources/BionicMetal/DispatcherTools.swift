@@ -19,6 +19,7 @@ enum DispatcherTools {
     static let toolNames: Set<String> = [
         "dispatcher_interact", "dispatcher_updates", "dispatcher_result",
         "dispatcher_jobs", "dispatcher_inbox", "dispatcher_cancel",
+        "dispatcher_refresh_registry",
     ]
 
     /// The dispatcher drives external models, not the workspace sandbox, so
@@ -106,6 +107,21 @@ enum DispatcherTools {
                  """,
                  ["id": ["type": "string"]],
                  ["id"]),
+            spec("dispatcher_refresh_registry",
+                 """
+                 Check the live model catalog and reconcile the dispatcher's \
+                 registry: adds newly available models, retires models the API \
+                 no longer serves, and can ask a working free model to classify \
+                 new entries. Call it only when the user asks to refresh, \
+                 update, or check which models are available — occasionally, \
+                 not on every turn. Returns the names of added and removed \
+                 models plus counts; relay the summary briefly.
+                 """,
+                 ["probe": ["type": "boolean",
+                            "description": "Also make one minimal live call per model to confirm access (slower). Default false."],
+                  "assist": ["type": "boolean",
+                             "description": "Let an active free model classify newly added entries. Default true."]],
+                 []),
         ]
     }
 
@@ -173,6 +189,12 @@ enum DispatcherTools {
                 guard let id = nonEmpty(args["id"]) else { return .error("id is required") }
                 try await router.queueCancel(id: id)
                 return .ok("cancelled \(id)")
+
+            case "dispatcher_refresh_registry":
+                let payload = try await router.refreshRegistry(
+                    probe: bool(args["probe"]) ?? false,
+                    assist: bool(args["assist"]) ?? true)
+                return .ok(jsonText(payload))
 
             default:
                 return .error("unknown dispatcher tool: \(name)")

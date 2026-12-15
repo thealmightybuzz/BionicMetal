@@ -4,7 +4,7 @@ import Foundation
 /// the repository `VERSION` file by `scripts/bump_version.sh` and is surfaced
 /// in the BionicMetal status strip.
 public enum DispatcherCoreInfo {
-    public static let version = "0.4.0"
+    public static let version = "0.4.1"
 }
 
 /// Thin Swift bridge to the dispatcher (`Dispatcher/router.py`).
@@ -378,6 +378,20 @@ public struct RouterClient: Sendable {
 
     public func blacklistRemove(model: String) async throws {
         _ = try await run(["blacklist", "--remove", "--model", model])
+    }
+
+    /// Reconcile the dispatcher registry with the live Gemini catalog: adds
+    /// newly served models, retires dead ones. `probe` makes one minimal live
+    /// call per eligible model (slow); `assist` asks a working free model to
+    /// classify newly discovered entries (best-effort, validated server-side).
+    public func refreshRegistry(probe: Bool = false, assist: Bool = false,
+                                dryRun: Bool = false) async throws -> [String: Any] {
+        var args = ["refresh", "--update-registry", "--json"]
+        if probe { args.append("--probe") }
+        if assist { args += ["--assist-model", "auto"] }
+        if dryRun { args.append("--dry-run") }
+        let data = try await run(args)
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
     }
 
     public func status() async throws -> [String: Any] {
