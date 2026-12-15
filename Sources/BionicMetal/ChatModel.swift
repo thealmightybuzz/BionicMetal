@@ -47,6 +47,9 @@ final class ChatModel: ObservableObject {
     @Published var input: String = ""
     @Published var models: [AppModel] = []
     @Published var selectedModel: String = ""
+    /// The model the dispatcher chose for the latest message, shown in place
+    /// of the (locked) model menu while Dispatch is on.
+    @Published var dispatchedModelLabel: String?
     @Published var reasoning: String = "auto"
     @Published var serverURLString: String = AppSettings.serverURLString()
     @Published var isStreaming = false
@@ -62,6 +65,7 @@ final class ChatModel: ObservableObject {
     /// pane out of Dispatch mode so the router cannot silently replace it.
     @MainActor func selectModel(_ id: String) {
         selectedModel = id
+        dispatchedModelLabel = nil
         RouterControlSettings.shared.enabled = false
     }
 
@@ -714,6 +718,7 @@ final class ChatModel: ObservableObject {
         }
         for id in ids {
             if let match = catalogModel(forRouterID: id) {
+                dispatchedModelLabel = match.label
                 status = "dispatcher → \(match.label)"
                 return match.id
             }
