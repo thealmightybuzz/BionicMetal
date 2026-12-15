@@ -29,11 +29,14 @@ with open(path, encoding="utf-8") as handle:
     text = handle.read()
 
 entry = f"\n## v{new_version} — {today}\n### Changed\n- \n"
+header = "Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.\n"
 marker = "## Unreleased\n"
 if marker in text:
     text = text.replace(marker, marker + entry, 1)
+elif header in text:
+    text = text.replace(header, header + entry, 1)
 else:
-    text = text.replace("# Changelog\n", "# Changelog\n\n" + entry, 1)
+    text = text.replace("# Changelog\n", "# Changelog\n" + entry, 1)
 
 with open(path, "w", encoding="utf-8") as handle:
     handle.write(text)

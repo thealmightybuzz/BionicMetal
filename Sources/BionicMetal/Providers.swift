@@ -1,3 +1,4 @@
+import BionicMetalDispatcherCore
 import Foundation
 
 enum Provider: String, Codable {
@@ -52,27 +53,12 @@ enum ModelCatalog {
     /// Last router-reported Gemini tiers, keyed by canonical model name.
     nonisolated(unsafe) static var geminiTiers: [String: String] = [:]
 
-    /// Managed research still uses the interactions endpoint directly; the
-    /// normal chat/research path goes through RouterClient.
-    static func resolveGeminiKey() -> String? {
-        if let key = ProcessInfo.processInfo.environment["GEMINI_API_KEY"],
-           !key.isEmpty {
-            return key
-        }
-        // Fallback: reuse the model-router skill's bundled key (read-only).
-        let cfg = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".lmstudio/skills/model-router/config.json")
-        guard let data = try? Data(contentsOf: cfg),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let key = obj["api_key"] as? String, !key.isEmpty else {
-            return nil
-        }
-        return key
-    }
-
-    static func geminiCatalog(using router: RouterClient?) async -> [RouterClient.ModelInfo] {
+    static func geminiCatalog(using router: RouterClient?,
+                              includeBlacklisted: Bool = false)
+        async -> [RouterClient.ModelInfo] {
         guard let router else { return [] }
-        let models = (try? await router.listGeminiModels()) ?? []
+        let models = (try? await router.listGeminiModels(
+            includeBlacklisted: includeBlacklisted)) ?? []
         geminiTiers = Dictionary(uniqueKeysWithValues: models.map { ($0.name, $0.tier) })
         return models
     }

@@ -1,3 +1,4 @@
+import BionicMetalDispatcherCore
 import Darwin
 import Foundation
 
@@ -189,8 +190,13 @@ final class ResearchModelDiscovery: ObservableObject {
                     vision: model.vision ?? false))
             }
         }
-        for model in await ModelCatalog.geminiCatalog(using: RouterClient()) {
+        let router = RouterClient()
+        let routerStatus = try? await router?.status()
+        let proDisabled = routerStatus?["gemini_pro_disabled"] as? Bool ?? false
+        for model in await ModelCatalog.geminiCatalog(using: router,
+                                                       includeBlacklisted: true) {
             let paid = !model.isFree
+            if paid && proDisabled { continue }
             found.append(ResearchModelCandidate(
                 id: "gemini:\(model.name)",
                 label: "☁︎ \(model.name) · Gemini \(paid ? "paid" : "free")",
@@ -253,6 +259,70 @@ final class ResearchModelDiscovery: ObservableObject {
         -> (lead: String, worker: String, verifier: String)? {
         ResearchModelSelector.autoAssign(candidates: usableCandidates(
             paidAllowed: paidAllowed), paidAllowed: paidAllowed)
+    }
+
+    /// Ask the router for a primary + fallback chain and map it onto discovered
+    /// candidates. Returns nil when the router is unavailable or the mapped
+    /// chain does not cover at least two roles, so callers can fall back to the
+    /// local ability score.
+    func routerAssignment(question: String, depth: ResearchDepth,
+                          paidAllowed: Bool) async
+        -> (lead: String, worker: String, verifier: String)? {
+        guard let router = RouterClient() else { return nil }
+        let complexity = depth == .quick ? "low" : (depth == .deep ? "high" : "medium")
+        guard let result = try? await router.dispatch(task: question,
+                                                      complexity: complexity) else {
+            return nil
+        }
+        var routerIDs: [String] = []
+        if let primary = result["primary"] as? [String: Any],
+           let model = primary["model"] as? String {
+            routerIDs.append(model)
+        }
+        if let fallbacks = result["fallbacks"] as? [[String: Any]] {
+            routerIDs += fallbacks.compactMap { $0["model"] as? String }
+        }
+        let allowed = usableCandidates(paidAllowed: paidAllowed)
+        var mapped: [String] = []
+        for routerID in routerIDs {
+            if let candidate = Self.candidate(for: routerID, in: allowed),
+               !mapped.contains(candidate.id) {
+                mapped.append(candidate.id)
+            }
+        }
+        guard mapped.count >= 2 else { return nil }
+        let lead = mapped[0]
+        let worker = mapped[1]
+        let verifier = mapped.count > 2 ? mapped[2]
+            : (mapped.first(where: { $0 != lead && $0 != worker }) ?? worker)
+        return (lead, worker, verifier)
+    }
+
+    nonisolated static func candidate(for routerID: String,
+                                      in candidates: [ResearchModelCandidate])
+        -> ResearchModelCandidate? {
+        let bare = routerID.replacingOccurrences(of: "models/", with: "")
+        if bare.hasPrefix("gemini:") {
+            let name = String(bare.dropFirst("gemini:".count))
+            return candidates.first { $0.provider == .gemini && $0.modelName == name }
+        }
+        if bare.hasPrefix("gemini-") || bare.hasPrefix("gemma-") {
+            return candidates.first { $0.provider == .gemini && $0.modelName == bare }
+        }
+        if bare.hasPrefix("cloud:") {
+            return candidates.first {
+                $0.source == .lmStudioCloud && (bare.hasSuffix($0.modelName)
+                                                || bare == "cloud:" + $0.modelName)
+            }
+        }
+        if bare.hasPrefix("local:") {
+            return candidates.first { candidate in
+                candidate.provider == .lmstudio
+                    && (bare.hasSuffix(candidate.modelName)
+                        || bare.hasSuffix(":" + candidate.modelName))
+            }
+        }
+        return nil
     }
 
     /// A candidate is usable only if it isn't a LAN/REST endpoint or it has

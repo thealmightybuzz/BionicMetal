@@ -160,10 +160,18 @@ Optional: `scripts/build_metallib.sh` compiles `scripts/Shaders.metal` into a
   stored per workspace.
 - **Chat core:** SSE streaming from both providers, stop/regenerate, and
   markdown rendering (headings, bullets, fenced code, quotes).
-- **Router-owned Gemini:** chat and research Gemini calls run through the
-  `model-router` skill’s `stream`/`call` commands, so quota reservations, the
-  paid gate, idempotency, cost accounting, and the shared ledger apply to the
-  app. Swift never handles the Gemini key on those paths.
+- **Router-owned Gemini:** chat, research, and managed-research Gemini calls run
+  through the `model-router` skill (`stream`, `call`, `http`), so quota
+  reservations, the paid gate, idempotency, cost accounting, and the shared
+  ledger apply to the app. Swift never handles the Gemini key. The bridge lives
+  in the linked **BionicMetalDispatcherCore** Swift package at
+  `../bionicmetal-dispatcher-core`.
+- **Router Dashboard (⇧⌘D):** cross-workspace quota, tasks, blacklist, and cost
+  view from `status --json`/`cost --json`, with task text hidden by default.
+- **Router-driven research:** Create Plan asks `dispatch --json` for a
+  quota-aware primary/fallback chain before falling back to local scoring.
+- **Paid approval flow:** paid research requires an independent two-model poll
+  recorded through the router before the run starts.
 - **Sessions:** workspace-local persistence in `.bionic-metal/` (session index
   plus per-session JSON) with the workspace label in the top bar.
 - **Polish:** app icon and crash logs at `~/Library/Logs/BionicMetal/`.
@@ -177,6 +185,7 @@ Optional: `scripts/build_metallib.sh` compiles `scripts/Shaders.metal` into a
 | `⇧⌘K` | Skills manager |
 | `⇧⌘L` | Local model server |
 | `⇧⌘R` | Deep Research |
+| `⇧⌘D` | Router Dashboard |
 | `⇧⌘/` | Keyboard shortcuts |
 | `⌘↩` | Send message |
 
@@ -191,9 +200,9 @@ Optional: `scripts/build_metallib.sh` compiles `scripts/Shaders.metal` into a
 - `MODEL_ROUTER_SCRIPT` — explicit path to `router.py` (default:
   `~/.lmstudio/skills/model-router/router.py`, then project skill roots).
 - `MODEL_ROUTER_PYTHON` — Python interpreter for the router (default `python3`).
-- `GEMINI_API_KEY` — only used by the optional managed Deep Research adapter.
-  Normal chat/research Gemini traffic goes through the router, which owns the
-  key (`GEMINI_API_KEY` or its `config.json`).
+- `GEMINI_API_KEY` — not read by BionicMetal. The router owns the key
+  (`GEMINI_API_KEY` or its `config.json`); set it in the router environment if
+  the skill config is absent.
 - `BIONIC_METAL_DISABLE_LAN_SCAN=1` — disables private-LAN model discovery.
 - `BIONIC_METAL_ENABLE_MANAGED_RESEARCH=1` — enables the optional paid managed
   Deep Research adapters after the in-app paid-model toggle is also enabled.

@@ -1,3 +1,4 @@
+import BionicMetalDispatcherCore
 import Foundation
 
 enum ResearchError: LocalizedError {
@@ -63,7 +64,7 @@ final class ResearchStore: ObservableObject {
                     depth: ResearchDepth, modelID: String,
                     baseURL: String, engine: ResearchEngine = .native,
                     reasoning: String = "auto", workerCount: Int = 4,
-                    paidTokenLimit: Int = 0,
+                    paidTokenLimit: Int = 0, approvalTopic: String? = nil,
                     catalog: [ResearchModelCandidate] = [],
                     leadModelID: String? = nil, workerModelID: String? = nil,
                     verifierModelID: String? = nil) -> String {
@@ -75,6 +76,7 @@ final class ResearchStore: ObservableObject {
             engine: engine, reasoning: reasoning,
             workerCount: budget.maxWorkers,
             paidTokenLimit: max(0, paidTokenLimit),
+            approvalTopic: approvalTopic,
             modelCatalog: catalog, leadModelID: leadModelID,
             workerModelID: workerModelID, verifierModelID: verifierModelID,
             budget: budget)
@@ -100,6 +102,7 @@ final class ResearchStore: ObservableObject {
         }
         task.addEvent(.planning, "Primary agent is building a research plan.")
         update(task)
+        announceRouterStart(taskID)
         launchPlanning(taskID)
     }
 
@@ -123,6 +126,11 @@ final class ResearchStore: ObservableObject {
 
     func resume(_ taskID: String) {
         guard let task = task(id: taskID), task.plan != nil else { return }
+        if task.routerTaskID == nil {
+            announceRouterStart(taskID)
+        } else {
+            announceRouterHeartbeat(taskID)
+        }
         // Route resumption through the engine the task was created with, so a
         // paused managed Deep Research task resumes in managed mode and never
         // silently falls back to the native engine (managed-vs-native mismatch).
@@ -139,7 +147,12 @@ final class ResearchStore: ObservableObject {
         runners.removeValue(forKey: taskID)
         activeTaskIDs.remove(taskID)
         tasks[index].addEvent(.paused, "Research paused by user.")
+        let routerID = tasks[index].routerTaskID
+        tasks[index].routerTaskID = nil
         save(tasks[index])
+        if let routerID {
+            announceRouterFinish(id: routerID, event: "finish", note: "research paused")
+        }
     }
 
     func cancel(_ taskID: String) {
@@ -150,6 +163,7 @@ final class ResearchStore: ObservableObject {
         tasks[index].addEvent(.cancelled, "Research cancelled by user.")
         tasks[index].metrics.finishedAt = Date()
         save(tasks[index])
+        announceRouterFinish(taskID, event: "fail", note: "research cancelled")
     }
 
     func followUp(_ taskID: String, question: String) {
@@ -484,6 +498,7 @@ final class ResearchStore: ObservableObject {
                 inputs, gateway: workerTarget.gateway,
                 maxOutputTokens: perWorkerMax, taskID: taskID,
                 paid: workerTarget.candidate.isPaid,
+                approvalTopic: task.approvalTopic,
                 reservedInput: max(1, estimatedWorkerInput),
                 reservedOutput: batchReservedOutput.map { $0 * inputs.count } ?? 0)
             guard let i = index(taskID) else { return }
@@ -582,6 +597,7 @@ final class ResearchStore: ObservableObject {
             tasks[k].metrics.finishedAt = Date()
             tasks[k].addEvent(.completed, "Research report completed.")
             save(tasks[k], writeReport: true)
+            announceRouterFinish(taskID, event: "finish")
         } catch is CancellationError {
             if let i = index(taskID),
                ![.paused, .cancelled].contains(tasks[i].phase) {
@@ -613,6 +629,7 @@ final class ResearchStore: ObservableObject {
                             maxOutputTokens: Int?,
                             taskID: String,
                             paid: Bool,
+                            approvalTopic: String?,
                             reservedInput: Int,
                             reservedOutput: Int) async -> [WorkerOutput] {
         let results = await withTaskGroup(of: WorkerOutput.self) { group in
@@ -635,7 +652,8 @@ final class ResearchStore: ObservableObject {
                         let text = try await gateway.complete(
                             system: "You are a careful research worker.",
                             prompt: prompt, reasoning: "medium",
-                            maxOutputTokens: maxOutputTokens)
+                            maxOutputTokens: maxOutputTokens,
+                            approvalTopic: approvalTopic)
                         return WorkerOutput(
                             index: input.index, text: text, error: nil,
                             inputTokens: TokenEstimator.estimate(prompt),
@@ -771,7 +789,7 @@ final class ResearchStore: ObservableObject {
         let maxOutput = reservedOutput.map { max(1, $0) }
         let response = try await target.gateway.complete(
             system: system, prompt: prompt, reasoning: reasoning,
-            maxOutputTokens: maxOutput)
+            maxOutputTokens: maxOutput, approvalTopic: task.approvalTopic)
         let outputEstimate = TokenEstimator.estimate(response)
         guard let i = index(taskID) else { return response }
         tasks[i].metrics.estimatedInputTokens += inputEstimate
@@ -882,6 +900,50 @@ final class ResearchStore: ObservableObject {
         tasks[i].addEvent(.failed, message)
         tasks[i].metrics.finishedAt = Date()
         save(tasks[i])
+        announceRouterFinish(taskID, event: "fail", note: message)
+    }
+
+    /// Mirror the research task into the router's cross-workspace lease store.
+    /// Task text stays private; only the fingerprint and id are shared.
+    private func announceRouterStart(_ taskID: String) {
+        guard let task = task(id: taskID), let router = RouterClient() else { return }
+        Task {
+            do {
+                let result = try await router.announce(
+                    event: "start", task: task.title,
+                    model: task.modelID, note: "research", privateTask: true)
+                guard let routerID = result["task_id"] as? String,
+                      let i = self.index(taskID) else { return }
+                self.tasks[i].routerTaskID = routerID
+                self.save(self.tasks[i])
+            } catch {
+                // A duplicate or unavailable router must not block research.
+            }
+        }
+    }
+
+    private func announceRouterHeartbeat(_ taskID: String) {
+        guard let task = task(id: taskID), let routerID = task.routerTaskID,
+              let router = RouterClient() else { return }
+        Task {
+            _ = try? await router.announce(event: "heartbeat", id: routerID,
+                                           privateTask: true)
+        }
+    }
+
+    private func announceRouterFinish(_ taskID: String, event: String,
+                                      note: String? = nil) {
+        guard let routerID = task(id: taskID)?.routerTaskID else { return }
+        announceRouterFinish(id: routerID, event: event, note: note)
+    }
+
+    private func announceRouterFinish(id: String, event: String,
+                                      note: String? = nil) {
+        guard let router = RouterClient() else { return }
+        Task {
+            _ = try? await router.announce(event: event, note: note,
+                                           id: id, privateTask: true)
+        }
     }
 }
 
