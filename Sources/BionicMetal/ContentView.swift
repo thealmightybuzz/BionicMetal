@@ -119,6 +119,7 @@ private final class UIState: ObservableObject {
     @Published var showShortcuts = false
     @Published var showResearch = false
     @Published var showRouter = false
+    @Published var showBionicImport = false
 }
 
 // MARK: - App shell
@@ -147,6 +148,12 @@ struct ContentView: View {
         }
         .sheet(isPresented: $ui.showSkills) {
             SkillsView(workspaceURL: panes.primary.workspaceURL)
+        }
+        .sheet(isPresented: $ui.showBionicImport) {
+            BionicImportView(workspaceURL: panes.primary.workspaceURL) {
+                panes.primary.loadIndex()
+                if let secondary = panes.secondary { secondary.loadIndex() }
+            }
         }
         .sheet(isPresented: $ui.showModelServer) {
             ModelServerView(chat: panes.primary, store: modelServer)
@@ -237,6 +244,7 @@ struct ContentView: View {
                 }
                 Divider()
                 Button("Refresh project list") { panes.refreshBionicProjects() }
+                Button("Import from Bionic…") { ui.showBionicImport = true }
                 Button("Choose another folder…") { ui.showSettings = true }
                 Button("Reveal in Finder") {
                     NSWorkspace.shared.open(panes.primary.workspaceURL)
@@ -432,41 +440,64 @@ struct ChatPaneView: View {
             .menuStyle(.borderlessButton)
             .frame(width: 24)
 
-            Menu {
-                let local = chat.models.filter { !$0.isCloud && !$0.isLMStudioCloud }
-                let lmsCloud = chat.models.filter(\.isLMStudioCloud)
-                let cloud = chat.models.filter { $0.isCloud }
-                Section(chat.activeWorkspace.kind == .remoteHTTP
-                        ? "LM Studio · remote endpoint"
-                        : chat.activeWorkspace.kind == .linkDevice
-                            ? "LM Link · \(chat.activeWorkspace.name)"
-                            : "LM Studio · local + LM Link") {
-                    ForEach(local) { model in
-                        Button(model.label) { chat.selectModel(model.id) }
-                    }
+            if routerControl.enabled {
+                // Dispatch owns model choice: the menu is locked and shows the
+                // model the dispatcher picked for the latest message.
+                HStack(spacing: 5) {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: 9))
+                    Text(chat.dispatchedModelLabel.map { "Dispatcher → \($0)" }
+                         ?? "Dispatcher · auto")
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 }
-                if !lmsCloud.isEmpty {
-                    Section("Cloud · LM Studio") {
-                        ForEach(lmsCloud) { model in
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.8))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Capsule().fill(.white.opacity(0.08)))
+                .frame(maxWidth: 300, alignment: .leading)
+                .help("Model choice is locked to the dispatcher while Dispatch is "
+                      + "on. It picks a model per message; the latest choice is "
+                      + "shown here. Switch to Single to choose a model yourself.")
+                .accessibilityLabel("Model (dispatcher-controlled)")
+            } else {
+                Menu {
+                    let local = chat.models.filter { !$0.isCloud && !$0.isLMStudioCloud }
+                    let lmsCloud = chat.models.filter(\.isLMStudioCloud)
+                    let cloud = chat.models.filter { $0.isCloud }
+                    Section(chat.activeWorkspace.kind == .remoteHTTP
+                            ? "LM Studio · remote endpoint"
+                            : chat.activeWorkspace.kind == .linkDevice
+                                ? "LM Link · \(chat.activeWorkspace.name)"
+                                : "LM Studio · local + LM Link") {
+                        ForEach(local) { model in
                             Button(model.label) { chat.selectModel(model.id) }
                         }
                     }
-                }
-                if !cloud.isEmpty {
-                    Section("Cloud · Gemini free tier") {
-                        ForEach(cloud) { model in
-                            Button(model.label) { chat.selectModel(model.id) }
+                    if !lmsCloud.isEmpty {
+                        Section("Cloud · LM Studio") {
+                            ForEach(lmsCloud) { model in
+                                Button(model.label) { chat.selectModel(model.id) }
+                            }
                         }
                     }
+                    if !cloud.isEmpty {
+                        Section("Cloud · Gemini free tier") {
+                            ForEach(cloud) { model in
+                                Button(model.label) { chat.selectModel(model.id) }
+                            }
+                        }
+                    }
+                } label: {
+                    Text(chat.models.first(where: { $0.id == chat.selectedModel })?.label
+                         ?? "model")
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 }
-            } label: {
-                Text(chat.models.first(where: { $0.id == chat.selectedModel })?.label
-                     ?? "model")
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                .frame(maxWidth: 300, alignment: .leading)
+                .accessibilityLabel("Model")
             }
-            .frame(maxWidth: 300, alignment: .leading)
-            .accessibilityLabel("Model")
 
             Menu {
                 ForEach(["auto", "off", "low", "medium", "high"], id: \.self) { level in
