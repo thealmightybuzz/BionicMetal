@@ -10,6 +10,13 @@
 | Guide revision | 3 |
 | Updated | 2026-12-14 |
 
+**Disclaimer.** This app is built and maintained mostly by AI agents working
+under human direction. Its code, documentation, and behavior may contain errors
+that automated checks missed. Do not trust BionicMetal for important tasks
+without constant monitoring and verification against other sources: review
+tool-call approvals carefully, keep backups of important work, and cross-check
+outputs before acting on them.
+
 ## 1. Overview
 
 BionicMetal is a native macOS agent workspace with GPU-accelerated chat
