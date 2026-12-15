@@ -863,6 +863,73 @@ class RegistrySyncTest(unittest.TestCase):
             "models/gemini-3.6-flash")
 
 
+class TokenBudgetTest(unittest.TestCase):
+    """Gemini free tier also caps *input tokens per day* (1M for flash); the
+    dispatcher must refuse before calling and must route around exhausted
+    families instead of surfacing provider 429s to the user."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="router-budget-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.router = os.path.join(self.tmp, "router.py")
+        shutil.copy(os.path.join(ROOT, "router.py"), self.router)
+        shutil.copy(os.path.join(ROOT, "registry.json"),
+                    os.path.join(self.tmp, "registry.json"))
+        with open(os.path.join(self.tmp, "config.json"), "w") as f:
+            json.dump({"api_key": "dummy"}, f)
+        spec = importlib.util.spec_from_file_location(
+            "router_budget_under_test", self.router)
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+
+    def exhaust(self, family="gemini-flash", tokens=1_000_000):
+        os.makedirs(os.path.join(self.tmp, "state"), exist_ok=True)
+        today = self.mod.pacific_today()
+        state = {"version": 1, "days": {today: {"families": {
+            family: {"requests": 4, "input_tokens": tokens,
+                     "output_tokens": 64, "call_times": [],
+                     "token_times": []}}}}}
+        with open(os.path.join(self.tmp, "state", "usage.json"), "w") as f:
+            json.dump(state, f)
+
+    def test_check_quota_refuses_daily_token_budget(self):
+        state = {"version": 1, "days": {self.mod.pacific_today(): {
+            "families": {"gemini-flash": {"requests": 4,
+                                           "input_tokens": 999_999,
+                                           "call_times": [],
+                                           "token_times": []}}}}}
+        ok, reason, _ = self.mod.check_quota(
+            state, "gemini-flash",
+            {"rpd": 20, "tpd_input": 1_000_000}, input_tokens=5_000)
+        self.assertFalse(ok)
+        self.assertIn("daily input-token budget", reason)
+
+    def test_call_refuses_before_network(self):
+        self.exhaust()
+        p = subprocess.run(
+            [sys.executable, self.router, "call", "--model",
+             "models/gemini-flash-latest", "--prompt", "hi"],
+            cwd=self.tmp, capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("daily input-token budget", p.stderr)
+
+    def test_dispatch_skips_exhausted_family(self):
+        self.exhaust()
+        p = subprocess.run(
+            [sys.executable, self.router, "dispatch", "--task",
+             "summarize this paragraph", "--complexity", "low", "--json"],
+            cwd=self.tmp, capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        payload = json.loads(p.stdout)
+        rejected = payload.get("rejected") or {}
+        flash_rejected = [v for k, v in rejected.items()
+                          if "gemini-3" in k or "flash" in k]
+        self.assertTrue(any("daily budget exhausted" in str(v)
+                            for v in rejected.values()))
+        self.assertNotEqual(payload["primary"]["provider"], "gemini",
+                            "exhausted Gemini family must not be primary")
+
+
 class PaidToggleTest(unittest.TestCase):
     """Shared paid toggle: default off, one setting for every instance, and
     the escalation ladder free → free-complex → paid → paid-complex."""

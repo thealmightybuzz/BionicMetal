@@ -410,6 +410,14 @@ def check_quota(state, family, limits, day=None, input_tokens=0):
             oldest = datetime.fromisoformat(min(recent))
             return False, "per-minute quota hit for '%s' (%d RPM)" % (family, rpm), \
                 max(1.0, 60.0 - (now - oldest).total_seconds() + 1.0)
+    tpd = limits.get("tpd_input")
+    if tpd:
+        used_day = int(fe.get("input_tokens", 0))
+        if used_day + max(0, int(input_tokens)) > tpd:
+            return False, ("daily input-token budget exhausted for '%s' "
+                           "(%d+%d > %d per day). Reset at midnight Pacific; "
+                           "route to another family or a local model."
+                           % (family, used_day, input_tokens, tpd)), 0
     tpm = limits.get("tpm_input")
     if tpm:
         now = datetime.now(PACIFIC)
@@ -2472,6 +2480,14 @@ def cmd_dispatch(args):
             if tier in ("paid", "gated") and not paid_enabled():
                 rejected[ident] = "paid disabled (shared toggle off)"
                 continue
+            if provider == "gemini":
+                lim = effective_limits(reg, fam)
+                df = day_family(state, pacific_today(), fam)
+                rpd, tpd = lim.get("rpd"), lim.get("tpd_input")
+                if (rpd is not None and df.get("requests", 0) >= rpd) or \
+                        (tpd and int(df.get("input_tokens", 0)) >= tpd):
+                    rejected[ident] = "daily budget exhausted"
+                    continue
             execution = "router-call" if provider == "gemini" else "openai-call"
             router_callable = execution == "router-call"
             queue_executable = True
