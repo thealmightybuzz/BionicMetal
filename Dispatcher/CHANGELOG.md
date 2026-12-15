@@ -3,6 +3,16 @@
 All notable changes to the BionicMetal dispatcher core are documented here.
 Versioning: SemVer, maintained independently from the BionicMetal app.
 
+## v0.5.2 — 2026-12-15
+### Security
+- Key-bearing open-network requests now refuse redirects: urllib copies request
+  headers on redirect, which would forward a bearer token to another host.
+  Probes classify 3xx as `redirect`; chat calls fail instead of following.
+- Open-network endpoints must be https (plain http only for loopback/tests),
+  enforced at probe and call time (`insecure_url`).
+- Queue prompt/body files are written 0600 and state/queue directories are
+  chmod 0700, so prompt text is never world-readable.
+
 ## v0.5.1 — 2026-12-15
 ### Added
 - **Shared paid-model toggle (default off).** One machine-local setting in

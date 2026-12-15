@@ -1049,6 +1049,54 @@ class OpenNetTest(unittest.TestCase):
         providers = {row["provider"] for row in json.loads(p.stdout)}
         self.assertIn("open-net", providers)
 
+    def test_redirects_are_refused_and_not_followed(self):
+        # Server A redirects to server B; the probe must not contact B (the
+        # bearer key must never travel to another host).
+        hits = {"b": 0}
+
+        class TargetHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits["b"] += 1
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        class RedirectHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header("Location", "http://127.0.0.1:%d/v1/models"
+                                 % target.port)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        target = http.server.HTTPServer(("127.0.0.1", 0), TargetHandler)
+        target.port = target.server_address[1]
+        redirect = http.server.HTTPServer(("127.0.0.1", 0), RedirectHandler)
+        port = redirect.server_address[1]
+        t1 = threading.Thread(target=target.serve_forever, daemon=True)
+        t2 = threading.Thread(target=redirect.serve_forever, daemon=True)
+        t1.start()
+        t2.start()
+        try:
+            res = self.mod.probe_open_network(self.endpoint(port))
+        finally:
+            redirect.shutdown()
+            target.shutdown()
+            redirect.server_close()
+            target.server_close()
+        self.assertEqual(res["kind"], "redirect")
+        self.assertEqual(hits["b"], 0)
+
+    def test_insecure_url_is_refused_without_network(self):
+        res = self.mod.probe_open_network(
+            {"id": "wan-http", "base_url": "http://example.com/v1"}, timeout=1)
+        self.assertEqual(res["kind"], "insecure_url")
+        self.assertEqual(res["models"], [])
+
     def test_merge_skips_endpoints_without_key(self):
         reg = {"open_networks": {"endpoints": [self.endpoint(1)]},
                "open-net": {"models": []}}

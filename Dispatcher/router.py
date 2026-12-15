@@ -1900,6 +1900,10 @@ def cmd_openai_call(args):
                  "open_net_keys.%s" % (endpoint["id"],
                                         endpoint.get("key_env") or "<env var>",
                                         endpoint["id"]), model=args.model)
+        if not _open_net_allowed(endpoint["base_url"]):
+            fail(EXIT_POLICY, "insecure_url",
+                 "open network '%s' must use https (http only for loopback)"
+                 % endpoint["id"], model=args.model)
         url = endpoint["base_url"].rstrip("/") + "/chat/completions"
         headers = {"Content-Type": "application/json"}
         headers.update(_open_net_headers(endpoint))
@@ -1918,7 +1922,10 @@ def cmd_openai_call(args):
         req = urllib.request.Request(
             url, data=json.dumps(body).encode("utf-8"), headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=args.timeout) as resp:
+            response = (_NO_REDIRECT_OPENER.open(req, timeout=args.timeout)
+                        if provider == "open-net"
+                        else urllib.request.urlopen(req, timeout=args.timeout))
+            with response as resp:
                 data = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", errors="replace")[:1200]
@@ -3193,6 +3200,28 @@ OPEN_NET_EXCLUDE_HINTS = ("embed", "rerank", "whisper", "tts",
                           "moderation", "guard", "dall-e", "stable-diffusion")
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects on key-bearing requests: urllib copies headers to the
+    redirect target, which would forward a bearer token to another host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code,
+                                     "redirect refused (%s)" % newurl,
+                                     headers, fp)
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def _open_net_allowed(base):
+    """WAN endpoints must be https; plain http only for loopback (tests)."""
+    parsed = urllib.parse.urlparse(base or "")
+    if parsed.scheme == "https":
+        return True
+    host = (parsed.hostname or "").lower()
+    return parsed.scheme == "http" and host in ("127.0.0.1", "localhost", "::1")
+
+
 def open_net_endpoints(reg):
     return [e for e in ((reg.get("open_networks") or {}).get("endpoints") or [])
             if isinstance(e, dict) and e.get("base_url") and e.get("id")]
@@ -3215,18 +3244,24 @@ def _open_net_headers(endpoint):
 def probe_open_network(endpoint, timeout=4):
     """WAN probe that costs nothing: one /models GET, no generation."""
     base = endpoint["base_url"].rstrip("/")
+    if not _open_net_allowed(base):
+        return {"status": -1, "kind": "insecure_url", "models": [], "ms": 0,
+                "detail": "endpoint must be https (http only for loopback)"}
     req = urllib.request.Request(base + "/models",
                                  headers=_open_net_headers(endpoint))
     t0 = time.time()
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _NO_REDIRECT_OPENER.open(req, timeout=timeout) as resp:
             data = json.loads(resp.read(1_500_000).decode("utf-8", "replace"))
         models = sorted({m.get("id") for m in (data.get("data") or [])
                          if isinstance(m, dict) and m.get("id")})
         return {"status": 200, "kind": "ok", "models": models,
                 "ms": int((time.time() - t0) * 1000)}
     except urllib.error.HTTPError as e:
-        kind = "auth" if e.code in (401, 403) else "http_%d" % e.code
+        if e.code in (301, 302, 303, 307, 308):
+            kind = "redirect"  # never followed: it could carry the key elsewhere
+        else:
+            kind = "auth" if e.code in (401, 403) else "http_%d" % e.code
         return {"status": e.code, "kind": kind, "models": [],
                 "ms": int((time.time() - t0) * 1000)}
     except Exception as e:  # noqa: BLE001 - DNS/TLS/timeout are all expected
@@ -3552,8 +3587,21 @@ def cmd_http(args):
 # ---------- durable concurrent queue ----------
 
 def _queue_dirs():
-    os.makedirs(QUEUE_JOBS_DIR, exist_ok=True)
-    os.makedirs(QUEUE_BODIES_DIR, exist_ok=True)
+    for d in (STATE_DIR, QUEUE_DIR, QUEUE_JOBS_DIR, QUEUE_BODIES_DIR):
+        os.makedirs(d, exist_ok=True)
+    # Queue bodies carry prompt text: owner-only dirs, never world-readable.
+    for d in (STATE_DIR, QUEUE_DIR, QUEUE_JOBS_DIR, QUEUE_BODIES_DIR):
+        try:
+            os.chmod(d, 0o700)
+        except OSError:
+            pass
+
+
+def _write_private(path, text):
+    """Write a file owner-only (0600) from creation."""
+    fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
 
 
 def _queue_path(job_id):
@@ -3897,9 +3945,8 @@ def cmd_queue_submit(args):
     prompt_path = body_path = None
     if args.body_file:
         body_path = os.path.join(QUEUE_BODIES_DIR, job_id + ".json")
-        with open(args.body_file, "r", encoding="utf-8") as src, \
-                open(body_path, "w", encoding="utf-8") as dst:
-            dst.write(src.read())
+        with open(args.body_file, "r", encoding="utf-8") as src:
+            _write_private(body_path, src.read())
     else:
         prompt = args.prompt
         if args.prompt_file:
@@ -3909,8 +3956,7 @@ def cmd_queue_submit(args):
             except OSError as e:
                 fail(EXIT_FAIL, "queue", str(e))
         prompt_path = os.path.join(QUEUE_BODIES_DIR, job_id + ".prompt")
-        with open(prompt_path, "w", encoding="utf-8") as f:
-            f.write(prompt or "")
+        _write_private(prompt_path, prompt or "")
     ts = now_iso()
     job = {"id": job_id, "status": "queued", "created": ts, "updated": ts,
            "started": None, "finished": None, "heartbeat": None,
