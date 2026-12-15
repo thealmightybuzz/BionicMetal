@@ -3,6 +3,28 @@
 All notable changes to the BionicMetal dispatcher core are documented here.
 Versioning: SemVer, maintained independently from the BionicMetal app.
 
+## v0.5.1 — 2026-12-15
+### Added
+- **Shared paid-model toggle (default off).** One machine-local setting in
+  `config.json` (0600) governs every BionicMetal instance: the Router Dashboard
+  switch, `router.py paid enable|disable|status`. While off, paid/gated models
+  are rejected (`paid disabled`), hidden from `list` unless `--all`, marked
+  `paid_disabled` in capabilities, and refused by `call`, `openai-call`, and the
+  queue; `gate_check` fails closed with a clear message.
+- **Priority ladder made explicit:** free → free-complex → paid → paid-complex.
+  Candidate ranking now sorts free models ahead of paid ones before score, so
+  complexity changes the capability floor but never the tier order.
+- **Paid usage always reported:** `call` and `openai-call` JSON include
+  `tokens_in`, `tokens_out`, `paid`, `cost_usd`, and `notional_usd`; queue
+  results pass them through.
+### Fixed
+- `refresh --update-registry` without `--probe` could resurrect listed-but-dead
+  Gemini models; probes now treat 429 as transient for ordinary free models
+  (kept selectable, note recorded) and structural only for premium models.
+- Registry re-reconciled: gemini-2.5-pro/flash/flash-lite and gemini-4-argon
+  retired again (listed but 404 for this key).
+- `status --json` now includes `paid_enabled`.
+
 ## v0.5.0 — 2026-12-15
 ### Added
 - **Open-network discovery.** `probe-open-net` checks OpenAI-compatible public

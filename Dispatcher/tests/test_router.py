@@ -163,8 +163,10 @@ class RouterTest(unittest.TestCase):
                           "capability_class": "strong"})
         with open(self.registry, "w") as f:
             json.dump(reg, f)
+        # These tests exercise the paid cloud adapter/queue paths, so the
+        # shared paid toggle (default off) is enabled in their sandbox only.
         with open(os.path.join(self.tmp, "config.json"), "w") as f:
-            json.dump({"api_key": "dummy"}, f)
+            json.dump({"api_key": "dummy", "paid_enabled": True}, f)
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -859,6 +861,83 @@ class RegistrySyncTest(unittest.TestCase):
         self.assertEqual(
             self.mod._pick_assist_model(reg, ok_probes, "auto", extra),
             "models/gemini-3.6-flash")
+
+
+class PaidToggleTest(unittest.TestCase):
+    """Shared paid toggle: default off, one setting for every instance, and
+    the escalation ladder free → free-complex → paid → paid-complex."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="router-paid-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.router = os.path.join(self.tmp, "router.py")
+        self.registry = os.path.join(self.tmp, "registry.json")
+        self.config = os.path.join(self.tmp, "config.json")
+        shutil.copy(os.path.join(ROOT, "router.py"), self.router)
+        shutil.copy(os.path.join(ROOT, "registry.json"), self.registry)
+        with open(self.config, "w") as f:
+            json.dump({"api_key": "dummy"}, f)  # no paid_enabled -> default off
+
+    def run_router(self, *args, env=None):
+        full_env = dict(os.environ)
+        if env:
+            full_env.update(env)
+        return subprocess.run([sys.executable, self.router] + list(args),
+                              cwd=self.tmp, capture_output=True, text=True,
+                              timeout=60, env=full_env)
+
+    def test_default_is_off(self):
+        p = self.run_router("paid", "status", "--json")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        payload = json.loads(p.stdout)
+        self.assertFalse(payload["paid_enabled"])
+        self.assertEqual(payload["ladder"],
+                         ["free", "free-complex", "paid", "paid-complex"])
+
+    def test_toggle_is_shared_across_processes_and_0600(self):
+        p = self.run_router("paid", "enable", "--json")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        # A separate invocation (another app instance) sees the change at once.
+        q = self.run_router("paid", "status", "--json")
+        self.assertTrue(json.loads(q.stdout)["paid_enabled"])
+        mode = os.stat(self.config).st_mode & 0o777
+        self.assertEqual(mode, 0o600)
+        r = self.run_router("paid", "disable", "--json")
+        self.assertFalse(json.loads(r.stdout)["paid_enabled"])
+
+    def test_dispatch_excludes_paid_when_off(self):
+        p = self.run_router("dispatch", "--task", "write a http server",
+                            "--complexity", "low", "--json")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        payload = json.loads(p.stdout)
+        primary = payload["primary"]
+        self.assertEqual(primary["tier"], "free")
+        rejected = payload.get("rejected") or {}
+        self.assertTrue(any("paid disabled" in str(v) for v in rejected.values()),
+                        "paid models should be rejected with a paid-disabled reason")
+
+    def test_dispatch_prefers_free_over_paid_when_on(self):
+        self.run_router("paid", "enable", "--json")
+        p = self.run_router("dispatch", "--task", "write a http server",
+                            "--complexity", "low", "--json")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        payload = json.loads(p.stdout)
+        self.assertEqual(payload["primary"]["tier"], "free",
+                         "free models must outrank paid ones (ladder order)")
+
+    def test_openai_call_refuses_paid_when_off(self):
+        with open(self.registry) as f:
+            reg = json.load(f)
+        reg.setdefault("lmstudio-cloud", {}).setdefault("models", []).append(
+            {"id": "cloud:test/fixture-model", "api_model": "test/fixture-model",
+             "tier": "paid", "family": "lmstudio-cloud",
+             "capabilities": {"text": True}})
+        with open(self.registry, "w") as f:
+            json.dump(reg, f)
+        p = self.run_router("openai-call", "--model", "cloud:test/fixture-model",
+                            "--prompt", "hi", "--json")
+        self.assertNotEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("paid_disabled", p.stderr)
 
 
 class _GetServer:
