@@ -132,15 +132,7 @@ public struct RouterClient: Sendable {
         }
     }
 
-    public func hasGeminiKey() async -> Bool {
-        guard let data = try? await run(["status", "--json"]),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return false
-        }
-        return obj["gemini_key_present"] as? Bool ?? false
-    }
-
-    public func dispatch(task: String, complexity: String = "medium",
+        public func dispatch(task: String, complexity: String = "medium",
                   priority: String = "normal",
                   latencySensitive: Bool = false,
                   policy: String = "balanced",
@@ -254,14 +246,7 @@ public struct RouterClient: Sendable {
         }
     }
 
-    public func logUsage(model: String, tokensIn: Int, tokensOut: Int,
-                  duration: Double? = nil, family: String? = nil) async {
-        _ = try? await run(Self.logArguments(model: model, tokensIn: tokensIn,
-                                             tokensOut: tokensOut,
-                                             duration: duration, family: family))
-    }
-
-    public static func logArguments(model: String, tokensIn: Int, tokensOut: Int,
+        public static func logArguments(model: String, tokensIn: Int, tokensOut: Int,
                              duration: Double?, family: String?) -> [String] {
         var args = ["log", "--model", model,
                     "--tokens-in", String(tokensIn),
@@ -311,12 +296,7 @@ public struct RouterClient: Sendable {
         return try await run(args)
     }
 
-    public func capabilities() async throws -> [String: Any] {
-        let data = try await run(["capabilities", "--json"])
-        return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
-    }
-
-    public func capabilitiesPrompt(model: String? = nil) async throws -> String {
+        public func capabilitiesPrompt(model: String? = nil) async throws -> String {
         var args = ["capabilities", "--prompt"]
         if let model { args += ["--model", model] }
         let data = try await run(args)
@@ -367,25 +347,7 @@ public struct RouterClient: Sendable {
         return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
     }
 
-    public func queueSubmit(model: String, body: [String: Any],
-                            priority: String = "normal",
-                            workspace: String? = nil,
-                            maxAttempts: Int = 3,
-                            idempotencyKey: String? = nil,
-                            startRunner: Bool = true) async throws -> [String: Any] {
-        let bodyFile = try writeBody(body)
-        defer { try? FileManager.default.removeItem(at: bodyFile) }
-        var args = ["queue", "submit", "--model", model,
-                    "--body-file", bodyFile.path, "--priority", priority,
-                    "--max-attempts", String(maxAttempts), "--json"]
-        if !startRunner { args.append("--no-start") }
-        if let workspace { args += ["--workspace", workspace] }
-        if let idempotencyKey { args += ["--idempotency-key", idempotencyKey] }
-        let data = try await run(args)
-        return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
-    }
-
-    public func queueWait(id: String, timeout: Double = 300) async throws -> [String: Any] {
+        public func queueWait(id: String, timeout: Double = 300) async throws -> [String: Any] {
         let data = try await run(["queue", "wait", "--id", id,
                                   "--timeout", String(timeout), "--json"])
         return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
