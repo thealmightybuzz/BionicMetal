@@ -85,12 +85,14 @@
     "gemini-flash": {
       "rpm": 5,
       "rpd": 20,
-      "tpm_input": 250000
+      "tpm_input": 250000,
+      "tpd_input": 1000000
     },
     "gemini-flash-lite": {
       "rpm": 15,
       "rpd": 500,
-      "tpm_input": 250000
+      "tpm_input": 250000,
+      "tpd_input": 1000000
     },
     "gemma4-api": {
       "rpm": 30,

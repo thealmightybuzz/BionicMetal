@@ -294,6 +294,9 @@ BionicMetal must use `RouterClient.swift`, which launches this CLI with `MODEL_R
   without a key are reported but not added. With a key present (named env var or
   `config.json open_net_keys.<id>`) their chat models are added to the
   `open-net` provider as `open:<endpoint>:<model>` and become dispatch choices.
+- Quota guards: `check_quota` enforces RPD, RPM, input-TPM and the daily
+  input-token cap (`tpd_input`, 1M/day on the free flash families); dispatch
+  skips families whose daily budget is spent and falls through the waterfall.
 - Every dispatch names the chosen model and why: `queue submit` returns a
   `dispatch` block (`model`, `why`, `fallbacks`, `provider`), `interact` returns
   `why` alongside the model, and `dispatch` returns per-candidate rationale.

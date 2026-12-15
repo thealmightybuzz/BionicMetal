@@ -3,6 +3,19 @@
 All notable changes to the BionicMetal dispatcher core are documented here.
 Versioning: SemVer, maintained independently from the BionicMetal app.
 
+## v0.5.4 — 2026-12-15
+### Fixed
+- **Daily input-token budgets are now enforced.** Gemini's free tier also caps
+  input tokens per day (1,000,000 for the flash families), which the dispatcher
+  did not track: four large review calls consumed the whole flash budget and
+  every later call surfaced a provider 429 ("token limit") to the app.
+  `check_quota` now refuses before the network call with a precise message
+  (used+requested > limit, reset time, suggested route), and dispatch skips
+  families whose daily request or token budget is spent, falling through the
+  waterfall to flash-lite, gemma or local models instead.
+- Registry quota limits gain `tpd_input` (1M) and `tpm_input` (250K) for both
+  flash families, matching the observed provider limits.
+
 ## v0.5.3 — 2026-12-15
 ### Changed
 - Default candidate order now prefers models that are locally available
