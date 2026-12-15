@@ -270,8 +270,9 @@ final class ResearchModelDiscovery: ObservableObject {
         -> (lead: String, worker: String, verifier: String)? {
         guard let router = RouterClient() else { return nil }
         let complexity = depth == .quick ? "low" : (depth == .deep ? "high" : "medium")
-        guard let result = try? await router.dispatch(task: question,
-                                                      complexity: complexity) else {
+        guard let result = try? await router.dispatch(
+            task: question, complexity: complexity,
+            policy: RouterControlSettings.shared.policy) else {
             return nil
         }
         var routerIDs: [String] = []

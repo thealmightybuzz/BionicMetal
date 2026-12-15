@@ -23,6 +23,7 @@ struct ResearchView: View {
     @StateObject private var draft: ResearchDraft
     @StateObject private var discovery: ResearchModelDiscovery
     @ObservedObject private var paid = ResearchPaidSettings.shared
+    @ObservedObject private var routerControl = RouterControlSettings.shared
     @State private var showApproval = false
     @Environment(\.dismiss) private var dismiss
 
@@ -275,9 +276,20 @@ struct ResearchView: View {
                     .disabled(discovery.scanning)
                 }
                 trustedEndpointsSection
+                Toggle("Dispatcher protocol", isOn: $routerControl.enabled)
+                    .font(.system(size: 10, design: .monospaced))
+                    .disabled(discovery.candidates.isEmpty)
+                if routerControl.enabled {
+                    Text("Dispatcher policy: \(routerControl.policy)")
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.5))
+                }
                 rolePicker("Lead", selection: $draft.leadModelID)
+                    .disabled(routerControl.enabled)
                 rolePicker("Workers", selection: $draft.workerModelID)
+                    .disabled(routerControl.enabled)
                 rolePicker("Verifier", selection: $draft.verifierModelID)
+                    .disabled(routerControl.enabled)
                 if let auto = discovery.autoAssignments(paidAllowed: paid.allowPaidModels) {
                     Text("Fallback assignment: lead \(candidateName(auto.lead)) · "
                          + "workers \(candidateName(auto.worker)) · "
@@ -338,9 +350,12 @@ struct ResearchView: View {
             auto = routed
         }
         guard let auto else { return }
-        let leadID = draft.leadModelID == "auto" ? auto.lead : draft.leadModelID
-        let workerID = draft.workerModelID == "auto" ? auto.worker : draft.workerModelID
-        let verifierID = draft.verifierModelID == "auto" ? auto.verifier : draft.verifierModelID
+        let leadID = routerControl.enabled ? auto.lead
+            : (draft.leadModelID == "auto" ? auto.lead : draft.leadModelID)
+        let workerID = routerControl.enabled ? auto.worker
+            : (draft.workerModelID == "auto" ? auto.worker : draft.workerModelID)
+        let verifierID = routerControl.enabled ? auto.verifier
+            : (draft.verifierModelID == "auto" ? auto.verifier : draft.verifierModelID)
         let allowed = discovery.allowedCandidates(paidAllowed: paid.allowPaidModels)
         guard let lead = allowed.first(where: { $0.id == leadID }) else { return }
         let scopes: [ResearchScope] = [

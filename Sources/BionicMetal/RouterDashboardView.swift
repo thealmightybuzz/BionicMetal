@@ -6,6 +6,8 @@ import SwiftUI
 final class RouterDashboardModel: ObservableObject {
     @Published var status: [String: Any] = [:]
     @Published var cost: [String: Any] = [:]
+    @Published var queueStatus: [String: Any] = [:]
+    @Published var queueList: [String: Any] = [:]
     @Published var error: String?
     @Published var loading = false
     @Published var lastRefresh: Date?
@@ -20,8 +22,12 @@ final class RouterDashboardModel: ObservableObject {
         do {
             async let statusValue = router.status()
             async let costValue = router.cost(days: 7)
+            async let queueValue = router.queueStatus()
+            async let queueRows = router.queueList(limit: 25)
             status = try await statusValue
             cost = try await costValue
+            queueStatus = (try? await queueValue) ?? [:]
+            queueList = (try? await queueRows) ?? [:]
             lastRefresh = Date()
         } catch {
             self.error = error.localizedDescription
@@ -34,6 +40,7 @@ final class RouterDashboardModel: ObservableObject {
 /// Task text is hidden by default because the ledger is shared across projects.
 struct RouterDashboardView: View {
     @StateObject private var model = RouterDashboardModel()
+    @ObservedObject private var routerControl = RouterControlSettings.shared
     @State private var showTaskText = false
     @Environment(\.dismiss) private var dismiss
 
@@ -79,6 +86,7 @@ struct RouterDashboardView: View {
                         quotaSection
                         workspaceSection
                         taskSection
+                        queueSection
                         blacklistSection
                         costSection
                         privacyNote
@@ -118,6 +126,23 @@ struct RouterDashboardView: View {
                     .foregroundStyle(.red)
             }
             Spacer()
+            Picker("Protocol", selection: Binding(
+                get: { routerControl.enabled },
+                set: { routerControl.enabled = $0 })) {
+                Text("Single model").tag(false)
+                Text("Dispatcher").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 190)
+            .font(.system(size: 9, design: .monospaced))
+            Picker("Policy", selection: $routerControl.policy) {
+                ForEach(RouterControlSettings.policies, id: \.self) { policy in
+                    Text(policy).tag(policy)
+                }
+            }
+            .labelsHidden()
+            .frame(width: 120)
+            .disabled(!routerControl.enabled)
             Toggle("Show task text", isOn: $showTaskText)
                 .toggleStyle(.checkbox)
                 .font(.system(size: 9, design: .monospaced))
@@ -237,6 +262,73 @@ struct RouterDashboardView: View {
                     .font(.system(size: 9, design: .monospaced))
                     .foregroundStyle(.white.opacity(0.45))
             }
+        }
+    }
+
+    private var queueSection: some View {
+        let jobs = model.queueList["jobs"] as? [[String: Any]] ?? []
+        let counts = model.queueStatus["counts"] as? [String: Any] ?? [:]
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("REQUEST QUEUE").sectionHeader()
+                Spacer()
+                Text("q=\(counts["queued"] as? Int ?? 0) r=\(counts["running"] as? Int ?? 0) "
+                     + "done=\(counts["succeeded"] as? Int ?? 0) fail=\(counts["failed"] as? Int ?? 0)")
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.55))
+            }
+            if jobs.isEmpty {
+                Text("No queued or completed jobs.").muted()
+            } else {
+                ForEach(Array(jobs.suffix(12).enumerated()), id: \.offset) { _, job in
+                    HStack(spacing: 10) {
+                        Text(job["id"] as? String ?? "?")
+                            .font(.system(size: 9, design: .monospaced))
+                            .frame(width: 100, alignment: .leading)
+                        Text(job["status"] as? String ?? "?")
+                            .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(queueColor(job["status"] as? String ?? ""))
+                            .frame(width: 80, alignment: .leading)
+                        Text(job["model"] as? String ?? "?")
+                            .font(.system(size: 9, design: .monospaced))
+                            .lineLimit(1)
+                        Spacer()
+                        Text("try \(job["attempts"] as? Int ?? 0)/\(job["max_attempts"] as? Int ?? 3)")
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.45))
+                        if let id = job["id"] as? String {
+                            let state = job["status"] as? String ?? ""
+                            if state == "queued" || state == "running" {
+                                Button("Cancel") {
+                                    Task {
+                                        try? await RouterClient()?.queueCancel(id: id)
+                                        await model.refresh()
+                                    }
+                                }.font(.system(size: 9, design: .monospaced))
+                            } else if state == "failed" || state == "cancelled" {
+                                Button("Retry") {
+                                    Task {
+                                        try? await RouterClient()?.queueRetry(id: id)
+                                        await model.refresh()
+                                    }
+                                }.font(.system(size: 9, design: .monospaced))
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(AppTheme.elevated, in: RoundedRectangle(cornerRadius: 6))
+                }
+            }
+        }
+    }
+
+    private func queueColor(_ state: String) -> Color {
+        switch state {
+        case "queued": return .orange
+        case "running": return .cyan
+        case "succeeded": return .green
+        case "failed": return .red
+        default: return .white.opacity(0.5)
         }
     }
 

@@ -166,8 +166,14 @@ Optional: `scripts/build_metallib.sh` compiles `scripts/Shaders.metal` into a
   ledger apply to the app. Swift never handles the Gemini key. The bridge lives
   in the linked **BionicMetalDispatcherCore** Swift package at
   `../bionicmetal-dispatcher-core`.
-- **Router Dashboard (⇧⌘D):** cross-workspace quota, tasks, blacklist, and cost
-  view from `status --json`/`cost --json`, with task text hidden by default.
+- **Router Dashboard (⇧⌘D):** cross-workspace quota, tasks, blacklist, cost, and
+  durable request-queue status/results with cancel/retry controls. The
+  **Dispatcher controls routing** switch overrides model choice in chat and
+  Deep Research, with a persisted policy picker (`balanced`, `fastest`,
+  `cheapest`, `best_quality`, `private`, `high_stakes`). The dispatcher's
+  capability manifest is injected into chat and research context so the model
+  knows the available policies, model capabilities, limits, and queue state.
+  Task text is hidden by default.
 - **Router-driven research:** Create Plan asks `dispatch --json` for a
   quota-aware primary/fallback chain before falling back to local scoring.
 - **Paid approval flow:** paid research requires an independent two-model poll

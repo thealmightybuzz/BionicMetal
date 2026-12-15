@@ -643,14 +643,72 @@ final class ChatModel: ObservableObject {
         }
     }
 
+    /// When dispatcher control is enabled, ask the router for a primary/fallback
+    /// model and use the first candidate present in the current catalog.
+    private func dispatcherSelectedModel(fallback: String) async -> String {
+        guard RouterControlSettings.shared.enabled,
+              let router = RouterClient() else { return fallback }
+        let prompt = messages.last(where: { $0.role == .user })?.text ?? input
+        guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return fallback
+        }
+        let complexity = prompt.count > 6_000 ? "high"
+            : (prompt.count > 1_200 ? "medium" : "low")
+        guard let result = try? await router.dispatch(
+            task: String(prompt.prefix(2_000)), complexity: complexity,
+            policy: RouterControlSettings.shared.policy) else {
+            return fallback
+        }
+        var ids: [String] = []
+        if let primary = result["primary"] as? [String: Any],
+           let model = primary["model"] as? String { ids.append(model) }
+        if let fallbacks = result["fallbacks"] as? [[String: Any]] {
+            ids += fallbacks.compactMap { $0["model"] as? String }
+        }
+        for id in ids {
+            if let match = catalogModel(forRouterID: id) {
+                status = "dispatcher → \(match.label)"
+                return match.id
+            }
+        }
+        return fallback
+    }
+
+    private func catalogModel(forRouterID id: String) -> AppModel? {
+        if id.hasPrefix("models/") {
+            return models.first { $0.id == "gemini:" + String(id.dropFirst(7)) }
+        }
+        if id.hasPrefix("gemini:") || id.hasPrefix("lmstudio:") {
+            return models.first { $0.id == id }
+        }
+        if id.hasPrefix("local:") {
+            return models.first {
+                $0.provider == .lmstudio
+                    && (id.hasSuffix(":" + $0.name) || id.hasSuffix($0.name))
+            }
+        }
+        if id.hasPrefix("cloud:") { return nil }
+        return models.first { $0.id == id || $0.name == id }
+    }
+
     private func streamOnce(modelId: String, token: UUID) async -> [ToolCall] {
-        let (provider, modelName) = AppModel.parse(modelId)
+        let effectiveModelId = await dispatcherSelectedModel(fallback: modelId)
+        let (provider, modelName) = AppModel.parse(effectiveModelId)
         guard token == runToken else { return [] }
         messages.append(Message(role: .assistant, text: ""))
         refreshTranscript()
         var calls: [ToolCall] = []
         do {
-            let history = messages.dropLast().map { chatMessage($0) }
+            var history = messages.dropLast().map { chatMessage($0) }
+            if RouterControlSettings.shared.enabled {
+                let capabilities = await RouterCapabilityContext.shared.prompt()
+                if !capabilities.isEmpty {
+                    history.insert(ChatMessage(
+                        role: "system",
+                        content: capabilities + "\nCurrently routed to: \(effectiveModelId)"),
+                        at: 0)
+                }
+            }
             let stream: AsyncThrowingStream<StreamEvent, Error>
             switch provider {
             case .lmstudio:

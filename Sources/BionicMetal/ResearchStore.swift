@@ -494,11 +494,14 @@ final class ResearchStore: ObservableObject {
             let perWorkerMax = batchReservedOutput.map {
                 max(128, $0 / max(1, inputs.count))
             }
+            let dispatcherContext = RouterControlSettings.shared.enabled
+                ? await RouterCapabilityContext.shared.prompt() : ""
             let outputs = await runWorkers(
                 inputs, gateway: workerTarget.gateway,
                 maxOutputTokens: perWorkerMax, taskID: taskID,
                 paid: workerTarget.candidate.isPaid,
                 approvalTopic: task.approvalTopic,
+                dispatcherContext: dispatcherContext,
                 reservedInput: max(1, estimatedWorkerInput),
                 reservedOutput: batchReservedOutput.map { $0 * inputs.count } ?? 0)
             guard let i = index(taskID) else { return }
@@ -630,6 +633,7 @@ final class ResearchStore: ObservableObject {
                             taskID: String,
                             paid: Bool,
                             approvalTopic: String?,
+                            dispatcherContext: String,
                             reservedInput: Int,
                             reservedOutput: Int) async -> [WorkerOutput] {
         let results = await withTaskGroup(of: WorkerOutput.self) { group in
@@ -649,8 +653,12 @@ final class ResearchStore: ObservableObject {
                     \(sourceText)
                     """
                     do {
+                        let workerSystem = dispatcherContext.isEmpty
+                            ? "You are a careful research worker."
+                            : "You are a careful research worker.\n\n" + dispatcherContext
+                                + "\nCurrently routed to: " + gateway.model.name
                         let text = try await gateway.complete(
-                            system: "You are a careful research worker.",
+                            system: workerSystem,
                             prompt: prompt, reasoning: "medium",
                             maxOutputTokens: maxOutputTokens,
                             approvalTopic: approvalTopic)
@@ -787,8 +795,16 @@ final class ResearchStore: ObservableObject {
         // Non-paid calls send no limit (provider default). Paid calls send the
         // reserved allowance so the provider itself caps output (B4).
         let maxOutput = reservedOutput.map { max(1, $0) }
+        var systemPrompt = system
+        if RouterControlSettings.shared.enabled {
+            let capabilityContext = await RouterCapabilityContext.shared.prompt()
+            if !capabilityContext.isEmpty {
+                systemPrompt += "\n\n" + capabilityContext
+                    + "\nCurrently routed to: " + target.candidate.modelName
+            }
+        }
         let response = try await target.gateway.complete(
-            system: system, prompt: prompt, reasoning: reasoning,
+            system: systemPrompt, prompt: prompt, reasoning: reasoning,
             maxOutputTokens: maxOutput, approvalTopic: task.approvalTopic)
         let outputEstimate = TokenEstimator.estimate(response)
         guard let i = index(taskID) else { return response }

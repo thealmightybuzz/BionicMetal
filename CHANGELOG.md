@@ -3,6 +3,22 @@
 All notable changes to BionicMetal are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.26.0 — 2026-12-15
+### Added
+- Dispatcher protocol selector (Single model vs Dispatcher) with persisted policy
+  picker: balanced, fastest, cheapest, best_quality, private, high_stakes.
+- Dispatcher capability manifest injection into chat system context and every
+  Deep Research Lead/Worker/Verifier prompt while dispatcher mode is active.
+- Router Dashboard request queue: counts, recent jobs, attempts, cancellation
+  and retry controls backed by dispatcher queue state.
+- `--router-capabilities` diagnostic.
+### Changed
+- Dispatcher core updated to v0.2.0 with capability/policy routing, Bayesian
+  priors, circuit breakers, durable multithreaded queue, fallback model rotation,
+  and richer dispatch decision logs.
+- Chat and Deep Research override model/role choice through the dispatcher when
+  the Dispatcher protocol is selected.
+
 ## v0.25.0 — 2026-12-14
 ### Added
 - Bottom status strip always shows both version numbers: the app version and
@@ -47,6 +63,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 - Private research leases mirrored to the router (`announce --private`), giving
   cross-workspace visibility without sharing task text.
 - Router diagnostics: `--router-models`, `--router-call`, and `--router-http`.
+- Dispatcher control mode: a persisted **Dispatcher controls routing** switch
+  with policy selection overrides chat model choice and Deep Research
+  Lead/Worker/Verifier assignment. The dispatcher capability manifest is
+  injected into chat and research context when this mode is active.
+- Router Dashboard request queue: counts, recent jobs, attempts, results, and
+  cancel/retry controls backed by the dispatcher’s durable queue.
+- Dispatcher capability manifest (`capabilities --prompt`) injected into chat
+  system context and every Deep Research role prompt when dispatcher control is
+  active; includes policies, model capabilities, limits, and queue state.
 ### Changed
 - Gemini chat and research now run through the `model-router` skill via a new
   `RouterClient`: quota reservations, the paid gate, idempotency, cost
