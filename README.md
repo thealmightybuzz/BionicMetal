@@ -5,7 +5,7 @@
 ## Disclaimer
 
 This project is built and maintained mostly by AI agents working under human
-direction. Its code, documentation, and behavior may contain errors that
+direction (I edit SOME code, but haven't done serious coding in twenty years). Its code, documentation, and behavior may contain errors that
 automated checks missed. Do not trust BionicMetal for important tasks without
 constant monitoring and verification against other sources: review tool-call
 approvals carefully, keep backups of important work, and cross-check outputs
