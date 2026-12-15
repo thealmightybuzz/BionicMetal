@@ -68,6 +68,21 @@ enum SelfTest {
         ]
         let schemeOK = schemeCases.allSatisfy { EndpointSchemeResolver.resolve($0.0).scheme == $0.1 }
 
+        // HTTPS milestone M2: endpoint input normalization + transport hints.
+        let normCases: [(String, String?)] = [
+            ("host.example.com:1234", "https://host.example.com:1234/v1"),
+            ("192.168.1.5:1234", "http://192.168.1.5:1234/v1"),
+            ("my-mac.local:1234", "http://my-mac.local:1234/v1"),
+            ("127.0.0.1:1234/v1", "http://127.0.0.1:1234/v1"),
+            ("https://box/v1/", "https://box/v1"),
+            ("ftp://bad", nil),
+        ]
+        let normOK = normCases.allSatisfy { EndpointInput.normalizedBase($0.0) == $0.1 }
+        let atsErr = NSError(domain: NSURLErrorDomain, code: -1022, userInfo: nil)
+        let hintOK = TransportHint.annotate(atsErr, baseURL: "http://api.example.com/v1").contains("try https://")
+            && !TransportHint.annotate(atsErr, baseURL: "http://192.168.1.5:1234/v1").contains("try https")
+            && TransportHint.annotate(atsErr, baseURL: nil) == atsErr.localizedDescription
+
         // Works on machines without a local tokenizer file (heuristic fallback).
         let tokenizerOK = sampleTokens > 2 && sampleTokens < 40
         let tokenOK = TokenEstimator.estimate("hello world!") >= 2
@@ -311,7 +326,7 @@ enum SelfTest {
                     && shellOK && shellPipeOK && symlinkBlocked && geminiOK
                     && workspacesOK && urlOK && tokenOK && windowingOK && tokenizerOK
                     && charBudgetOK && sseEventOK && boundedReadOK
-                    && markdownViewerOK && memoryOK && schemeOK
+                    && markdownViewerOK && memoryOK && schemeOK && normOK && hintOK
                 report = [
                     "status": ok ? "ok" : "error",
                     "gpu": device.name,
@@ -343,7 +358,9 @@ enum SelfTest {
                                  "canvas": frame.height],
                     "workspaces": ["link_parse": workspacesOK,
                                    "url_normalize": urlOK,
-                                   "https_scheme_resolution": schemeOK],
+                                   "https_scheme_resolution": schemeOK,
+                                   "endpoint_input_normalization": normOK,
+                                   "transport_hint": hintOK],
                     "token_budget": ["estimator": tokenOK,
                                      "windowing": windowingOK,
                                      "character_budget": charBudgetOK,

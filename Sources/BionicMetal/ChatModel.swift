@@ -407,8 +407,8 @@ final class ChatModel: ObservableObject {
 
     @discardableResult
     func addRemoteWorkspace(name: String, url: String) -> String? {
-        guard let base = WorkspaceStore.chatBase(for: url) else {
-            status = "invalid remote URL (need http(s)://host:port)"
+        guard let base = EndpointInput.normalizedBase(url) else {
+            status = "invalid remote URL (host[:port] or http(s)://host:port)"
             return nil
         }
         var custom = WorkspaceStore.customWorkspaces()
@@ -691,7 +691,7 @@ final class ChatModel: ObservableObject {
             }
         } catch {
             guard token == runToken else { return [] }
-            status = "error: \(error.localizedDescription)"
+            status = "error: \(TransportHint.annotate(error, baseURL: serverURLString))"
             if let last = messages.last, last.role == .assistant, last.text.isEmpty {
                 messages.removeLast()
             }
