@@ -3,6 +3,17 @@
 All notable changes to BionicMetal are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.28.1 — 2026-12-15
+### Changed
+- Cleanup after vendoring: removed four unused `DispatcherClient` wrappers
+  (`capabilities`, `hasGeminiKey`, `logUsage`, `queueSubmit` — superseded by
+  `capabilitiesPrompt`, `RouterClient.isAvailable`, `logUsageSync` and the
+  `dispatcher_*` tools), and dropped the now-dead first-run migration source
+  pointing at the retired `~/Documents/bionicmetal-dispatcher-core` checkout.
+### Removed
+- Stale installers `BionicMetal-0.27.0/0.27.1-macOS-arm64.dmg` and the build
+  directory, which still held object files for the deleted Swift package.
+
 ## v0.28.0 — 2026-12-15
 ### Changed
 - **The dispatcher is now part of this repository.** `Dispatcher/` holds the

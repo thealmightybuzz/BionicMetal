@@ -70,24 +70,15 @@ def _migrate_legacy_home():
     used to live next to the skill copy, so routing history is not lost."""
     if HOME_DIR == SKILL_DIR:
         return
-    # Older layouts: a copy installed into a skill folder, and the standalone
-    # checkout the dispatcher used to live in. Both may hold the API key.
-    sources = [LEGACY_HOME,
-               os.path.join(os.path.expanduser("~/Documents"),
-                            "bionicmetal-dispatcher-core")]
     try:
         os.makedirs(HOME_DIR, exist_ok=True)
-        for legacy in sources:
-            if not os.path.isdir(legacy):
-                continue
-            src = os.path.join(legacy, "config.json")
+        if os.path.isdir(LEGACY_HOME):
+            # Adopt the API key left by a copy installed as a Bionic skill.
+            src = os.path.join(LEGACY_HOME, "config.json")
             if os.path.isfile(src) and not _config_has_key(CONFIG_PATH):
-                try:
-                    shutil.copy2(src, CONFIG_PATH)
-                    os.chmod(CONFIG_PATH, 0o600)
-                except OSError:
-                    pass
-            src_state = os.path.join(legacy, "state")
+                shutil.copy2(src, CONFIG_PATH)
+                os.chmod(CONFIG_PATH, 0o600)
+            src_state = os.path.join(LEGACY_HOME, "state")
             if os.path.isdir(src_state) and not os.path.isdir(STATE_DIR):
                 shutil.copytree(src_state, STATE_DIR, dirs_exist_ok=True)
     except OSError:
