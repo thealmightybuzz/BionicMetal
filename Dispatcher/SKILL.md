@@ -264,6 +264,22 @@ BionicMetal must use `RouterClient.swift`, which launches this CLI with `MODEL_R
 
 `status --json` exposes `gemini_key_present`, `billing_active`, per-family quota, workspaces, open tasks, blacklist, and reservation health for the app dashboard. BionicMetal also uses this for its Router Dashboard, dispatch-driven research roles, paid-approval poll, private research leases, and the managed-research `http` proxy.
 
+## Paid models: shared toggle and priority ladder
+
+- **Default priority (top to bottom): free → free-complex → paid → paid-complex.**
+  Dispatch always ranks free models ahead of paid ones; complexity only changes
+  the capability floor (complex tasks require a strong enough model), never the
+  tier order.
+- **Paid toggle: off by default.** One machine-local setting in the dispatcher
+  `config.json` (0600), shared by every BionicMetal instance on the Mac — a
+  toggle in the Router Dashboard or `router.py paid enable|disable|status`
+  flips all instances at once. While off, paid/gated models are rejected with
+  `paid disabled`, hidden from `list` (unless `--all`), flagged `paid_disabled`
+  in the manifest, and refused by `call`/`openai-call`/the queue.
+- **Reporting:** paid calls always return `tokens_in`, `tokens_out`, `paid`,
+  `cost_usd`, and `notional_usd` (Gemini `call` and OpenAI-compatible
+  `openai-call`), and the queue result passes the same fields through.
+
 ## Open networks and registry upkeep
 
 - `refresh --probe --update-registry [--assist-model auto]` reconciles the Gemini

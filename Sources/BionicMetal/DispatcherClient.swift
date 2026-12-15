@@ -4,7 +4,7 @@ import Foundation
 /// the repository `VERSION` file by `scripts/bump_version.sh` and is surfaced
 /// in the BionicMetal status strip.
 public enum DispatcherCoreInfo {
-    public static let version = "0.5.0"
+    public static let version = "0.5.1"
 }
 
 /// Thin Swift bridge to the dispatcher (`Dispatcher/router.py`).
@@ -378,6 +378,18 @@ public struct RouterClient: Sendable {
 
     public func blacklistRemove(model: String) async throws {
         _ = try await run(["blacklist", "--remove", "--model", model])
+    }
+
+    /// Shared paid-model toggle (one setting for every BionicMetal instance
+    /// on this machine; defaults to off).
+    public func paidStatus() async throws -> [String: Any] {
+        let data = try await run(["paid", "status", "--json"])
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+    }
+
+    public func setPaidEnabled(_ enabled: Bool) async throws -> [String: Any] {
+        let data = try await run(["paid", enabled ? "enable" : "disable", "--json"])
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
     }
 
     /// Reconcile the dispatcher registry with the live Gemini catalog: adds

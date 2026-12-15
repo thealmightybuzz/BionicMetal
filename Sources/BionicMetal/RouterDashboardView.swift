@@ -10,6 +10,7 @@ final class RouterDashboardModel: ObservableObject {
     @Published var error: String?
     @Published var loading = false
     @Published var lastRefresh: Date?
+    @Published var paidEnabled = false
 
     func refresh() async {
         guard let router = RouterClient() else {
@@ -24,6 +25,7 @@ final class RouterDashboardModel: ObservableObject {
             async let queueValue = router.queueStatus()
             async let queueRows = router.queueList(limit: 25)
             status = try await statusValue
+            paidEnabled = status["paid_enabled"] as? Bool ?? false
             cost = try await costValue
             queueStatus = (try? await queueValue) ?? [:]
             queueList = (try? await queueRows) ?? [:]
@@ -32,6 +34,18 @@ final class RouterDashboardModel: ObservableObject {
             self.error = error.localizedDescription
         }
         loading = false
+    }
+
+    /// Toggle paid models for every BionicMetal instance at once (shared config).
+    func setPaid(_ enabled: Bool) async {
+        guard let router = RouterClient() else { return }
+        do {
+            let payload = try await router.setPaidEnabled(enabled)
+            paidEnabled = payload["paid_enabled"] as? Bool ?? enabled
+            await refresh()
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 }
 
@@ -125,9 +139,17 @@ struct RouterDashboardView: View {
                     .foregroundStyle(.red)
             }
             Spacer()
+            Toggle("Paid models", isOn: Binding(
+                get: { model.paidEnabled },
+                set: { newValue in Task { await model.setPaid(newValue) } }))
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            .help("One switch for every BionicMetal instance on this Mac. Off by "
+                  + "default: free models are always tried first (free → free "
+                  + "complex → paid → paid complex).")
             Picker("Protocol", selection: Binding(
                 get: { routerControl.enabled },
-                set: { routerControl.enabled = $0 })) {
+                set: { newValue in routerControl.enabled = newValue })) {
                 Text("Single model").tag(false)
                 Text("Dispatcher").tag(true)
             }

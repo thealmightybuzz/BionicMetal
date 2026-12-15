@@ -681,9 +681,28 @@ def open_tasks(store=None):
 
 # ---------- policy gate ----------
 
+def paid_enabled():
+    """Machine-local paid-model toggle, shared by every BionicMetal instance
+    on this Mac (all read the same dispatcher config.json). Default: off."""
+    cfg = load_json(CONFIG_PATH, {})
+    return bool(cfg.get("paid_enabled", False))
+
+
+def set_paid_enabled(value):
+    with state_lock():
+        cfg = load_json(CONFIG_PATH, {})
+        cfg["paid_enabled"] = bool(value)
+        save_json(CONFIG_PATH, cfg)
+        try:
+            os.chmod(CONFIG_PATH, 0o600)
+        except OSError:
+            pass
+    return bool(value)
+
+
 def gate_check(reg, model, fam, approval_topic, state, tier=None,
                caller_ws=None, allow_self_approval=False):
-    """Fail-closed gate for paid/gated Gemini models."""
+    """Fail-closed gate for paid/gated models."""
     gated = (fam == "gemini-pro") or (tier in ("gated", "paid"))
     for m in (reg.get("gemini") or {}).get("models") or []:
         if not isinstance(m, dict):
@@ -693,6 +712,9 @@ def gate_check(reg, model, fam, approval_topic, state, tier=None,
             gated = True
     if not gated:
         return True, 0, ""
+    if not paid_enabled():
+        return False, 4, ("paid models are disabled (shared toggle defaults off; "
+                          "enable from the Router Dashboard or: router.py paid enable)")
     if not reg.get("billing_active"):
         return False, 4, ("gated/paid model but registry billing_active=false; verify the "
                           "paid tier at aistudio.google.com/rate-limit, then set "
@@ -825,6 +847,9 @@ def cmd_list(args):
             ident = m.get("name") or m.get("id")
             if ident in blacklisted and not getattr(args, "all", False):
                 continue
+            if m.get("tier") in ("paid", "gated") and not paid_enabled() \
+                    and not getattr(args, "all", False):
+                continue
             if provider == "lmstudio-local" and not getattr(args, "all", False):
                 if model_excluded(m, excluded):
                     continue
@@ -900,6 +925,7 @@ def cmd_status(args):
             "schema": 1, "date": today,
             "workspace": args.workspace or workspace_label(),
             "gemini_key_present": load_api_key() is not None,
+            "paid_enabled": paid_enabled(),
             "billing_active": bool(reg.get("billing_active")),
             "gemini_pro_disabled": ((reg.get("quota_limits") or {})
                                     .get("gemini-pro", {}).get("rpd") == 0),
@@ -993,6 +1019,8 @@ def _model_manifest_entry(reg, state, rt, provider, m, excluded):
         reasons.append("circuit_open")
     if provider == "lmstudio-local" and model_excluded(m, excluded):
         reasons.append("excluded_device")
+    if tier in ("paid", "gated") and not paid_enabled():
+        reasons.append("paid_disabled")
     quota_today = None
     if provider == "gemini":
         eff = effective_limits(reg, fam)
@@ -1497,6 +1525,9 @@ def cmd_call(args):
                           "reconciled": actual_family != fam,
                           "reply": reply, "usage": usage,
                           "finish_reason": finish, "duration_s": duration,
+                          "tokens_in": usage.get("promptTokenCount"),
+                          "tokens_out": usage.get("candidatesTokenCount"),
+                          "paid": tier in ("paid", "gated"),
                           "cost_usd": cost_actual, "notional_usd": cost_notional,
                           "reservation": rid}, indent=2))
     else:
@@ -1832,6 +1863,10 @@ def cmd_openai_call(args):
         fail(EXIT_POLICY, "unknown_model",
              "openai-call requires a registry cloud, local, or open-net model",
              model=args.model)
+    if entry.get("tier") in ("paid", "gated") and not paid_enabled():
+        fail(EXIT_POLICY, "paid_disabled",
+             "paid models are disabled (shared toggle defaults off; enable from "
+             "the Router Dashboard or: router.py paid enable)", model=args.model)
     fam = entry.get("family") or provider
     api_model = entry.get("api_model") or args.model.split(":", 1)[-1]
     if args.body_file:
@@ -1926,6 +1961,9 @@ def cmd_openai_call(args):
                           "family": fam, "provider": provider, "reply": reply,
                           "finish_reason": finish,
                           "usage": usage, "duration_s": duration,
+                          "tokens_in": (usage or {}).get("prompt_tokens"),
+                          "tokens_out": (usage or {}).get("completion_tokens"),
+                          "paid": entry.get("tier") in ("paid", "gated"),
                           "cost_usd": cost_actual,
                           "notional_usd": cost_notional}, indent=2))
     else:
@@ -2424,6 +2462,9 @@ def cmd_dispatch(args):
                 continue
             fam = m.get("family") or family_of(ident)
             tier = m.get("tier", "free")
+            if tier in ("paid", "gated") and not paid_enabled():
+                rejected[ident] = "paid disabled (shared toggle off)"
+                continue
             execution = "router-call" if provider == "gemini" else "openai-call"
             router_callable = execution == "router-call"
             queue_executable = True
@@ -2572,7 +2613,9 @@ def cmd_dispatch(args):
              "no eligible models after capability/quota/circuit filtering",
              task=args.task[:200], needs=sorted(needs),
              policy=policy_name, rejected=rejected)
-    cands.sort(key=lambda c: (c["score"], c["model"]))
+    # Escalation ladder: free models first, then paid; score decides within a tier.
+    tier_rank = {"free": 0, "paid": 1, "gated": 1}
+    cands.sort(key=lambda c: (tier_rank.get(c["tier"], 1), c["score"], c["model"]))
     primary = cands[0]
     # Prefer a diverse fallback chain: different provider/family first.
     fallbacks = []
@@ -3108,10 +3151,17 @@ def _merge_registry(live_models, probes, assist=None, key=None, dry_run=False):
             probe = probes.get(m["name"]) or {}
             if probe.get("kind") == "not_found":
                 continue  # listed but retired for this key; do not re-add
-            tier = "gated" if probe.get("kind") == "quota" else "free"
-            if _guess_family(m["name"]) == "gemini-pro" and probe.get("kind") != "ok":
-                tier = "gated"
-            added.append(_default_registry_entry(m, tier))
+            # 429 means "no free access" for premium models (structural), but
+            # only "today's quota is spent" for ordinary free models: keep
+            # those selectable and record the observation instead of gating.
+            premium = (_guess_family(m["name"]) == "gemini-pro"
+                       or "-4-" in m["name"].lower())
+            gated = probe.get("kind") == "quota" and premium
+            entry = _default_registry_entry(m, "gated" if gated else "free")
+            if probe.get("kind") == "quota" and not gated:
+                entry["note"] = ("quota exhausted at %s probe; free tier continues "
+                                 "on reset" % pacific_today())
+            added.append(entry)
             added_names.add(m["name"])
 
         assisted = 0
@@ -3216,6 +3266,24 @@ def merge_open_networks(reg, results, limit_per_endpoint=12):
             existing.add(ident)
             added.append(ident)
     return added
+
+
+def cmd_paid(args):
+    """Shared paid-model toggle: one setting for every BionicMetal instance."""
+    reg = load_registry_strict()
+    action = getattr(args, "action", "status") or "status"
+    if action in ("enable", "disable"):
+        set_paid_enabled(action == "enable")
+    payload = {"paid_enabled": paid_enabled(),
+               "billing_active": bool(reg.get("billing_active")),
+               "shared_with": "all BionicMetal instances on this machine",
+               "ladder": ["free", "free-complex", "paid", "paid-complex"]}
+    if getattr(args, "json", False):
+        print(json.dumps(payload, indent=2))
+    else:
+        print("paid models: %s (shared by every instance on this machine)"
+              % ("enabled" if payload["paid_enabled"] else "disabled"))
+    return 0
 
 
 def cmd_probe_open_net(args):
@@ -4365,6 +4433,13 @@ def main():
                     help="with --update-registry: report changes without writing")
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=cmd_refresh)
+
+    sp = sub.add_parser("paid",
+                        help="shared paid-model toggle (default: off)")
+    sp.add_argument("action", nargs="?", default="status",
+                    choices=["status", "enable", "disable"])
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_paid)
 
     sp = sub.add_parser("probe-open-net",
                         help="probe OpenAI-compatible public endpoints (free /models GET)")
