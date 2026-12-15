@@ -3,20 +3,18 @@
 All notable changes to BionicMetal are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
-## v0.27.0 — 2026-12-15
+## v0.27.2 — 2026-12-15
 ### Changed
 - Dispatcher core updated to v0.3.0: async `interact` broker, universal
   OpenAI-compatible LM Studio cloud/local execution, durable job events,
   progress watch/update endpoints, and completion inbox notifications.
-- App rebuilt against dispatcher v0.3.0.
-
-## v0.26.1 — 2026-12-15
-### Changed
-- Dispatcher core updated to v0.2.1 with Commodore session fixes: dispatch
-  execution/callable markers, `--callable-only`, high-complexity capability
-  floors and free-tier warnings, task-class-scoped feedback/quality, and
-  `log --session` usage estimation.
-- App rebuilt against the updated dispatcher package.
+- Dispatcher core updated to v0.3.1: a completion that stops at
+  `max_output_tokens` during reasoning no longer reports an empty reply as
+  success. Empty content fails retryably (`empty_reply`/`truncated`) so the
+  queue rotates to a fallback model, and the LM Studio adapter first re-issues
+  with a wider token budget. Queue results also report `finish_reason`, and
+  `interact` returns `status` alongside `state`.
+- App rebuilt against dispatcher v0.3.1.
 
 ## v0.27.1 — 2026-12-15
 ### Fixed
@@ -48,6 +46,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 - `LMSModelSources` now carries per-device loaded models from link status;
   new selftests cover device scoping, cached fallback, and cloud-id
   classification.
+
+## v0.26.1 — 2026-12-15
+### Changed
+- Dispatcher core updated to v0.2.1 with Commodore session fixes: dispatch
+  execution/callable markers, `--callable-only`, high-complexity capability
+  floors and free-tier warnings, task-class-scoped feedback/quality, and
+  `log --session` usage estimation.
+- App rebuilt against the updated dispatcher package.
 
 ## v0.26.0 — 2026-12-15
 ### Added
