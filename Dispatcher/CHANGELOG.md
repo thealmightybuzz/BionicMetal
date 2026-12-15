@@ -3,6 +3,26 @@
 All notable changes to the BionicMetal dispatcher core are documented here.
 Versioning: SemVer, maintained independently from the BionicMetal app.
 
+## v0.5.0 — 2026-12-15
+### Added
+- **Open-network discovery.** `probe-open-net` checks OpenAI-compatible public
+  endpoints (OpenRouter, Groq, Cerebras, Together, Mistral, Hugging Face,
+  NVIDIA NIM, GitHub Models — configurable in `registry.open_networks`) with one
+  free `/models` GET each: no generation, no tokens, ~1 s total. Reachable
+  endpoints with a configured key (env var or local `open_net_keys`) contribute
+  chat models to a new `open-net` provider (`open:<endpoint>:<model>`), usable by
+  `list`, `dispatch`, the queue, and `openai-call` with the endpoint's own base
+  URL and bearer key. Keyless endpoints are reported but never made selectable.
+- **Stale cloud-ID detection.** `refresh --probe-cloud` sends a 1-token call per
+  `lmstudio-cloud` entry through the local server and, with `--update-registry`,
+  retires IDs the server reports as `model_not_found`.
+- **Dispatch transparency.** Every dispatch says where and why: `queue submit`
+  gains a `dispatch` block (`model`, `why`, `fallbacks`, `provider`) and
+  `--dispatch-why`; `interact` returns `why` next to the chosen model.
+- Tests: open-network probe classification (ok/auth/http/unreachable), merge
+  eligibility and idempotency, keyless-endpoint exclusion, open-net catalog
+  listing, dispatch transparency, and cloud-ID probe classification.
+
 ## v0.4.1 — 2026-12-15
 ### Added
 - `refresh --update-registry` reconciles `registry.json` with the live Gemini

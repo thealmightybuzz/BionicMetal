@@ -4,7 +4,7 @@ import Foundation
 /// the repository `VERSION` file by `scripts/bump_version.sh` and is surfaced
 /// in the BionicMetal status strip.
 public enum DispatcherCoreInfo {
-    public static let version = "0.4.1"
+    public static let version = "0.5.0"
 }
 
 /// Thin Swift bridge to the dispatcher (`Dispatcher/router.py`).
@@ -490,13 +490,18 @@ public struct RouterClient: Sendable {
                        detail: text.isEmpty ? "router failed" : String(text.prefix(800)))
     }
 
+    /// Prompt/body files can carry private conversation text, so they are
+    /// created owner-only (0600) from the first byte, never world-readable.
     private func writeBody(_ body: [String: Any]) throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("BionicMetalRouter", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent(UUID().uuidString + ".json")
         let data = try JSONSerialization.data(withJSONObject: body)
-        try data.write(to: url, options: .atomic)
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw Failure(code: 1, kind: "encode", detail: "body is not UTF-8 JSON")
+        }
+        try secureWrite(text, to: url)
         return url
     }
 

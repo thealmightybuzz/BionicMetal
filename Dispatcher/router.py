@@ -820,7 +820,7 @@ def cmd_list(args):
     blacklisted = {b.get("model") for b in rt.get("blacklist", [])}
     excluded = excluded_devices(reg)
     rows = []
-    for provider in ("gemini", "lmstudio-cloud", "lmstudio-local"):
+    for provider in ("gemini", "lmstudio-cloud", "lmstudio-local", "open-net"):
         for m in (reg.get(provider) or {}).get("models", []):
             ident = m.get("name") or m.get("id")
             if ident in blacklisted and not getattr(args, "all", False):
@@ -1027,7 +1027,7 @@ def dispatcher_manifest(reg=None, state=None, rt=None):
     rt = rt or load_runtime()
     excluded = excluded_devices(reg)
     models = []
-    for provider in ("gemini", "lmstudio-cloud", "lmstudio-local"):
+    for provider in ("gemini", "lmstudio-cloud", "lmstudio-local", "open-net"):
         for m in (reg.get(provider) or {}).get("models", []):
             models.append(_model_manifest_entry(reg, state, rt, provider, m, excluded))
     return {
@@ -1039,7 +1039,7 @@ def dispatcher_manifest(reg=None, state=None, rt=None):
                          "summarization", "research"],
         "needs": ["vision", "tools", "json", "long-context"],
         "gateway": {
-            "direct_call": ["gemini", "lmstudio-openai-call"],
+            "direct_call": ["gemini", "lmstudio-openai-call", "open-net"],
             "queue": ["gemini-call", "lmstudio-openai-call"],
             "session_managed": ["lmstudio-cloud", "lmstudio-local"],
             "managed_http": ["gemini-interactions"],
@@ -1792,7 +1792,7 @@ LMSTUDIO_DEFAULT_BASE = "http://127.0.0.1:1234/v1"
 
 def _registry_model(reg, selector):
     bare = (selector or "").replace("models/", "")
-    for provider in ("gemini", "lmstudio-cloud", "lmstudio-local"):
+    for provider in ("gemini", "lmstudio-cloud", "lmstudio-local", "open-net"):
         for m in (reg.get(provider) or {}).get("models", []):
             ident = (m.get("name") or m.get("id") or "").replace("models/", "")
             if ident == bare or (m.get("id") or "") == selector:
@@ -1827,9 +1827,10 @@ def _openai_message(data):
 def cmd_openai_call(args):
     reg = load_registry_strict()
     provider, entry = _registry_model(reg, args.model)
-    if not entry or provider not in ("lmstudio-cloud", "lmstudio-local"):
+    if not entry or provider not in ("lmstudio-cloud", "lmstudio-local",
+                                     "open-net"):
         fail(EXIT_POLICY, "unknown_model",
-             "openai-call requires a registry LM Studio cloud/local model",
+             "openai-call requires a registry cloud, local, or open-net model",
              model=args.model)
     fam = entry.get("family") or provider
     api_model = entry.get("api_model") or args.model.split(":", 1)[-1]
@@ -1851,11 +1852,28 @@ def cmd_openai_call(args):
     body["stream"] = False
     if args.max_output_tokens is not None:
         body["max_tokens"] = args.max_output_tokens
-    url = _lmstudio_base() + "/chat/completions"
-    headers = {"Content-Type": "application/json"}
-    key = os.environ.get("LMSTUDIO_API_KEY")
-    if key:
-        headers["Authorization"] = "Bearer " + key
+    if provider == "open-net":
+        endpoint = next((e for e in open_net_endpoints(reg)
+                         if e.get("id") == entry.get("endpoint")), None)
+        if endpoint is None:
+            fail(EXIT_POLICY, "unknown_endpoint",
+                 "open-net model '%s' has no matching endpoint" % args.model,
+                 model=args.model)
+        if not _open_net_key(endpoint):
+            fail(EXIT_POLICY, "api_key",
+                 "open network '%s' needs a key: set %s or config.json "
+                 "open_net_keys.%s" % (endpoint["id"],
+                                        endpoint.get("key_env") or "<env var>",
+                                        endpoint["id"]), model=args.model)
+        url = endpoint["base_url"].rstrip("/") + "/chat/completions"
+        headers = {"Content-Type": "application/json"}
+        headers.update(_open_net_headers(endpoint))
+    else:
+        url = _lmstudio_base() + "/chat/completions"
+        headers = {"Content-Type": "application/json"}
+        key = os.environ.get("LMSTUDIO_API_KEY")
+        if key:
+            headers["Authorization"] = "Bearer " + key
     t0 = time.time()
     in_tok = out_tok = 0
     reply, finish, tool_calls, usage = "", None, None, {}
@@ -1961,7 +1979,7 @@ def cmd_log(args):
             session_info["estimated"] = True
     if args.family:
         fam = args.family
-        if fam in ("lmstudio-cloud", "lmstudio-local"):
+        if fam in ("lmstudio-cloud", "lmstudio-local", "open-net"):
             provider = fam
         elif fam.startswith("gemini") or fam == "gemma4-api":
             provider = "gemini"
@@ -1973,10 +1991,12 @@ def cmd_log(args):
         fam, provider = "lmstudio-cloud", "lmstudio-cloud"
     elif model.startswith("local:"):
         fam, provider = "lmstudio-local", "lmstudio-local"
+    elif model.startswith("open:"):
+        fam, provider = "open-net", "open-net"
     else:
         found = None
         bare = model.replace("models/", "")
-        for pkey in ("gemini", "lmstudio-cloud", "lmstudio-local"):
+        for pkey in ("gemini", "lmstudio-cloud", "lmstudio-local", "open-net"):
             for m in (reg.get(pkey) or {}).get("models", []):
                 ident = m.get("name") or m.get("id") or ""
                 if ident.replace("models/", "") == bare:
@@ -2390,7 +2410,7 @@ def cmd_dispatch(args):
     circuit_skipped = []
     rejected = {}
     load_map = queue_load_by_model()
-    for provider in ("gemini", "lmstudio-cloud", "lmstudio-local"):
+    for provider in ("gemini", "lmstudio-cloud", "lmstudio-local", "open-net"):
         for m in (reg.get(provider) or {}).get("models", []):
             ident = m.get("name") or m.get("id")
             if ident in blacklisted:
@@ -3116,6 +3136,154 @@ def _merge_registry(live_models, probes, assist=None, key=None, dry_run=False):
                 "dry_run": bool(dry_run)}
 
 
+OPEN_NET_PROBE_PATH = os.path.join(STATE_DIR, "open_net_probe.json")
+
+# Catalog entries that are not chat models must never enter routing.
+OPEN_NET_EXCLUDE_HINTS = ("embed", "rerank", "whisper", "tts",
+                          "moderation", "guard", "dall-e", "stable-diffusion")
+
+
+def open_net_endpoints(reg):
+    return [e for e in ((reg.get("open_networks") or {}).get("endpoints") or [])
+            if isinstance(e, dict) and e.get("base_url") and e.get("id")]
+
+
+def _open_net_key(endpoint):
+    env = endpoint.get("key_env")
+    key = (os.environ.get(env) or "").strip() if env else ""
+    if key:
+        return key
+    cfg = load_json(CONFIG_PATH, {})
+    return str(((cfg.get("open_net_keys") or {}).get(endpoint.get("id"))) or "").strip()
+
+
+def _open_net_headers(endpoint):
+    key = _open_net_key(endpoint)
+    return {"Authorization": "Bearer " + key} if key else {}
+
+
+def probe_open_network(endpoint, timeout=4):
+    """WAN probe that costs nothing: one /models GET, no generation."""
+    base = endpoint["base_url"].rstrip("/")
+    req = urllib.request.Request(base + "/models",
+                                 headers=_open_net_headers(endpoint))
+    t0 = time.time()
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read(1_500_000).decode("utf-8", "replace"))
+        models = sorted({m.get("id") for m in (data.get("data") or [])
+                         if isinstance(m, dict) and m.get("id")})
+        return {"status": 200, "kind": "ok", "models": models,
+                "ms": int((time.time() - t0) * 1000)}
+    except urllib.error.HTTPError as e:
+        kind = "auth" if e.code in (401, 403) else "http_%d" % e.code
+        return {"status": e.code, "kind": kind, "models": [],
+                "ms": int((time.time() - t0) * 1000)}
+    except Exception as e:  # noqa: BLE001 - DNS/TLS/timeout are all expected
+        kind = "timeout" if "timed out" in str(e).lower() else "unreachable"
+        return {"status": -1, "kind": kind, "models": [],
+                "ms": int((time.time() - t0) * 1000), "detail": str(e)[:120]}
+
+
+def merge_open_networks(reg, results, limit_per_endpoint=12):
+    """Add reachable endpoints' chat models to the provider catalog."""
+    prov = reg.setdefault("open-net", {})
+    models = prov.setdefault("models", [])
+    existing = {m.get("id") for m in models}
+    added = []
+    for ep in open_net_endpoints(reg):
+        res = results.get(ep["id"]) or {}
+        if res.get("kind") != "ok":
+            continue
+        if not _open_net_key(ep):
+            continue  # catalog readable but inference needs a key: not selectable yet
+        picks = [m for m in res.get("models", [])
+                 if not any(h in m.lower() for h in OPEN_NET_EXCLUDE_HINTS)]
+        for mid in picks[:limit_per_endpoint]:
+            ident = "open:%s:%s" % (ep["id"], mid)
+            if ident in existing:
+                continue
+            models.append({
+                "id": ident, "api_model": mid, "endpoint": ep["id"],
+                "tier": "free", "family": "open-net", "context": None,
+                "capabilities": {"text": True, "vision": False, "tools": False,
+                                 "json": True, "stream": True},
+                "speed": "balanced", "strengths": ["chat"],
+                "privacy": "hosted", "max_concurrency": 1,
+                "capability_class": "standard",
+                "note": "open network %s; pricing/capability unverified" % ep["id"],
+            })
+            existing.add(ident)
+            added.append(ident)
+    return added
+
+
+def cmd_probe_open_net(args):
+    reg = load_registry_strict()
+    results = {}
+    for ep in open_net_endpoints(reg):
+        results[ep["id"]] = probe_open_network(
+            ep, timeout=max(1, int(getattr(args, "timeout", 4))))
+        time.sleep(0.3)
+    with state_lock():
+        save_json(OPEN_NET_PROBE_PATH, {"fetched": now_iso(), "results": results})
+    added = []
+    if getattr(args, "update_registry", False):
+        for ep in open_net_endpoints(reg):
+            res = results.get(ep["id"]) or {}
+            ep["last_probe"] = {"kind": res.get("kind"),
+                                "models": len(res.get("models", [])),
+                                "ms": res.get("ms"), "at": pacific_today()}
+        added = merge_open_networks(reg, results)
+        reg["updated"] = pacific_today()
+        save_json(REGISTRY_PATH, reg)
+    payload = {"probed": len(results),
+               "summary": {k: {"kind": v["kind"],
+                               "models": len(v.get("models", [])),
+                               "ms": v.get("ms")}
+                           for k, v in results.items()},
+               "added": added}
+    if getattr(args, "json", False):
+        print(json.dumps(payload, indent=2))
+    else:
+        for k, v in payload["summary"].items():
+            print("%-12s %-12s %3d models  %5sms" % (k, v["kind"], v["models"], v.get("ms") or 0))
+        if added:
+            print("added %d models to open-net" % len(added))
+    return 0
+
+
+def _probe_cloud_model(entry, timeout=20):
+    """One-token completion through the local LM Studio server. Cloud model
+    IDs are session-managed, so only a real call can prove the ID is current."""
+    api_model = entry.get("api_model") or (entry.get("id") or "").split(":", 1)[-1]
+    body = {"model": api_model, "stream": False, "max_tokens": 1,
+            "messages": [{"role": "user", "content": "hi"}]}
+    headers = {"Content-Type": "application/json"}
+    key = os.environ.get("LMSTUDIO_API_KEY")
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    req = urllib.request.Request(
+        _lmstudio_base() + "/chat/completions",
+        data=json.dumps(body).encode("utf-8"), headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            resp.read()
+        return {"kind": "ok", "status": 200}
+    except urllib.error.HTTPError as e:
+        detail = ""
+        try:
+            detail = e.read().decode("utf-8", "replace")[:200]
+        except Exception:  # noqa: BLE001
+            pass
+        kind = "not_found" if "model_not_found" in detail or e.code == 404 \
+            else "auth" if e.code in (401, 403) else "http_%d" % e.code
+        return {"kind": kind, "status": e.code, "detail": detail}
+    except Exception as e:  # noqa: BLE001
+        kind = "timeout" if "timed out" in str(e).lower() else "unreachable"
+        return {"kind": kind, "status": -1, "detail": str(e)[:120]}
+
+
 def cmd_refresh(args):
     key = load_api_key()
     if not key:
@@ -3141,6 +3309,34 @@ def cmd_refresh(args):
         with state_lock():
             save_json(PROBE_CACHE_PATH, {"fetched": now_iso(), "results": probes})
         result["probed"] = {n: p["kind"] for n, p in probes.items()}
+    if getattr(args, "probe_cloud", False):
+        cloud = ((load_registry_strict().get("lmstudio-cloud") or {})
+                 .get("models") or [])
+        cloud_probes = {}
+        for m in cloud:
+            cloud_probes[m.get("id") or ""] = _probe_cloud_model(m)
+            time.sleep(0.4)
+        result["cloud"] = {k: v["kind"] for k, v in cloud_probes.items()}
+        with state_lock():
+            save_json(os.path.join(STATE_DIR, "cloud_probe.json"),
+                      {"fetched": now_iso(), "results": cloud_probes})
+        if getattr(args, "update_registry", False) and not getattr(args, "dry_run", False):
+            reg = load_json(REGISTRY_PATH, {})
+            prov = reg.get("lmstudio-cloud") or {}
+            kept = [m for m in (prov.get("models") or [])
+                    if (cloud_probes.get(m.get("id") or "") or {}).get("kind") != "not_found"]
+            retired = list(prov.get("retired") or [])
+            retired += [{"id": m.get("id"), "removed": pacific_today()}
+                        for m in (prov.get("models") or [])
+                        if (cloud_probes.get(m.get("id") or "") or {}).get("kind") == "not_found"]
+            removed_count = len(prov.get("models") or []) - len(kept)
+            if removed_count:
+                prov["models"] = kept
+                prov["retired"] = retired[-100:]
+                reg["lmstudio-cloud"] = prov
+                reg["updated"] = pacific_today()
+                save_json(REGISTRY_PATH, reg)
+            result["cloud_retired"] = removed_count
     if getattr(args, "update_registry", False):
         result["registry"] = _merge_registry(
             models, probes,
@@ -3667,11 +3863,20 @@ def cmd_queue_submit(args):
     started = False
     if not args.no_start:
         started = _queue_ensure_runner(args.workers)
+    dispatch_note = {
+        "model": args.model,
+        "why": (getattr(args, "dispatch_why", None)
+                or "explicit model chosen by the caller"),
+        "fallbacks": fallback_models,
+        "provider": provider,
+    }
     if args.json:
-        print(json.dumps({**job, "runner_started": started}, indent=2))
+        print(json.dumps({**job, "runner_started": started,
+                          "dispatch": dispatch_note}, indent=2))
     else:
-        print("queued %s (%s)%s" % (job_id, job["model"],
-                                    " — runner started" if started else ""))
+        print("queued %s → %s (%s)\n  why: %s%s"
+              % (job_id, job["model"], provider, dispatch_note["why"],
+                 "\n  fallbacks: " + ", ".join(fallback_models) if fallback_models else ""))
     return 0
 
 
@@ -3905,8 +4110,10 @@ def cmd_interact(args):
         dispatch = json.loads(proc.stdout)
     primary = dispatch["primary"]["model"]
     fallbacks = [f["model"] for f in dispatch.get("fallbacks", [])][:3]
+    why = ((dispatch.get("primary") or {}).get("rationale")
+           or "explicit model requested")
     qargs = [sys.executable, os.path.abspath(__file__), "queue", "submit",
-             "--model", primary, "--json"]
+             "--model", primary, "--json", "--dispatch-why", why]
     if fallbacks:
         qargs += ["--fallback-models", ",".join(fallbacks)]
     if args.body_file:
@@ -3939,7 +4146,7 @@ def cmd_interact(args):
         "interaction_id": job_id, "job_id": job_id,
         "status": qjob.get("status", "queued"),
         "state": qjob.get("status", "queued"),
-        "model": primary, "fallbacks": fallbacks,
+        "model": primary, "fallbacks": fallbacks, "why": why,
         "policy": dispatch.get("policy", args.policy),
         "profile": dispatch.get("profile", {}),
         "warnings": dispatch.get("warnings", []),
@@ -4145,6 +4352,8 @@ def main():
     sp = sub.add_parser("refresh", help="re-fetch live Gemini model list")
     sp.add_argument("--probe", action="store_true",
                     help="probe each eligible model with one minimal live call")
+    sp.add_argument("--probe-cloud", action="store_true",
+                    help="probe each lmstudio-cloud model with a 1-token call (needs the local server)")
     sp.add_argument("--update-registry", action="store_true",
                     help="merge the live catalog into registry.json")
     sp.add_argument("--assist-model", default=None, metavar="MODEL",
@@ -4153,6 +4362,14 @@ def main():
                     help="with --update-registry: report changes without writing")
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=cmd_refresh)
+
+    sp = sub.add_parser("probe-open-net",
+                        help="probe OpenAI-compatible public endpoints (free /models GET)")
+    sp.add_argument("--update-registry", action="store_true",
+                    help="add reachable endpoints' chat models to the open-net provider")
+    sp.add_argument("--timeout", type=int, default=4)
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_probe_open_net)
 
     sp = sub.add_parser("interact", help="dispatch and enqueue an async external-model interaction")
     sp.add_argument("--task", required=True)
@@ -4199,6 +4416,8 @@ def main():
     qp.add_argument("--fallback-models",
                     help="comma-separated Gemini models tried on retry")
     qp.add_argument("--workers", type=int, default=4)
+    qp.add_argument("--dispatch-why", dest="dispatch_why",
+                    help="why this model was chosen (shown in the response)")
     qp.add_argument("--no-start", action="store_true")
     qp.add_argument("--json", action="store_true")
     qp.set_defaults(func=cmd_queue_submit)

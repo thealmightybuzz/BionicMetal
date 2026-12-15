@@ -38,7 +38,9 @@ enum DispatcherTools {
                  of the answer, so you can keep working and collect the result \
                  later with dispatcher_result or dispatcher_updates. Use this for \
                  work that can proceed in parallel: a second opinion, a review, \
-                 a long research pass, or a subtask you do not need right now.
+                 a long research pass, or a subtask you do not need right now. \
+                 The response names the chosen model and the reason ('why'): \
+                 always tell the user which model got the job and why.
                  """,
                  ["task": ["type": "string",
                            "description": "Short description of the work; used for model selection."],

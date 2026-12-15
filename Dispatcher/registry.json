@@ -1062,5 +1062,109 @@
     "summarization": "lite",
     "chat": "lite",
     "_high_complexity": "standard"
+  },
+  "open_networks": {
+    "_note": "WAN probes cost nothing: one /models GET per endpoint, no generation. Key lookup: the named env var first, then config.json open_net_keys[<id>] (local only, never committed).",
+    "endpoints": [
+      {
+        "id": "openrouter",
+        "name": "OpenRouter",
+        "base_url": "https://openrouter.ai/api/v1",
+        "key_env": "OPENROUTER_API_KEY",
+        "last_probe": {
+          "kind": "ok",
+          "models": 472,
+          "ms": 153,
+          "at": "2026-12-15"
+        }
+      },
+      {
+        "id": "groq",
+        "name": "Groq",
+        "base_url": "https://api.groq.com/openai/v1",
+        "key_env": "GROQ_API_KEY",
+        "last_probe": {
+          "kind": "auth",
+          "models": 0,
+          "ms": 76,
+          "at": "2026-12-15"
+        }
+      },
+      {
+        "id": "cerebras",
+        "name": "Cerebras",
+        "base_url": "https://api.cerebras.ai/v1",
+        "key_env": "CEREBRAS_API_KEY",
+        "last_probe": {
+          "kind": "auth",
+          "models": 0,
+          "ms": 81,
+          "at": "2026-12-15"
+        }
+      },
+      {
+        "id": "together",
+        "name": "Together",
+        "base_url": "https://api.together.xyz/v1",
+        "key_env": "TOGETHER_API_KEY",
+        "last_probe": {
+          "kind": "auth",
+          "models": 0,
+          "ms": 67,
+          "at": "2026-12-15"
+        }
+      },
+      {
+        "id": "mistral",
+        "name": "Mistral",
+        "base_url": "https://api.mistral.ai/v1",
+        "key_env": "MISTRAL_API_KEY",
+        "last_probe": {
+          "kind": "auth",
+          "models": 0,
+          "ms": 185,
+          "at": "2026-12-15"
+        }
+      },
+      {
+        "id": "huggingface",
+        "name": "Hugging Face",
+        "base_url": "https://router.huggingface.co/v1",
+        "key_env": "HF_TOKEN",
+        "last_probe": {
+          "kind": "ok",
+          "models": 107,
+          "ms": 194,
+          "at": "2026-12-15"
+        }
+      },
+      {
+        "id": "nvidia",
+        "name": "NVIDIA NIM",
+        "base_url": "https://integrate.api.nvidia.com/v1",
+        "key_env": "NVIDIA_API_KEY",
+        "last_probe": {
+          "kind": "ok",
+          "models": 33,
+          "ms": 132,
+          "at": "2026-12-15"
+        }
+      },
+      {
+        "id": "github",
+        "name": "GitHub Models",
+        "base_url": "https://models.github.ai/inference",
+        "key_env": "GITHUB_MODELS_TOKEN",
+        "last_probe": {
+          "kind": "unreachable",
+          "models": 0,
+          "ms": 166,
+          "at": "2026-12-15"
+        }
+      }
+    ]
+  },
+  "open-net": {
+    "models": []
   }
 }
