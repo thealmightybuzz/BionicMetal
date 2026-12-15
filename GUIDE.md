@@ -279,6 +279,7 @@ the key in Swift.
 | **⇧⌘M** | Markdown viewer |
 | **⇧⌘K** | Skills manager |
 | **⇧⌘L** | Local Model Server |
+| **⇧⌘R** | Deep Research |
 | **⇧⌘/** | Keyboard Shortcuts |
 | **⌘↩** | Send message |
 | **Esc** | Close the current sheet or deny an approval |
