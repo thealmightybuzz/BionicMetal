@@ -1,14 +1,13 @@
-# BionicMetal 0.23 — Instruction Guide
+# BionicMetal 0.24 — Instruction Guide
 
-> **Draft for BionicMetal 0.23.x.** This guide is updated with every application
+> For BionicMetal 0.24.x. This guide is updated with every application
 > revision. Check the revision table at the end before relying on a workflow.
-> Revision 2 documents the 0.23.1 UI cleanup.
 
 | | |
 | --- | --- |
-| App version | 0.23.1 |
+| App version | 0.24.0 |
 | Platform | macOS 14+ on Apple Silicon |
-| Guide revision | 2 |
+| Guide revision | 3 |
 | Updated | 2026-12-14 |
 
 ## 1. Overview
@@ -46,8 +45,8 @@ BionicMetal finds `lms` in this order:
 
 ## 3. Install or update
 
-1. Download `BionicMetal-0.23.1-macOS-arm64.dmg` from the
-   [v0.23.1 release](https://github.com/benjaminlunger/BionicMetal/releases/tag/v0.23.1).
+1. Download `BionicMetal-0.24.0-macOS-arm64.dmg` from the
+   [v0.24.0 release](https://github.com/benjaminlunger/BionicMetal/releases/tag/v0.24.0).
 2. Open the DMG.
 3. Drag **BionicMetal** to **Applications**.
 4. Launch it from Applications.
@@ -340,7 +339,7 @@ Large GGUF and MLX models can take minutes to map and load. Keep the sheet open
 to see progress status. Do not start another load until the current action
 finishes.
 
-## 16. Known limitations in 0.23
+## 16. Known limitations in 0.24
 
 - The local panel controls only LM Studio on this Mac.
 - LM Link and custom remote endpoint models are read-only in the panel.
@@ -359,3 +358,4 @@ finishes.
 | --- | --- | --- | --- |
 | 1 | 0.23.0 | 2026-12-14 | Initial draft covering installation, chat, local model server, workspaces, tools, skills, Markdown, Gemini, privacy, and troubleshooting. |
 | 2 | 0.23.1 | 2026-12-14 | Docked pane controls, raw technical numbers, shared sheet chrome, server loading/error actions, compact Tools menu, focused split panes, resizable divider, explicit status badges, elevated surfaces, and shortcut reference. |
+| 3 | 0.24.0 | 2026-12-14 | Aligned to the 0.24.0 release; refreshed install link and documentation cleanup. |
