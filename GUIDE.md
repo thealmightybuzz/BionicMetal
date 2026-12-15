@@ -46,7 +46,7 @@ BionicMetal finds `lms` in this order:
 ## 3. Install or update
 
 1. Download `BionicMetal-0.24.0-macOS-arm64.dmg` from the
-   [v0.24.0 release](https://github.com/benjaminlunger/BionicMetal/releases/tag/v0.24.0).
+   [v0.24.0 release](https://github.com/thealmightybuzz/BionicMetal/releases/tag/v0.24.0).
 2. Open the DMG.
 3. Drag **BionicMetal** to **Applications**.
 4. Launch it from Applications.
