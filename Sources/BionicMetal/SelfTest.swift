@@ -36,9 +36,20 @@ enum SelfTest {
           {"deviceIdentifier":"ccc","deviceName":"OfflineBox","status":"disconnected","loadedModels":[]}
         ]}
         """
-        setenv("BIONIC_METAL_EXCLUDE_DEVICES", "deviceb", 1)
+        // Exclusions come from the shared device policy file; inject a
+        // temporary one instead of touching process environment.
+        let excludePolicy = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mb-selftest-policy-\(UUID().uuidString.prefix(6)).json")
+        try? DevicePolicyStore.save(
+            DevicePolicy(version: 1,
+                         excludedDevices: [DeviceExclusion(identifier: "", namePattern: "deviceb")],
+                         peers: []),
+            to: excludePolicy)
+        let previousPolicyURL = WorkspaceStore.devicePolicyURL
+        WorkspaceStore.devicePolicyURL = excludePolicy
         let parsedWS = WorkspaceStore.workspaces(fromLinkStatusJSON: Data(linkFixture.utf8))
-        unsetenv("BIONIC_METAL_EXCLUDE_DEVICES")
+        WorkspaceStore.devicePolicyURL = previousPolicyURL
+        try? FileManager.default.removeItem(at: excludePolicy)
         let workspacesOK = parsedWS.count == 1
             && parsedWS[0].name == "DeviceA"
             && parsedWS[0].kind == .linkDevice
@@ -1059,7 +1070,7 @@ enum SelfTest {
     }
 
     /// `--workspaces`: print the live workspace registry (local, custom remote,
-    /// LM Link devices; exclusions come from BIONIC_METAL_EXCLUDE_DEVICES).
+    /// LM Link devices; exclusions come from the shared device policy file).
     static func listWorkspaces() -> Never {
         final class Box { var items: [[String: Any]] = [] }
         let box = Box()
@@ -1086,6 +1097,124 @@ enum SelfTest {
         _ = sem.wait(timeout: .now() + 20)
         emit(["status": "ok", "workspaces": box.items])
         exit(0)
+    }
+
+    /// `--device-policy-test`: verifies the shared machine-local policy file,
+    /// exclusion matching, peer upsert/revocation, permissions, and corrupt-file recovery.
+    static func devicePolicyTest() -> Never {
+        let temp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mb-device-policy-\(UUID().uuidString.prefix(6))")
+        try? FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        final class Box: @unchecked Sendable {
+            var done = false
+            var payload: [String: Any] = [:]
+        }
+        let box = Box()
+        Task { @MainActor in
+            var checks: [String: Bool] = [:]
+            do {
+                let missing = temp.appendingPathComponent("missing.json")
+                let empty = DevicePolicyStore.load(from: missing)
+                checks["device_policy_missing_is_empty"] =
+                    empty.version == 1 && empty.excludedDevices.isEmpty && empty.peers.isEmpty
+
+                let path = temp.appendingPathComponent("policy.json")
+                let policy = DevicePolicy(
+                    version: 1,
+                    excludedDevices: [
+                        DeviceExclusion(identifier: "device-id-1", namePattern: "blocked"),
+                    ],
+                    peers: [
+                        PeerConnection(id: "peer-signed", name: "Signed Peer",
+                                       host: "peer.local", port: 53124,
+                                       transport: .lan, security: .signed,
+                                       publicKey: "public-key-a", fingerprint: "fp-a",
+                                       trusted: true, revokedAt: nil),
+                        PeerConnection(id: "peer-unsecured", name: "Unsecured Peer",
+                                       host: "192.0.2.10", port: 53125,
+                                       transport: .lan, security: .unsecured,
+                                       publicKey: nil, fingerprint: nil,
+                                       trusted: true, revokedAt: nil),
+                    ])
+                try DevicePolicyStore.save(policy, to: path)
+                let loaded = DevicePolicyStore.load(from: path)
+                checks["device_policy_round_trip"] = loaded == policy
+                let attrs = try FileManager.default.attributesOfItem(atPath: path.path)
+                checks["device_policy_permissions_0600"] =
+                    (attrs[.posixPermissions] as? Int) == 0o600
+
+                let corrupt = temp.appendingPathComponent("corrupt.json")
+                try "{ not json".write(to: corrupt, atomically: true, encoding: .utf8)
+                let recovered = DevicePolicyStore.load(from: corrupt)
+                let quarantined = ((try? FileManager.default.contentsOfDirectory(
+                    atPath: temp.path)) ?? []).contains { name in
+                    name.hasPrefix("corrupt.corrupt-")
+                }
+                checks["device_policy_corrupt_is_quarantined"] =
+                    recovered.version == 1 && recovered.excludedDevices.isEmpty
+                    && recovered.peers.isEmpty && quarantined
+                    && !FileManager.default.fileExists(atPath: corrupt.path)
+
+                let exclusions = DevicePolicy(
+                    version: 1,
+                    excludedDevices: [
+                        DeviceExclusion(identifier: "id-exact", namePattern: ""),
+                        DeviceExclusion(identifier: "", namePattern: "name-only"),
+                        DeviceExclusion(identifier: "", namePattern: ""),
+                    ],
+                    peers: [])
+                checks["device_policy_identifier_exclusion"] =
+                    DevicePolicyStore.isExcluded(name: "anything",
+                                                 identifier: "id-exact",
+                                                 in: exclusions)
+                checks["device_policy_name_exclusion"] =
+                    DevicePolicyStore.isExcluded(name: "My-Name-Only-Box",
+                                                 identifier: nil,
+                                                 in: exclusions)
+                checks["device_policy_empty_never_matches"] =
+                    !DevicePolicyStore.isExcluded(name: "", identifier: "",
+                                                  in: exclusions)
+                    && !DevicePolicyStore.isExcluded(name: nil, identifier: nil,
+                                                     in: exclusions)
+
+                var renamed = loaded.peers[0]
+                renamed.name = "Renamed Peer"
+                try DevicePolicyStore.upsertPeer(renamed, to: path)
+                let upserted = DevicePolicyStore.load(from: path)
+                checks["device_policy_upsert_preserves_record"] =
+                    upserted.peers.count == 2
+                    && upserted.peers.contains { $0.id == "peer-signed" && $0.name == "Renamed Peer" }
+
+                let revokedAt = Date(timeIntervalSince1970: 1_700_000_000)
+                try DevicePolicyStore.revokePeer(id: "peer-unsecured",
+                                                 at: revokedAt,
+                                                 to: path)
+                let revoked = DevicePolicyStore.load(from: path)
+                checks["device_policy_revoke_preserves_record"] =
+                    revoked.peers.count == 2
+                    && revoked.peers.contains {
+                        $0.id == "peer-unsecured"
+                            && $0.revokedAt == revokedAt
+                            && !$0.trusted
+                    }
+            } catch {
+                checks["device_policy_test_completed"] = false
+                box.payload["error"] = String(describing: error)
+            }
+            checks["device_policy_test_completed"] =
+                (box.payload["error"] == nil) && !checks.isEmpty
+            box.payload["checks"] = checks
+            box.payload["status"] = checks.values.allSatisfy { $0 } ? "ok" : "error"
+            box.done = true
+        }
+        let deadline = Date().addingTimeInterval(20)
+        while !box.done, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        try? FileManager.default.removeItem(at: temp)
+        let status = box.payload["status"] as? String ?? "timeout"
+        emit(box.payload.merging(["status": box.done ? status : "timeout"]) { $1 })
+        exit(box.done && status == "ok" ? 0 : 1)
     }
 
     /// `--model-selection-test`: manually choosing a model must make that
