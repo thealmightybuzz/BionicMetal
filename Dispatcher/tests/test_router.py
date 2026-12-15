@@ -916,6 +916,14 @@ class PaidToggleTest(unittest.TestCase):
         self.assertTrue(any("paid disabled" in str(v) for v in rejected.values()),
                         "paid models should be rejected with a paid-disabled reason")
 
+    def test_dispatch_prefers_local_models_first(self):
+        p = self.run_router("dispatch", "--task", "summarize this paragraph",
+                            "--complexity", "low", "--json")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        payload = json.loads(p.stdout)
+        self.assertEqual(payload["primary"]["provider"], "lmstudio-local",
+                         "locally available LM models must be preferred first")
+
     def test_dispatch_prefers_free_over_paid_when_on(self):
         self.run_router("paid", "enable", "--json")
         p = self.run_router("dispatch", "--task", "write a http server",

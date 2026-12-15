@@ -26,11 +26,20 @@ enum ModelOrigin: Equatable, Hashable {
 // MARK: - lms JSON
 
 struct LMSServerStatus: Decodable, Equatable {
-    let running: Bool
+    var running: Bool
     let port: Int?
 
     static func parse(_ data: Data) -> LMSServerStatus? {
         try? JSONDecoder().decode(LMSServerStatus.self, from: data)
+    }
+
+    /// The lms CLI and the HTTP API can disagree — for example when the
+    /// LM Studio app itself serves :1234 and no CLI-managed server process
+    /// exists. Chat works whenever the HTTP API answers, so a reachable
+    /// /v1/models overrides a stale `running:false`.
+    func reachableOverride(_ httpReachable: Bool) -> LMSServerStatus {
+        guard !running, httpReachable else { return self }
+        return LMSServerStatus(running: true, port: port)
     }
 }
 
@@ -355,6 +364,22 @@ final class LMSServerStore: ObservableObject {
         sources.origin(forDeviceIdentifier: model.deviceIdentifier)
     }
 
+    /// HTTP reachability of the configured server: authoritative for chat,
+    /// because `lms server status` can lag or miss app-served instances.
+    static func httpServerReachable() async -> Bool {
+        guard let url = WorkspaceStore.modelsURL(for: AppSettings.serverURLString()) else {
+            return false
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 2
+        do {
+            let (_, response) = try await URLSession.shared.data(for: request)
+            return (response as? HTTPURLResponse)?.statusCode == 200
+        } catch {
+            return false
+        }
+    }
+
     func refreshAll() async {
         guard !refreshInFlight else { return }
         guard let executableURL else {
@@ -384,7 +409,7 @@ final class LMSServerStore: ObservableObject {
                 ])
             }
             let link = linkData.flatMap { LMSLinkStatus.parse($0.stdout) }
-            server = status
+            server = status.reachableOverride(await Self.httpServerReachable())
             self.link = link
             sources = LMSModelSources(link: link)
             self.models = models.sorted { $0.title.localizedStandardCompare($1.title)
@@ -410,7 +435,7 @@ final class LMSServerStore: ObservableObject {
                     NSLocalizedDescriptionKey: "lms returned malformed JSON",
                 ])
             }
-            server = status
+            server = status.reachableOverride(await Self.httpServerReachable())
             self.loaded = loaded
         } catch {
             errorText = error.localizedDescription

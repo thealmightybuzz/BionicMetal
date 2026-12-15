@@ -2620,9 +2620,15 @@ def cmd_dispatch(args):
              "no eligible models after capability/quota/circuit filtering",
              task=args.task[:200], needs=sorted(needs),
              policy=policy_name, rejected=rejected)
-    # Escalation ladder: free models first, then paid; score decides within a tier.
+    # Default order: free before paid (the policy ladder), then models that are
+    # locally available through LM Studio (this Mac / linked devices), then LM
+    # Studio cloud, open networks, and finally Gemini. Score breaks ties.
     tier_rank = {"free": 0, "paid": 1, "gated": 1}
-    cands.sort(key=lambda c: (tier_rank.get(c["tier"], 1), c["score"], c["model"]))
+    provider_rank = {"lmstudio-local": 0, "lmstudio-cloud": 1,
+                     "open-net": 2, "gemini": 3}
+    cands.sort(key=lambda c: (tier_rank.get(c["tier"], 1),
+                              provider_rank.get(c["provider"], 9),
+                              c["score"], c["model"]))
     primary = cands[0]
     # Prefer a diverse fallback chain: different provider/family first.
     fallbacks = []

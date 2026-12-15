@@ -3,6 +3,14 @@
 All notable changes to the BionicMetal dispatcher core are documented here.
 Versioning: SemVer, maintained independently from the BionicMetal app.
 
+## v0.5.3 — 2026-12-15
+### Changed
+- Default candidate order now prefers models that are locally available
+  through LM Studio (this Mac and linked devices), then LM Studio cloud, then
+  open networks, then Gemini; the free-before-paid ladder still applies first,
+  and score breaks ties. Locally served models are the default choice for
+  everyday work, with remote free models as fallbacks.
+
 ## v0.5.2 — 2026-12-15
 ### Security
 - Key-bearing open-network requests now refuse redirects: urllib copies request
