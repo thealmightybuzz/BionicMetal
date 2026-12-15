@@ -1088,6 +1088,42 @@ enum SelfTest {
         exit(0)
     }
 
+    /// `--model-selection-test`: manually choosing a model must make that
+    /// selection authoritative by disabling dispatcher control for the pane.
+    static func modelSelectionTest() -> Never {
+        let temp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mb-model-selection-\(UUID().uuidString.prefix(6))")
+        try? FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        setenv("BIONIC_METAL_WORKSPACE", temp.path, 1)
+
+        final class Box: @unchecked Sendable {
+            var done = false
+            var payload: [String: Any] = [:]
+        }
+        let box = Box()
+        Task { @MainActor in
+            let previousEnabled = RouterControlSettings.shared.enabled
+            defer { RouterControlSettings.shared.enabled = previousEnabled }
+            let model = ChatModel()
+            RouterControlSettings.shared.enabled = true
+            model.selectModel("lmstudio:test-model")
+            let checks: [String: Bool] = [
+                "selection_applied": model.selectedModel == "lmstudio:test-model",
+                "dispatch_disabled": !RouterControlSettings.shared.enabled,
+            ]
+            box.payload["checks"] = checks
+            box.payload["status"] = checks.values.allSatisfy { $0 } ? "ok" : "error"
+            box.done = true
+        }
+        let deadline = Date().addingTimeInterval(20)
+        while !box.done, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        try? FileManager.default.removeItem(at: temp)
+        emit(box.payload.merging(["status": box.done ? box.payload["status"] as? String ?? "error" : "timeout"]) { $1 })
+        exit((box.payload["status"] as? String) == "ok" && box.done ? 0 : 1)
+    }
+
     /// `--ws-state`: prints the workspace registry exactly as the running app
     /// builds it from this machine's preferences.
     static func workspaceState() -> Never {

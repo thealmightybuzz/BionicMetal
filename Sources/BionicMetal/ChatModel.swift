@@ -59,6 +59,13 @@ final class ChatModel: ObservableObject {
     @Published var workspaces: [Workspace] = []
     @Published var activeWorkspaceID: String = WorkspaceStore.activeID()
 
+    /// Manual model selection is authoritative: choosing a model switches the
+    /// pane out of Dispatch mode so the router cannot silently replace it.
+    @MainActor func selectModel(_ id: String) {
+        selectedModel = id
+        RouterControlSettings.shared.enabled = false
+    }
+
     @Published var workspaceURL: URL
     private var client: LLMClient
     private var tools: ToolRegistry
