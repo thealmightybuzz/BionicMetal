@@ -3276,7 +3276,10 @@ def _probe_cloud_model(entry, timeout=20):
             detail = e.read().decode("utf-8", "replace")[:200]
         except Exception:  # noqa: BLE001
             pass
-        kind = "not_found" if "model_not_found" in detail or e.code == 404 \
+        lowered = detail.lower()
+        kind = "not_found" if ("model_not_found" in detail
+                                or "invalid model identifier" in lowered
+                                or e.code == 404) \
             else "auth" if e.code in (401, 403) else "http_%d" % e.code
         return {"kind": kind, "status": e.code, "detail": detail}
     except Exception as e:  # noqa: BLE001

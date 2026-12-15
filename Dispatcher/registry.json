@@ -565,6 +565,107 @@
         "max_concurrency": 2,
         "capability_class": "standard",
         "note": "Fast execution model tuned for interactive agent applications."
+      },
+      {
+        "name": "models/gemini-2.5-pro",
+        "tier": "gated",
+        "family": "gemini-pro",
+        "in": 1048576,
+        "out": 65536,
+        "context": 1048576,
+        "capabilities": {
+          "text": true,
+          "vision": true,
+          "tools": true,
+          "json": true,
+          "stream": true
+        },
+        "speed": "balanced",
+        "strengths": [
+          "chat",
+          "code",
+          "reasoning"
+        ],
+        "privacy": "hosted",
+        "max_concurrency": 2,
+        "capability_class": "strong",
+        "note": "auto-discovered 2026-12-15"
+      },
+      {
+        "name": "models/gemini-2.5-flash",
+        "tier": "free",
+        "family": "gemini-flash",
+        "in": 1048576,
+        "out": 65536,
+        "context": 1048576,
+        "capabilities": {
+          "text": true,
+          "vision": true,
+          "tools": true,
+          "json": true,
+          "stream": true
+        },
+        "speed": "balanced",
+        "strengths": [
+          "chat",
+          "code",
+          "reasoning"
+        ],
+        "privacy": "hosted",
+        "max_concurrency": 2,
+        "capability_class": "standard",
+        "note": "auto-discovered 2026-12-15"
+      },
+      {
+        "name": "models/gemini-2.5-flash-lite",
+        "tier": "free",
+        "family": "gemini-flash-lite",
+        "in": 1048576,
+        "out": 65536,
+        "context": 1048576,
+        "capabilities": {
+          "text": true,
+          "vision": true,
+          "tools": false,
+          "json": true,
+          "stream": true
+        },
+        "speed": "fast",
+        "strengths": [
+          "chat",
+          "summarization",
+          "extraction",
+          "polling"
+        ],
+        "privacy": "hosted",
+        "max_concurrency": 2,
+        "capability_class": "lite",
+        "note": "auto-discovered 2026-12-15"
+      },
+      {
+        "name": "models/gemini-4-argon",
+        "tier": "free",
+        "family": "gemini-flash",
+        "in": 1048576,
+        "out": 32768,
+        "context": 1048576,
+        "capabilities": {
+          "text": true,
+          "vision": true,
+          "tools": true,
+          "json": true,
+          "stream": true
+        },
+        "speed": "balanced",
+        "strengths": [
+          "chat",
+          "code",
+          "reasoning"
+        ],
+        "privacy": "hosted",
+        "max_concurrency": 2,
+        "capability_class": "standard",
+        "note": "auto-discovered 2026-12-15"
       }
     ],
     "retired": [
@@ -583,277 +684,54 @@
     ]
   },
   "lmstudio-cloud": {
-    "models": [
+    "models": [],
+    "note": "Available on self and linked LAN devices per scan. Invoke via Bionic sessions (session-control skill), then record with 'router.py log'.",
+    "retired": [
       {
         "id": "cloud:deepseek-ai/DeepSeek-V4.1-Flash",
-        "tier": "paid",
-        "family": "lmstudio-cloud",
-        "note": "use freely; reasoning off/high/xhigh",
-        "context": 131072,
-        "capabilities": {
-          "text": true,
-          "vision": false,
-          "tools": true,
-          "json": false,
-          "stream": true
-        },
-        "speed": "balanced",
-        "strengths": [
-          "code",
-          "reasoning",
-          "research",
-          "tools"
-        ],
-        "privacy": "cloud",
-        "max_concurrency": 2,
-        "capability_class": "strong",
-        "api_model": "deepseek-ai/DeepSeek-V4.1-Flash"
+        "removed": "2026-12-15"
       },
       {
         "id": "cloud:deepseek-ai/DeepSeek-V4-Flash-0731",
-        "tier": "paid",
-        "family": "lmstudio-cloud",
-        "context": 131072,
-        "capabilities": {
-          "text": true,
-          "vision": false,
-          "tools": true,
-          "json": false,
-          "stream": true
-        },
-        "speed": "balanced",
-        "strengths": [
-          "code",
-          "reasoning",
-          "research",
-          "tools"
-        ],
-        "privacy": "cloud",
-        "max_concurrency": 2,
-        "capability_class": "strong",
-        "api_model": "deepseek-ai/DeepSeek-V4-Flash-0731"
+        "removed": "2026-12-15"
       },
       {
         "id": "cloud:deepseek-ai/DeepSeek-V4-Pro",
-        "tier": "paid",
-        "family": "lmstudio-cloud",
-        "note": "use freely per directive",
-        "context": 131072,
-        "capabilities": {
-          "text": true,
-          "vision": false,
-          "tools": true,
-          "json": false,
-          "stream": true
-        },
-        "speed": "balanced",
-        "strengths": [
-          "code",
-          "reasoning",
-          "research",
-          "tools"
-        ],
-        "privacy": "cloud",
-        "max_concurrency": 2,
-        "capability_class": "strong",
-        "api_model": "deepseek-ai/DeepSeek-V4-Pro"
+        "removed": "2026-12-15"
       },
       {
         "id": "cloud:zai-org/GLM-5.2",
-        "tier": "paid",
-        "family": "lmstudio-cloud",
-        "context": 131072,
-        "capabilities": {
-          "text": true,
-          "vision": false,
-          "tools": true,
-          "json": false,
-          "stream": true
-        },
-        "speed": "balanced",
-        "strengths": [
-          "code",
-          "reasoning",
-          "research",
-          "tools"
-        ],
-        "privacy": "cloud",
-        "max_concurrency": 2,
-        "capability_class": "strong",
-        "api_model": "zai-org/GLM-5.2"
+        "removed": "2026-12-15"
       },
       {
         "id": "cloud:zai-org/GLM-5.3",
-        "tier": "paid",
-        "family": "lmstudio-cloud",
-        "context": 131072,
-        "capabilities": {
-          "text": true,
-          "vision": false,
-          "tools": true,
-          "json": false,
-          "stream": true
-        },
-        "speed": "balanced",
-        "strengths": [
-          "code",
-          "reasoning",
-          "research",
-          "tools"
-        ],
-        "privacy": "cloud",
-        "max_concurrency": 2,
-        "capability_class": "strong",
-        "api_model": "zai-org/GLM-5.3"
+        "removed": "2026-12-15"
       },
       {
         "id": "cloud:zai-org/GLM-5.3-Flash",
-        "tier": "paid",
-        "family": "lmstudio-cloud",
-        "note": "fast cloud option",
-        "context": 131072,
-        "capabilities": {
-          "text": true,
-          "vision": false,
-          "tools": true,
-          "json": false,
-          "stream": true
-        },
-        "speed": "balanced",
-        "strengths": [
-          "code",
-          "reasoning",
-          "research",
-          "tools"
-        ],
-        "privacy": "cloud",
-        "max_concurrency": 2,
-        "capability_class": "strong",
-        "api_model": "zai-org/GLM-5.3-Flash"
+        "removed": "2026-12-15"
       },
       {
         "id": "cloud:zai-org/GLM-5.4",
-        "tier": "paid",
-        "family": "lmstudio-cloud",
-        "context": 131072,
-        "capabilities": {
-          "text": true,
-          "vision": false,
-          "tools": true,
-          "json": false,
-          "stream": true
-        },
-        "speed": "balanced",
-        "strengths": [
-          "code",
-          "reasoning",
-          "research",
-          "tools"
-        ],
-        "privacy": "cloud",
-        "max_concurrency": 2,
-        "capability_class": "strong",
-        "api_model": "zai-org/GLM-5.4"
+        "removed": "2026-12-15"
       },
       {
         "id": "cloud:moonshotai/Kimi-K3",
-        "tier": "paid",
-        "family": "lmstudio-cloud",
-        "context": 131072,
-        "capabilities": {
-          "text": true,
-          "vision": false,
-          "tools": true,
-          "json": false,
-          "stream": true
-        },
-        "speed": "balanced",
-        "strengths": [
-          "code",
-          "reasoning",
-          "research",
-          "tools"
-        ],
-        "privacy": "cloud",
-        "max_concurrency": 2,
-        "capability_class": "strong",
-        "api_model": "moonshotai/Kimi-K3"
+        "removed": "2026-12-15"
       },
       {
         "id": "cloud:moonshotai/Kimi-K3.1-Pro",
-        "tier": "paid",
-        "family": "lmstudio-cloud",
-        "note": "use freely per directive",
-        "context": 131072,
-        "capabilities": {
-          "text": true,
-          "vision": false,
-          "tools": true,
-          "json": false,
-          "stream": true
-        },
-        "speed": "balanced",
-        "strengths": [
-          "code",
-          "reasoning",
-          "research",
-          "tools"
-        ],
-        "privacy": "cloud",
-        "max_concurrency": 2,
-        "capability_class": "strong",
-        "api_model": "moonshotai/Kimi-K3.1-Pro"
+        "removed": "2026-12-15"
       },
       {
         "id": "cloud:meta-models/muse-spark-open",
-        "tier": "paid",
-        "family": "lmstudio-cloud",
-        "context": 131072,
-        "capabilities": {
-          "text": true,
-          "vision": false,
-          "tools": true,
-          "json": false,
-          "stream": true
-        },
-        "speed": "balanced",
-        "strengths": [
-          "code",
-          "reasoning",
-          "research",
-          "tools"
-        ],
-        "privacy": "cloud",
-        "max_concurrency": 2,
-        "capability_class": "strong",
-        "api_model": "meta-models/muse-spark-open"
+        "removed": "2026-12-15"
       },
       {
         "id": "cloud:reflection/Beam-1.0",
-        "tier": "paid",
-        "family": "lmstudio-cloud",
-        "context": 131072,
-        "capabilities": {
-          "text": true,
-          "vision": false,
-          "tools": true,
-          "json": false,
-          "stream": true
-        },
-        "speed": "balanced",
-        "strengths": [
-          "code",
-          "reasoning",
-          "research",
-          "tools"
-        ],
-        "privacy": "cloud",
-        "max_concurrency": 2,
-        "capability_class": "strong",
-        "api_model": "reflection/Beam-1.0"
+        "removed": "2026-12-15"
       }
-    ],
-    "note": "Available on self and linked LAN devices per scan. Invoke via Bionic sessions (session-control skill), then record with 'router.py log'."
+    ]
   },
   "lmstudio-local": {
     "models": [
