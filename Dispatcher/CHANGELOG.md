@@ -3,6 +3,21 @@
 All notable changes to the BionicMetal dispatcher core are documented here.
 Versioning: SemVer, maintained independently from the BionicMetal app.
 
+## v0.5.6 — 2026-12-15
+### Fixed
+- Dispatch no longer selects LM Studio models when the local server is not
+  answering: one cached `/v1/models` probe per run marks them
+  "LM Studio offline" and the waterfall continues (live: primary moves to
+  gemini-3.1-flash-lite with gemma fallbacks while LM Studio is down).
+- App-side failover (0.28.6): router `local:` ids embed the indexed model path
+  while the catalog keys models by modelKey, so the local pick never matched
+  and the app silently fell back to the old Gemini model even when it was
+  token-exhausted. Local ids now resolve to a usable LM Studio model id, and a
+  dispatcher pick that fails before producing text is retried once with the
+  dispatcher's next candidate.
+- New selftest `--dispatch-catalog-test` covers router-id resolution
+  (path ids, device-prefixed ids, modelKey ids, gemini ids).
+
 ## v0.5.5 — 2026-12-15
 ### Changed
 - Quota warnings are short and human: daily exhaustion now reads

@@ -1843,6 +1843,26 @@ def _registry_model(reg, selector):
     return None, None
 
 
+_LMS_REACH_CACHE = {"at": 0.0, "ok": None}
+
+
+def _lmstudio_reachable(timeout=1.2):
+    """Is the LM Studio server answering? Cached briefly per process so one
+    dispatch run costs at most one probe."""
+    now = time.time()
+    if (_LMS_REACH_CACHE["ok"] is not None
+            and now - _LMS_REACH_CACHE["at"] < 5):
+        return _LMS_REACH_CACHE["ok"]
+    try:
+        req = urllib.request.Request(_lmstudio_base() + "/models")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            ok = 200 <= resp.status < 300
+    except Exception:  # noqa: BLE001 - offline is the expected miss
+        ok = False
+    _LMS_REACH_CACHE.update(at=now, ok=ok)
+    return ok
+
+
 def _lmstudio_base():
     env = os.environ.get("LMSTUDIO_BASE_URL")
     if env:
@@ -2492,6 +2512,10 @@ def cmd_dispatch(args):
                         (tpd and int(df.get("input_tokens", 0)) >= tpd):
                     rejected[ident] = "daily budget exhausted"
                     continue
+            elif provider in ("lmstudio-local", "lmstudio-cloud") \
+                    and not _lmstudio_reachable():
+                rejected[ident] = "LM Studio offline"
+                continue
             execution = "router-call" if provider == "gemini" else "openai-call"
             router_callable = execution == "router-call"
             queue_executable = True
