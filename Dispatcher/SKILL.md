@@ -285,6 +285,9 @@ BionicMetal must use `RouterClient.swift`, which launches this CLI with `MODEL_R
 - `refresh --probe --update-registry [--assist-model auto]` reconciles the Gemini
   catalog (see CHANGELOG v0.4.1). `refresh --probe-cloud --update-registry` checks
   every `lmstudio-cloud` entry with a 1-token call and retires stale IDs.
+- Security: open-network endpoints must be https (loopback may use http);
+  key-bearing requests never follow redirects, so a token cannot be bounced
+  to another host.
 - `probe-open-net [--update-registry]` probes OpenAI-compatible public endpoints
   from `registry.open_networks.endpoints` with a single free `/models` GET (no
   generation, no tokens). Endpoints whose catalog is readable but cannot be used
