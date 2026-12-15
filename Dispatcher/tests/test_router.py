@@ -1,0 +1,721 @@
+"""Regression tests for the model-router P0 hardening.
+
+Run: python3 -m unittest discover -s tests -v
+"""
+
+import http.server
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+class StubServer:
+    def __init__(self, mode="call"):
+        self.mode = mode
+        self.count = 0
+        self.last_body = b""
+        self.max_tokens_seen = []
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                outer.count += 1
+                raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                outer.last_body = raw
+                try:
+                    outer.max_tokens_seen.append(
+                        json.loads(raw).get("max_tokens"))
+                except ValueError:
+                    outer.max_tokens_seen.append(None)
+                if outer.mode == "fail_once" and outer.count == 1:
+                    body = b'{"error":{"message":"temporary failure"}}'
+                    self.send_response(500)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if outer.mode == "openai":
+                    body = json.dumps({
+                        "model": "stub-openai",
+                        "choices": [{"message": {"role": "assistant",
+                                                 "content": "openai-ok"},
+                                     "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 11, "completion_tokens": 3},
+                    }).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if outer.mode == "openai_empty":
+                    body = json.dumps({
+                        "model": "stub-openai",
+                        "choices": [{"message": {"role": "assistant",
+                                                 "content": ""},
+                                     "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 11, "completion_tokens": 0},
+                    }).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if outer.mode == "openai_truncated_then_ok":
+                    truncated = outer.count == 1
+                    body = json.dumps({
+                        "model": "stub-openai",
+                        "choices": [{"message": {"role": "assistant",
+                                                 "content": ""},
+                                     "finish_reason": ("length" if truncated
+                                                       else "stop")}],
+                        "usage": {"prompt_tokens": 11, "completion_tokens": 40},
+                    }).encode()
+                    if not truncated:
+                        body = json.dumps({
+                            "model": "stub-openai",
+                            "choices": [{"message": {"role": "assistant",
+                                                     "content": "retried-ok"},
+                                         "finish_reason": "stop"}],
+                            "usage": {"prompt_tokens": 11, "completion_tokens": 3},
+                        }).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if outer.mode == "stream":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    for obj in [
+                        {"candidates": [{"content": {"parts": [{"text": "Hello "}]}}]},
+                        {"candidates": [{"content": {"parts": [{"text": "world"}]},
+                                          "finishReason": "STOP"}],
+                         "usageMetadata": {"promptTokenCount": 12,
+                                           "candidatesTokenCount": 2},
+                         "modelVersion": "gemini-3.5-flash-lite"},
+                    ]:
+                        self.wfile.write(("data: " + json.dumps(obj) + "\n\n").encode())
+                        self.wfile.flush()
+                    return
+                time.sleep(0.6)
+                body = json.dumps({
+                    "candidates": [{"content": {"parts": [{"text": "stub-reply"}]},
+                                     "finishReason": "STOP"}],
+                    "usageMetadata": {"promptTokenCount": 10,
+                                      "candidatesTokenCount": 2},
+                    "modelVersion": "gemini-3.5-flash-lite",
+                }).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        self.httpd = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *args):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+class RouterTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="router-test-")
+        self.router = os.path.join(self.tmp, "router.py")
+        self.registry = os.path.join(self.tmp, "registry.json")
+        shutil.copy(os.path.join(ROOT, "router.py"), self.router)
+        shutil.copy(os.path.join(ROOT, "registry.json"), self.registry)
+        with open(os.path.join(self.tmp, "config.json"), "w") as f:
+            json.dump({"api_key": "dummy"}, f)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def set_api_base(self, port):
+        with open(self.router) as f:
+            text = f.read()
+        text = text.replace(
+            'API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"',
+            'API_BASE = "http://127.0.0.1:%d/v1beta/models"' % port)
+        with open(self.router, "w") as f:
+            f.write(text)
+
+    def set_registry(self, **changes):
+        with open(self.registry) as f:
+            data = json.load(f)
+        data.update(changes)
+        with open(self.registry, "w") as f:
+            json.dump(data, f, indent=2)
+
+    def run_router(self, *args, timeout=30, env=None):
+        run_env = os.environ.copy()
+        if env:
+            run_env.update(env)
+        return subprocess.run(
+            [sys.executable, self.router] + list(args),
+            cwd=self.tmp, capture_output=True, text=True, timeout=timeout,
+            env=run_env)
+
+    def test_unknown_model_exits_6(self):
+        p = self.run_router("call", "--model", "models/gemini-3.9-ultra",
+                            "--prompt", "hi")
+        self.assertEqual(p.returncode, 6, p.stderr)
+        self.assertEqual(json.loads(p.stderr)["error"], "unknown_model")
+
+    def test_corrupt_state_fails_closed(self):
+        os.makedirs(os.path.join(self.tmp, "state"), exist_ok=True)
+        with open(os.path.join(self.tmp, "state", "usage.json"), "w") as f:
+            f.write("not json")
+        p = self.run_router("call", "--model", "models/gemini-flash-lite-latest",
+                            "--prompt", "hi")
+        self.assertEqual(p.returncode, 6, p.stderr)
+        self.assertEqual(json.loads(p.stderr)["error"], "state_corrupt")
+
+    def test_idempotency_single_flight(self):
+        with StubServer() as server:
+            self.set_api_base(server.port)
+            base = [sys.executable, self.router, "call", "--model",
+                    "models/gemini-2.5-flash", "--prompt", "same",
+                    "--idempotency-key", "K"]
+            a = subprocess.Popen(base, cwd=self.tmp, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True)
+            time.sleep(0.15)
+            b = subprocess.run(base, cwd=self.tmp, capture_output=True,
+                               text=True, timeout=30)
+            out_a, err_a = a.communicate(timeout=30)
+            self.assertEqual(a.returncode, 0, err_a)
+            self.assertEqual(b.returncode, 7, b.stderr)
+            self.assertEqual(server.count, 1)
+            self.assertEqual(json.loads(b.stderr)["error"], "idempotency")
+
+    def test_idempotency_wait_replays(self):
+        with StubServer() as server:
+            self.set_api_base(server.port)
+            first = subprocess.Popen(
+                [sys.executable, self.router, "call", "--model",
+                 "models/gemini-2.5-flash", "--prompt", "same",
+                 "--idempotency-key", "W", "--json"],
+                cwd=self.tmp, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True)
+            time.sleep(0.15)
+            second = self.run_router("call", "--model", "models/gemini-2.5-flash",
+                                     "--prompt", "same", "--idempotency-key", "W",
+                                     "--wait", "--json")
+            first.communicate(timeout=30)
+            self.assertEqual(second.returncode, 0, second.stderr)
+            payload = json.loads(second.stdout)
+            self.assertTrue(payload["cached"])
+            self.assertEqual(server.count, 1)
+
+    def test_429_classifier(self):
+        spec = importlib.util.spec_from_file_location("router_mod", self.router)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        daily = '{"error":{"message":"quota per_day exceeded"}}'
+        tpm = '{"error":{"message":"free_tier input_token_count retry in 9s"}}'
+        self.assertEqual(mod._classify_http(429, daily), "definite")
+        self.assertEqual(mod._classify_http(429, tpm), "transient")
+        self.assertEqual(mod._classify_http(429, '{"error":{"message":"slow"}}'),
+                         "definite")
+        self.assertEqual(mod._classify_http(429, '{"error":{"message":"slow"}}',
+                                            retry_after="5"), "transient")
+
+    def test_log_provider_and_unknown_model(self):
+        p = self.run_router("log", "--family", "gemini-flash",
+                            "--tokens-in", "1000000", "--tokens-out", "0",
+                            "--json")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        payload = json.loads(p.stdout)
+        self.assertEqual(payload["provider"], "gemini")
+        self.assertAlmostEqual(payload["notional_usd"], 0.75, places=4)
+        bad = self.run_router("log", "--model", "Kimi-K3.1-Pro",
+                              "--tokens-in", "1")
+        self.assertEqual(bad.returncode, 6, bad.stderr)
+
+    def test_tpm_refusal(self):
+        with open(self.registry) as f:
+            data = json.load(f)
+        data["quota_limits"]["gemini-flash-lite"]["tpm_input"] = 100
+        with open(self.registry, "w") as f:
+            json.dump(data, f, indent=2)
+        p = self.run_router("call", "--model", "models/gemini-flash-lite-latest",
+                            "--prompt", "x" * 1000)
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertIn("input-token quota", p.stderr)
+
+    def test_duplicate_announce_blocks(self):
+        first = self.run_router("announce", "--event", "start",
+                                "--task", "dup", "--workspace", "A")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        second = self.run_router("announce", "--event", "start",
+                                 "--task", "dup", "--workspace", "B")
+        self.assertEqual(second.returncode, 3, second.stderr)
+        forced = self.run_router("announce", "--event", "start",
+                                 "--task", "dup", "--workspace", "B", "--force")
+        self.assertEqual(forced.returncode, 0, forced.stderr)
+
+    def test_http_path_guard(self):
+        bad = self.run_router("http", "--path", "https://evil.example/x")
+        self.assertEqual(bad.returncode, 6, bad.stderr)
+        self.assertEqual(json.loads(bad.stderr)["error"], "path")
+
+
+
+    def test_queue_fallback_rotation(self):
+        with StubServer(mode="fail_once") as server:
+            self.set_api_base(server.port)
+            p = self.run_router("queue", "submit", "--model",
+                                "models/gemini-flash-lite-latest",
+                                "--fallback-models", "models/gemini-2.5-flash",
+                                "--prompt", "fallback test", "--no-start",
+                                "--retry-backoff", "0.2", "--max-attempts", "3",
+                                "--json")
+            self.assertEqual(p.returncode, 0, p.stderr)
+            job_id = json.loads(p.stdout)["id"]
+            run = self.run_router("queue", "run", "--workers", "1",
+                                  "--idle-timeout", "2", timeout=60)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            got = self.run_router("queue", "get", "--id", job_id, "--json")
+            payload = json.loads(got.stdout)
+            self.assertEqual(payload["status"], "succeeded", payload.get("error"))
+            self.assertEqual(payload["model"], "models/gemini-2.5-flash")
+            self.assertEqual(server.count, 2)
+
+    def test_queue_submit_run_two_workers(self):
+        with StubServer() as server:
+            self.set_api_base(server.port)
+            ids = []
+            for prompt in ("one", "two"):
+                p = self.run_router("queue", "submit", "--model",
+                                    "models/gemini-flash-lite-latest",
+                                    "--prompt", prompt, "--no-start", "--json")
+                self.assertEqual(p.returncode, 0, p.stderr)
+                ids.append(json.loads(p.stdout)["id"])
+            run = self.run_router("queue", "run", "--workers", "2",
+                                  "--idle-timeout", "2", timeout=60)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            for job_id in ids:
+                got = self.run_router("queue", "get", "--id", job_id, "--json")
+                payload = json.loads(got.stdout)
+                self.assertEqual(payload["status"], "succeeded", payload.get("error"))
+            self.assertEqual(server.count, 2)
+
+    def test_queue_idempotency_dedupe(self):
+        first = self.run_router("queue", "submit", "--model",
+                                "models/gemini-flash-lite-latest",
+                                "--prompt", "same", "--no-start", "--json",
+                                "--idempotency-key", "QK")
+        second = self.run_router("queue", "submit", "--model",
+                                 "models/gemini-flash-lite-latest",
+                                 "--prompt", "same", "--no-start", "--json",
+                                 "--idempotency-key", "QK")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(json.loads(first.stdout)["id"],
+                         json.loads(second.stdout)["id"])
+        self.assertTrue(json.loads(second.stdout)["deduplicated"])
+
+    def test_queue_cancel_and_retry(self):
+        submitted = self.run_router("queue", "submit", "--model",
+                                    "models/gemini-flash-lite-latest",
+                                    "--prompt", "cancel me", "--no-start", "--json")
+        job_id = json.loads(submitted.stdout)["id"]
+        cancel = self.run_router("queue", "cancel", "--id", job_id)
+        self.assertEqual(cancel.returncode, 0, cancel.stderr)
+        got = self.run_router("queue", "get", "--id", job_id, "--json")
+        self.assertEqual(json.loads(got.stdout)["status"], "cancelled")
+        retry = self.run_router("queue", "retry", "--id", job_id, "--no-start")
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        got = self.run_router("queue", "get", "--id", job_id, "--json")
+        self.assertEqual(json.loads(got.stdout)["status"], "queued")
+
+    def test_queue_rejects_unknown_model(self):
+        p = self.run_router("queue", "submit", "--model", "unknown-model",
+                            "--prompt", "x", "--no-start")
+        self.assertEqual(p.returncode, 6, p.stderr)
+
+
+
+    def test_log_session_usage_estimate(self):
+        import sqlite3
+        projects = os.path.join(self.tmp, "bionic-projects")
+        project = os.path.join(projects, "proj-1")
+        os.makedirs(os.path.join(project, ".internal"))
+        with open(os.path.join(project, "project.json"), "w") as f:
+            json.dump({"name": "TestProject"}, f)
+        db = os.path.join(project, ".internal", "ng-sessions.sqlite")
+        conn = sqlite3.connect(db)
+        conn.execute("create table sessions (session_id text primary key, session_name text, committed_head_entry_id text, session_json text, updated_timestamp integer)")
+        conn.execute("create table chat_entries (id text primary key, previous_id text, entry_json text)")
+        user = {"message": {"role": "user", "parts": [{"type": "text", "text": "u" * 400}]}}
+        assistant = {"message": {"role": "assistant", "parts": [{"type": "text", "text": "a" * 800}]}}
+        conn.execute("insert into chat_entries values (?,?,?)", ("e1", None, json.dumps(user)))
+        conn.execute("insert into chat_entries values (?,?,?)", ("e2", "e1", json.dumps(assistant)))
+        conn.execute("insert into sessions values (?,?,?,?,?)", ("abcd1234", "Commodore", "e2", "{}", 1))
+        conn.commit(); conn.close()
+        p = self.run_router("log", "--session", "TestProject/abcd1234",
+                            "--model", "cloud:test", "--json",
+                            env={"BIONIC_PROJECTS_DIR": projects})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        payload = json.loads(p.stdout)
+        self.assertEqual(payload["tokens_in"], 100)
+        self.assertEqual(payload["tokens_out"], 200)
+        self.assertTrue(payload["session"]["estimated"])
+
+
+    def test_feedback_task_class_scoping(self):
+        model = "models/gemini-flash-lite-latest"
+        p = self.run_router("feedback", "--model", model,
+                            "--success", "false", "--quality", "2",
+                            "--task-class", "code")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        p = self.run_router("quality", "--json")
+        payload = json.loads(p.stdout)
+        row = payload["gemini-flash-lite-latest"]
+        self.assertIn("code", row["by_task_class"])
+        self.assertEqual(row["by_task_class"]["code"]["avg_quality"], 2.0)
+
+
+    def test_interact_gemini_events_and_inbox(self):
+        with StubServer() as server:
+            self.set_api_base(server.port)
+            p = self.run_router("interact", "--task", "async gemini task",
+                                "--model", "models/gemini-flash-lite-latest",
+                                "--no-start", "--workspace", "AsyncWS")
+            self.assertEqual(p.returncode, 0, p.stderr)
+            payload = json.loads(p.stdout)
+            job_id = payload["interaction_id"]
+            run = self.run_router("queue", "run", "--workers", "1",
+                                  "--idle-timeout", "2", timeout=60)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            updates = self.run_router("queue", "updates", "--id", job_id, "--json")
+            events = json.loads(updates.stdout)["events"]
+            self.assertGreaterEqual(len(events), 2)
+            inbox = self.run_router("queue", "inbox", "--workspace", "AsyncWS",
+                                    "--json")
+            rows = json.loads(inbox.stdout)["notifications"]
+            self.assertTrue(any(r["job_id"] == job_id and r["state"] == "succeeded"
+                                for r in rows))
+
+    def test_interact_lmstudio_openai_adapter(self):
+        with StubServer(mode="openai") as server:
+            p = self.run_router(
+                "interact", "--task", "async cloud task",
+                "--model", "cloud:deepseek-ai/DeepSeek-V4-Flash-0731",
+                "--no-start", "--workspace", "AsyncCloud",
+                env={"LMSTUDIO_BASE_URL": "http://127.0.0.1:%d/v1" % server.port})
+            self.assertEqual(p.returncode, 0, p.stderr)
+            job_id = json.loads(p.stdout)["interaction_id"]
+            run = self.run_router("queue", "run", "--workers", "1",
+                                  "--idle-timeout", "2", timeout=60,
+                                  env={"LMSTUDIO_BASE_URL": "http://127.0.0.1:%d/v1" % server.port})
+            self.assertEqual(run.returncode, 0, run.stderr)
+            got = self.run_router("queue", "get", "--id", job_id, "--json")
+            payload = json.loads(got.stdout)
+            self.assertEqual(payload["status"], "succeeded", payload.get("error"))
+            self.assertEqual(payload["result"]["reply"], "openai-ok")
+            self.assertEqual(payload["provider"], "lmstudio-cloud")
+
+    def test_openai_truncated_reasoning_recovers_with_larger_budget(self):
+        """A reasoning model that truncates before emitting content should be
+        retried once with a wider token budget instead of failing outright."""
+        with StubServer(mode="openai_truncated_then_ok") as server:
+            env = {"LMSTUDIO_BASE_URL": "http://127.0.0.1:%d/v1" % server.port}
+            p = self.run_router("openai-call", "--model",
+                                "cloud:deepseek-ai/DeepSeek-V4-Flash-0731",
+                                "--prompt", "hi", "--max-output-tokens", "40",
+                                "--json", env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            payload = json.loads(p.stdout)
+            self.assertEqual(payload["reply"], "retried-ok")
+            self.assertEqual(len(server.max_tokens_seen), 2)
+            self.assertGreater(server.max_tokens_seen[1],
+                               server.max_tokens_seen[0])
+
+    def test_openai_empty_content_fails_retryably(self):
+        """Zero-length content must not be reported as a successful call."""
+        with StubServer(mode="openai_empty") as server:
+            env = {"LMSTUDIO_BASE_URL": "http://127.0.0.1:%d/v1" % server.port}
+            p = self.run_router("openai-call", "--model",
+                                "cloud:deepseek-ai/DeepSeek-V4-Flash-0731",
+                                "--prompt", "hi", "--json", env=env)
+            self.assertEqual(p.returncode, 1, p.stderr)
+            self.assertEqual(json.loads(p.stderr)["error"], "empty_reply")
+
+    def test_queue_empty_reply_is_failed_not_succeeded(self):
+        """The queue must surface a silent provider as a failure so the issuing
+        model is never told an empty answer succeeded."""
+        with StubServer(mode="openai_empty") as server:
+            env = {"LMSTUDIO_BASE_URL": "http://127.0.0.1:%d/v1" % server.port}
+            p = self.run_router(
+                "interact", "--task", "async cloud task",
+                "--model", "cloud:deepseek-ai/DeepSeek-V4-Flash-0731",
+                "--max-attempts", "1", "--no-start",
+                "--workspace", "AsyncEmpty", env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            payload = json.loads(p.stdout)
+            self.assertEqual(payload["status"], payload["state"])
+            job_id = payload["interaction_id"]
+            run = self.run_router("queue", "run", "--workers", "1",
+                                  "--idle-timeout", "2", timeout=120, env=env)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            got = json.loads(self.run_router("queue", "get", "--id", job_id,
+                                             "--json").stdout)
+            self.assertEqual(got["status"], "failed", got)
+            self.assertIn("empty_reply", got["error"])
+
+    def test_interact_accepts_json_flag(self):
+        """RouterClient.interact always passes --json, so the parser must accept
+        it. Without this the Swift API failed with 'unrecognized arguments'."""
+        p = self.run_router("interact", "--task", "contract check",
+                            "--no-start", "--json", "--workspace", "ContractWS")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(json.loads(p.stdout)["interaction_id"])
+
+    def test_queue_records_fitness_automatically(self):
+        """The queue is the sensor: a finished job must write observed outcomes
+        without anyone calling `feedback`."""
+        with StubServer(mode="openai") as server:
+            env = {"LMSTUDIO_BASE_URL": "http://127.0.0.1:%d/v1" % server.port}
+            p = self.run_router("interact", "--task", "summarize this text",
+                                "--prompt", "summarize this text",
+                                "--model", "cloud:deepseek-ai/DeepSeek-V4-Flash-0731",
+                                "--max-attempts", "1", "--no-start",
+                                "--workspace", "FitWS", env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.run_router("queue", "run", "--workers", "1", "--idle-timeout", "2",
+                            timeout=90, env=env)
+            path = os.path.join(self.tmp, "state", "fitness.json")
+            self.assertTrue(os.path.exists(path), "queue wrote no fitness record")
+            with open(path) as f:
+                data = json.load(f)
+            entry = data["models"]["cloud:deepseek-ai/DeepSeek-V4-Flash-0731"]
+            agg = entry["classes"]["summarization"]
+            self.assertEqual(agg["n"], 1, entry)
+            self.assertEqual(agg["ok"], 1, entry)
+            self.assertFalse(entry["events"][-1]["empty"])
+            self.assertIsNotNone(entry["events"][-1]["latency_s"])
+
+    def test_failed_job_records_failure(self):
+        """A rejected provider must count against the model, not be forgotten."""
+        with StubServer(mode="openai_empty") as server:
+            env = {"LMSTUDIO_BASE_URL": "http://127.0.0.1:%d/v1" % server.port}
+            p = self.run_router("interact", "--task", "write a Swift function",
+                                "--model", "cloud:deepseek-ai/DeepSeek-V4-Flash-0731",
+                                "--max-attempts", "1", "--no-start",
+                                "--workspace", "FitFail", env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.run_router("queue", "run", "--workers", "1", "--idle-timeout", "2",
+                            timeout=90, env=env)
+            with open(os.path.join(self.tmp, "state", "fitness.json")) as f:
+                data = json.load(f)
+            agg = data["models"]["cloud:deepseek-ai/DeepSeek-V4-Flash-0731"]["classes"]["code"]
+            self.assertEqual(agg["n"], 1, agg)
+            self.assertEqual(agg["ok"], 0, agg)
+
+    def test_dispatch_exposes_observed_fitness_and_load(self):
+        """Every candidate must carry what the dispatcher has observed about it
+        and how queued it is — selection has to be explainable."""
+        d = json.loads(self.run_router(
+            "dispatch", "--task", "summarize this document",
+            "--policy", "balanced", "--json").stdout)
+        cands = [d["primary"]] + d.get("fallbacks", [])
+        self.assertTrue(cands)
+        for cand in cands:
+            self.assertIn("observed", cand)
+            self.assertIn("queue_load", cand)
+            for key in ("n", "success", "empty_rate", "truncation_rate"):
+                self.assertIn(key, cand["observed"])
+
+    def test_policy_profile_and_capability_filter(self):
+        p = self.run_router("dispatch", "--task",
+                            "write a Swift function and tests",
+                            "--policy", "best_quality", "--json")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        payload = json.loads(p.stdout)
+        self.assertEqual(payload["policy"], "best_quality")
+        self.assertEqual(payload["profile"]["task_class"], "code")
+        self.assertIn("primary", payload)
+        tools = self.run_router("dispatch", "--task", "use a tool to fetch data",
+                                "--needs", "tools", "--policy", "best_quality",
+                                "--json")
+        self.assertEqual(tools.returncode, 0, tools.stderr)
+        payload = json.loads(tools.stdout)
+        self.assertTrue(payload["primary"]["strengths"])  # structured capability record
+
+    def test_circuit_breaker_excludes_failing_model(self):
+        model = "models/gemini-flash-lite-latest"
+        for _ in range(4):
+            p = self.run_router("feedback", "--model", model,
+                                "--success", "false", "--quality", "1")
+            self.assertEqual(p.returncode, 0, p.stderr)
+        p = self.run_router("dispatch", "--task", "summarize a document",
+                            "--policy", "balanced", "--json")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        payload = json.loads(p.stdout)
+        chosen = [payload["primary"]["model"]] + [f["model"] for f in payload["fallbacks"]]
+        self.assertNotIn(model, chosen)
+        with open(os.path.join(self.tmp, "state", "circuits.json")) as f:
+            circuits = json.load(f)
+        self.assertIn(model.replace("models/", ""), circuits["models"])
+
+    def test_private_only_policy(self):
+        p = self.run_router("dispatch", "--task", "private local analysis",
+                            "--policy", "private", "--json")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        payload = json.loads(p.stdout)
+        self.assertEqual(payload["primary"]["privacy"], "local")
+
+    def test_json_contracts(self):
+        status = self.run_router("status", "--json")
+        self.assertEqual(status.returncode, 0, status.stderr)
+        self.assertEqual(json.loads(status.stdout)["schema"], 1)
+        cost = self.run_router("cost", "--json")
+        self.assertEqual(json.loads(cost.stdout)["schema"], 1)
+        optimize = self.run_router("optimize", "--json")
+        self.assertEqual(json.loads(optimize.stdout)["schema"], 1)
+        announce = self.run_router("announce", "--event", "start",
+                                   "--task", "json", "--json")
+        self.assertTrue(json.loads(announce.stdout)["task_id"])
+
+    def test_stream_reconciles_alias(self):
+        with StubServer(mode="stream") as server:
+            self.set_api_base(server.port)
+            p = self.run_router("stream", "--model", "models/gemini-2.5-flash",
+                                "--prompt", "hi")
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("Hello", p.stdout)
+            with open(os.path.join(self.tmp, "state", "usage.json")) as f:
+                usage = json.load(f)
+            families = list(usage["days"].values())[0]["families"]
+            self.assertEqual(families["gemini-flash-lite"]["requests"], 1)
+            self.assertEqual(families.get("gemini-flash", {}).get("requests", 0), 0)
+
+
+class DevicePolicyTest(unittest.TestCase):
+    """Local device policy merge: the machine-local BionicMetal policy file
+    (shared with the app) adds exclusion rules on top of registry defaults,
+    and no tracked file may hardcode a deployment's device names."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="router-policy-test-")
+        self.router = os.path.join(self.tmp, "router.py")
+        shutil.copy(os.path.join(ROOT, "router.py"), self.router)
+        shutil.copy(os.path.join(ROOT, "registry.json"),
+                    os.path.join(self.tmp, "registry.json"))
+        with open(os.path.join(self.tmp, "config.json"), "w") as f:
+            json.dump({"api_key": "dummy"}, f)
+        self.policy = os.path.join(self.tmp, "device-policy.json")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        os.environ.pop("BIONICMETAL_DEVICE_POLICY", None)
+
+    def use_policy(self, data=None, raw=None):
+        os.environ["BIONICMETAL_DEVICE_POLICY"] = self.policy
+        if raw is not None:
+            with open(self.policy, "w") as f:
+                f.write(raw)
+        elif data is not None:
+            with open(self.policy, "w") as f:
+                json.dump(data, f)
+
+    def run_router(self, *args):
+        return subprocess.run(
+            [sys.executable, self.router] + list(args),
+            cwd=self.tmp, capture_output=True, text=True, timeout=30)
+
+    def local_rows(self):
+        p = self.run_router("list", "--json")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        rows = json.loads(p.stdout)
+        out = []
+        for r in rows:
+            if r["provider"] != "lmstudio-local":
+                continue
+            m = r["model"]
+            out.append({"model": m.get("name") or m.get("id"), "raw": m})
+        return out
+
+    def test_missing_local_policy_uses_registry_defaults(self):
+        # No policy file at all: registry defaults apply, nothing crashes.
+        self.assertFalse(os.path.exists(self.policy))
+        self.assertTrue(self.local_rows())
+
+    def test_identifier_exclusion_by_model_id(self):
+        rows = self.local_rows()
+        target = next(r for r in rows if r["model"].startswith("local:"))
+        segment = target["model"].split(":")[1]
+        self.use_policy({"version": 1,
+                         "excluded_devices": [{"identifier": segment,
+                                               "name_pattern": ""}],
+                         "peers": []})
+        remaining = {r["model"] for r in self.local_rows()}
+        self.assertNotIn(target["model"], remaining)
+        # At least one other free local model must remain selectable.
+        self.assertTrue(remaining, "identifier exclusion removed every local model")
+
+    def test_name_pattern_matches_case_insensitively(self):
+        rows = self.local_rows()
+        victim = next((r for r in rows if "nemotron" in r["model"].lower()), None)
+        self.assertIsNotNone(victim, "registry lost its nemotron fixture model")
+        self.use_policy({"version": 1,
+                         "excluded_devices": [{"identifier": "",
+                                               "name_pattern": "NEMOTRON"}],
+                         "peers": []})
+        remaining = {r["model"] for r in self.local_rows()}
+        self.assertNotIn(victim["model"], remaining)
+
+    def test_corrupt_local_policy_does_not_crash(self):
+        self.use_policy(raw="{ not json")
+        for args in (("list", "--json"), ("capabilities",),
+                     ("dispatch", "--task", "code")):
+            p = self.run_router(*args)
+            self.assertEqual(p.returncode, 0,
+                             "%s crashed on corrupt policy: %s" % (args, p.stderr))
+
+    def test_no_device_names_in_tracked_files(self):
+        listing = subprocess.run(["git", "-C", ROOT, "ls-files"],
+                                 capture_output=True, text=True, timeout=30)
+        self.assertEqual(listing.returncode, 0, listing.stderr)
+        offenders = []
+        for rel in listing.stdout.splitlines():
+            if rel == "tests/test_router.py":
+                continue  # this module names the forbidden strings itself
+            path = os.path.join(ROOT, rel)
+            try:
+                with open(path, encoding="utf-8", errors="ignore") as f:
+                    low = f.read().lower()
+            except OSError:
+                continue
+            if "testdevicea" in low or "testdeviceb" in low:
+                offenders.append(rel)
+        self.assertEqual(offenders, [],
+                         "tracked files still hardcode device names: %s" % offenders)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

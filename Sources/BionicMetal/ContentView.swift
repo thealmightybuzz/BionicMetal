@@ -704,7 +704,7 @@ private struct SettingsView: View {
                       ? "checkmark.circle.fill" : "exclamationmark.triangle")
                 Text(chat.geminiKeyAvailable
                      ? "Cloud provider: Gemini key detected"
-                     : "Cloud provider: set GEMINI_API_KEY (or model-router config)")
+                     : "Cloud provider: set GEMINI_API_KEY (or the dispatcher config in Application Support)")
             }
             .font(.caption)
             Divider()

@@ -1,4 +1,3 @@
-import BionicMetalDispatcherCore
 import Foundation
 
 /// Cached dispatcher capability prompt injected into model context whenever the

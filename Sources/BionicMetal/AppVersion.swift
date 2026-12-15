@@ -1,4 +1,3 @@
-import BionicMetalDispatcherCore
 import SwiftUI
 
 /// App build version, stamped into Info.plist from the repository VERSION file

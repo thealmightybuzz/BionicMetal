@@ -38,8 +38,16 @@ final class ToolRegistry: @unchecked Sendable {
     }
 
     /// OpenAI `tools` array (JSON-serializable dictionaries).
+    ///
+    /// Dispatcher tools are appended when the dispatcher is installed: they are
+    /// a property of the app, not of the workspace backend, so they stay
+    /// available on remote workspaces too.
     static var specs: [[String: Any]] {
-        [
+        specs(includeDispatcher: DispatcherTools.isAvailable)
+    }
+
+    static func specs(includeDispatcher: Bool) -> [[String: Any]] {
+        let workspaceTools: [[String: Any]] = [
             ["type": "function", "function": [
                 "name": "list_dir",
                 "description": "List a directory inside the workspace. Returns entries; directories end with /.",
@@ -67,6 +75,17 @@ final class ToolRegistry: @unchecked Sendable {
                                "properties": ["command": ["type": "string"]],
                                "required": ["command"]]]],
         ]
+        return workspaceTools + (includeDispatcher ? DispatcherTools.specs : [])
+    }
+
+    /// Unified entry point for the agent loop: routes dispatcher tools to the
+    /// async broker and everything else to the synchronous sandbox executor.
+    func executeAny(name: String, argumentsJSON: String) async -> ToolResult {
+        if DispatcherTools.handles(name) {
+            return await DispatcherTools.execute(name: name,
+                                                argumentsJSON: argumentsJSON)
+        }
+        return execute(name: name, argumentsJSON: argumentsJSON)
     }
 
     func execute(name: String, argumentsJSON: String) -> ToolResult {

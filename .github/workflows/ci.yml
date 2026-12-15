@@ -11,16 +11,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check out dispatcher core dependency
-        run: |
-          git clone --depth 1 --branch v0.2.0 \
-            https://github.com/maintainer/bionicmetal-dispatcher-core.git \
-            "$GITHUB_WORKSPACE/../bionicmetal-dispatcher-core"
-
       - name: Show version
         run: |
           echo "BionicMetal $(cat VERSION)"
           swift --version
+
+      - name: Dispatcher core tests (bundled in Dispatcher/)
+        run: python3 -m unittest discover -s Dispatcher/tests
 
       - name: Build (debug)
         run: swift build

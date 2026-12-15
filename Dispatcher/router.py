@@ -1,0 +1,3962 @@
+#!/usr/bin/env python3
+"""model-router: unified free/paid model routing with shared quota awareness.
+
+Works for any workspace: all state lives inside this skill folder, so every
+Bionic session on every project shares one ledger, registry, task store,
+reservation journal and evaluation log.
+
+Providers:
+  - gemini          Google Gemini API (free tier + paid tier via config.json key)
+  - lmstudio-cloud  LM Studio cloud models (credit-based; policy: use freely)
+  - lmstudio-local  Local/LM-Link models (free, unlimited)
+
+Commands: list status call log cost optimize dispatch announce blacklist
+          note-running refresh decision feedback quality compact
+
+Exit codes:
+  0 success | 1 request/IO failure | 2 quota refused
+  3 task-store conflict (missing/invalid/duplicate) | 4 gated but billing unverified
+  5 gated but no approving poll | 6 policy/registry unreadable
+"""
+import argparse
+import concurrent.futures
+import fcntl
+import hashlib
+import json
+import os
+import shutil
+import random
+import secrets
+import signal
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from contextlib import contextmanager
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+SKILL_DIR = os.path.dirname(os.path.abspath(__file__))
+REGISTRY_PATH = os.path.join(SKILL_DIR, "registry.json")
+
+
+def _home_dir():
+    """Where mutable state and secrets live.
+
+    A checkout (and the test suite) keeps them beside the script, which is what
+    people expect when hacking on it. Running from inside an .app bundle must
+    not: bundle contents are replaced on upgrade, can be read-only, and must not
+    hold an API key. There, state moves to Application Support and the key is
+    migrated once from the legacy skill copy."""
+    explicit = (os.environ.get("MODEL_ROUTER_HOME") or "").strip()
+    if explicit:
+        return os.path.expanduser(explicit)
+    if ".app/Contents/" in SKILL_DIR:
+        return os.path.join(os.path.expanduser("~/Library/Application Support"),
+                            "BionicMetal", "dispatcher")
+    return SKILL_DIR
+
+
+HOME_DIR = _home_dir()
+CONFIG_PATH = os.path.join(HOME_DIR, "config.json")
+LEGACY_HOME = os.path.join(os.path.expanduser("~/.lmstudio/skills/model-router"))
+
+
+def _migrate_legacy_home():
+    """First run inside the app bundle: adopt the key and learned state that
+    used to live next to the skill copy, so routing history is not lost."""
+    if HOME_DIR == SKILL_DIR:
+        return
+    # Older layouts: a copy installed into a skill folder, and the standalone
+    # checkout the dispatcher used to live in. Both may hold the API key.
+    sources = [LEGACY_HOME,
+               os.path.join(os.path.expanduser("~/Documents"),
+                            "bionicmetal-dispatcher-core")]
+    try:
+        os.makedirs(HOME_DIR, exist_ok=True)
+        for legacy in sources:
+            if not os.path.isdir(legacy):
+                continue
+            src = os.path.join(legacy, "config.json")
+            if os.path.isfile(src) and not _config_has_key(CONFIG_PATH):
+                try:
+                    shutil.copy2(src, CONFIG_PATH)
+                    os.chmod(CONFIG_PATH, 0o600)
+                except OSError:
+                    pass
+            src_state = os.path.join(legacy, "state")
+            if os.path.isdir(src_state) and not os.path.isdir(STATE_DIR):
+                shutil.copytree(src_state, STATE_DIR, dirs_exist_ok=True)
+    except OSError:
+        pass
+    # Leave a correctly-permissioned, empty config so the key has one obvious
+    # home outside the bundle rather than being hunted for.
+    try:
+        if not os.path.exists(CONFIG_PATH):
+            with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+                json.dump({"api_key": ""}, f, indent=2)
+            os.chmod(CONFIG_PATH, 0o600)
+    except OSError:
+        pass
+
+
+def _config_has_key(path):
+    """Runs at import time, before the JSON helpers below are defined."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            cfg = json.load(f)
+    except (OSError, ValueError):
+        return False
+    return isinstance(cfg, dict) and bool((cfg.get("api_key") or "").strip())
+# Machine-local BionicMetal device policy shared with the app. The env override
+# exists for tests; production always uses the shared default path.
+DEVICE_POLICY_PATH = os.environ.get("BIONICMETAL_DEVICE_POLICY") or os.path.join(
+    os.path.expanduser("~/Library/Application Support/BionicMetal"),
+    "device-policy.json")
+STATE_DIR = os.path.join(HOME_DIR, "state")
+STATE_PATH = os.path.join(STATE_DIR, "usage.json")
+RES_PATH = os.path.join(STATE_DIR, "reservations.json")
+GEMINI_CACHE_PATH = os.path.join(STATE_DIR, "gemini_models.json")
+RUNTIME_PATH = os.path.join(STATE_DIR, "runtime.json")
+DISPATCH_LOG_PATH = os.path.join(STATE_DIR, "dispatch_log.json")
+ACTIVITY_PATH = os.path.join(STATE_DIR, "activity.json")
+TASKS_PATH = os.path.join(STATE_DIR, "tasks.json")
+EVALS_PATH = os.path.join(STATE_DIR, "evals.json")
+IDEM_PATH = os.path.join(STATE_DIR, "idempotency.json")
+CACHE_DIR = os.path.join(STATE_DIR, "cache")
+QUEUE_DIR = os.path.join(STATE_DIR, "queue")
+QUEUE_JOBS_DIR = os.path.join(QUEUE_DIR, "jobs")
+QUEUE_BODIES_DIR = os.path.join(QUEUE_DIR, "bodies")
+QUEUE_LOCK_PATH = os.path.join(QUEUE_DIR, "runner.lock")
+QUEUE_LOG_PATH = os.path.join(QUEUE_DIR, "runner.log")
+QUEUE_INBOX_PATH = os.path.join(QUEUE_DIR, "inbox.json")
+CIRCUIT_PATH = os.path.join(STATE_DIR, "circuits.json")
+FITNESS_PATH = os.path.join(STATE_DIR, "fitness.json")
+LOCK_PATH = os.path.join(STATE_DIR, ".lock")
+PACIFIC = ZoneInfo("America/Los_Angeles")
+_migrate_legacy_home()
+API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+RES_STALE_SECONDS = 900  # pending reservations older than this become "unknown"
+IDEM_PENDING_SECONDS = 900
+
+EXIT_OK = 0
+EXIT_FAIL = 1
+EXIT_QUOTA = 2
+EXIT_TASK = 3
+EXIT_BILLING = 4
+EXIT_APPROVAL = 5
+EXIT_POLICY = 6
+EXIT_CONFLICT = 7
+
+CORRUPT_PATHS = []
+WARNINGS = []
+
+
+def fail(code, kind, detail, **extra):
+    """Uniform machine-readable error envelope on stderr, then exit."""
+    payload = {"error": kind, "code": code, "detail": detail}
+    if WARNINGS:
+        payload["warnings"] = list(WARNINGS)
+    payload.update(extra)
+    print(json.dumps(payload), file=sys.stderr)
+    raise SystemExit(code)
+
+
+# ---------- io / locking ----------
+
+def load_json(path, default):
+    """Load JSON; quarantine corrupt files instead of silently overwriting them."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return default
+    except json.JSONDecodeError:
+        stamp = datetime.now(PACIFIC).strftime("%Y%m%d%H%M%S")
+        q = "%s.corrupt-%s" % (path, stamp)
+        try:
+            os.replace(path, q)
+            WARNINGS.append("WARNING: %s was corrupt; quarantined to %s and state reset"
+                            % (os.path.basename(path), os.path.basename(q)))
+        except OSError:
+            pass
+        CORRUPT_PATHS.append(path)
+        return default
+
+
+def save_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with open(tmp, "w", encoding="utf-8") as f:
+        try:
+            os.fchmod(f.fileno(), 0o600)
+        except OSError:
+            pass
+        json.dump(data, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def load_registry_strict():
+    """Registry is policy: refuse to guess if it is missing or corrupt."""
+    try:
+        with open(REGISTRY_PATH, "r", encoding="utf-8") as f:
+            reg = json.load(f)
+    except (OSError, json.JSONDecodeError) as e:
+        fail(EXIT_POLICY, "registry", "registry.json unreadable/corrupt (%s); refusing to admit calls" % e)
+    if not isinstance(reg, dict):
+        fail(EXIT_POLICY, "registry", "registry.json has wrong root type; refusing to admit calls")
+    return reg
+
+
+def load_device_policy():
+    """Machine-local device policy shared with the BionicMetal app.
+
+    Lenient by design: a missing or corrupt file yields {} so list/dispatch/
+    capabilities never crash on it; registry defaults then apply unchanged."""
+    try:
+        with open(DEVICE_POLICY_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return data
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def excluded_devices(reg):
+    """Exclusion rules merged from registry defaults and the local policy file.
+
+    Each rule is {"identifier": str, "name_pattern": str}; empty fields never
+    match. Registry entries are plain name patterns; local-policy entries carry
+    both fields with the same snake_case schema as the app writes."""
+    rules = []
+    for h in (reg.get("policy") or {}).get("excluded_devices", []) or []:
+        h = str(h).strip()
+        if h:
+            rules.append({"identifier": "", "name_pattern": h.lower()})
+    for ex in load_device_policy().get("excluded_devices", []) or []:
+        if not isinstance(ex, dict):
+            continue
+        ident = str(ex.get("identifier") or "").strip()
+        pattern = str(ex.get("name_pattern") or "").strip().lower()
+        if ident or pattern:
+            rules.append({"identifier": ident, "name_pattern": pattern})
+    return rules
+
+
+def model_excluded(m, rules):
+    """True when a local model matches any rule: identifiers match against the
+    model ID (local IDs embed their device identifier segment); name patterns
+    match case-insensitively against the device field and the model ID."""
+    ident = str(m.get("name") or m.get("id") or "").lower()
+    device = str(m.get("device") or "").lower()
+    for rule in rules:
+        rid = str(rule.get("identifier") or "").lower()
+        if rid and rid in ident:
+            return True
+        pat = str(rule.get("name_pattern") or "")
+        if pat and (pat in device or pat in ident):
+            return True
+    return False
+
+
+def load_api_key():
+    key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+    if key:
+        return key
+    for path in (CONFIG_PATH,
+                 os.path.join(SKILL_DIR, "config.json"),
+                 os.path.join(LEGACY_HOME, "config.json")):
+        cfg = load_json(path, {})
+        found = (cfg.get("api_key") or "").strip()
+        if found:
+            return found
+    return None
+
+
+def pacific_today():
+    return datetime.now(PACIFIC).date().isoformat()
+
+
+def now_iso():
+    return datetime.now(PACIFIC).isoformat()
+
+
+def workspace_label():
+    return (os.environ.get("MODEL_ROUTER_WORKSPACE") or "").strip() \
+        or os.path.basename(os.getcwd()) or "unknown-ws"
+
+
+@contextmanager
+def state_lock():
+    """Serialize state mutations across workspaces/sessions (advisory flock)."""
+    os.makedirs(STATE_DIR, exist_ok=True)
+    fd = os.open(LOCK_PATH, os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+# ---------- quota / cost ----------
+
+def canonical_model(model_name):
+    return (model_name or "").replace("models/", "").strip()
+
+
+def family_of(model_name):
+    n = (model_name or "").lower().replace("models/", "")
+    if "gemma" in n:
+        return "gemma4-api"
+    if not n.startswith("gemini"):
+        return "gemini-other"
+    if "flash-lite" in n:
+        return "gemini-flash-lite"
+    if "-pro" in n or "pro-" in n or n.endswith("pro"):
+        return "gemini-pro"
+    if "flash" in n:
+        return "gemini-flash"
+    return "gemini-other"
+
+
+def effective_limits(reg, fam):
+    """One quota view for call/dispatch/list/status: billing-aware, rpd semantics kept."""
+    lim = dict((reg.get("quota_limits") or {}).get(fam) or {"rpm": 5, "rpd": 20})
+    if reg.get("billing_active"):
+        if lim.get("paid_rpm") is not None:
+            lim["rpm"] = lim["paid_rpm"]
+        if lim.get("paid_rpd") is not None:
+            lim["rpd"] = lim["paid_rpd"]
+    return lim
+
+
+def price_for(reg, ident, family):
+    pricing = reg.get("pricing", {})
+    bare = ident.replace("models/", "")
+    for entry in pricing.get("models", []):
+        if entry.get("name") == bare:
+            return entry
+    return (pricing.get("families") or {}).get(family)
+
+
+def compute_cost(reg, provider, ident, family, in_tok, out_tok):
+    """Return (actual_or_None, notional_or_None). None = pricing unknown."""
+    if provider == "lmstudio-local":
+        return 0.0, 0.0
+    entry = price_for(reg, ident, family)
+    if not entry:
+        return None, None
+    ri, ro = entry.get("in_per_mtok"), entry.get("out_per_mtok")
+    if ri is None or ro is None:
+        return None, None
+    notional = (in_tok * float(ri) + out_tok * float(ro)) / 1e6
+    billed = bool(reg.get("billing_active")) or provider == "lmstudio-cloud"
+    actual = notional if billed else 0.0
+    return round(actual, 6), round(notional, 6)
+
+
+def load_state():
+    state = load_json(STATE_PATH, {"version": 1, "days": {}})
+    if not isinstance(state, dict) or not isinstance(state.get("days"), dict):
+        state = {"version": 1, "days": {}}
+    today = pacific_today()
+    days = state.setdefault("days", {})
+    for d in sorted(days.keys())[:-7]:
+        if d != today:
+            del days[d]
+    return state
+
+
+def day_family(state, day, family):
+    return state.setdefault("days", {}) \
+        .setdefault(day, {"families": {}, "decisions": []}) \
+        ["families"].setdefault(family, {"requests": 0, "input_tokens": 0,
+                                         "output_tokens": 0, "call_times": [],
+                                         "token_times": []})
+
+
+def today_family(state, family):
+    return day_family(state, pacific_today(), family)
+
+
+def prune_call_times(fe, max_entries=400):
+    fam_now = datetime.now(PACIFIC)
+    fe["call_times"] = [t for t in fe.get("call_times", [])
+                        if fam_now - datetime.fromisoformat(t) < timedelta(minutes=5)][-max_entries:]
+    fe["token_times"] = [t for t in fe.get("token_times", [])
+                         if fam_now - datetime.fromisoformat(t["ts"]) < timedelta(minutes=5)][-max_entries:]
+
+
+def check_quota(state, family, limits, day=None, input_tokens=0):
+    """Check RPD hard stop, RPM window, and input-TPM budget.
+
+    Caller must hold state_lock. Returns (ok, reason, retry_after_s).
+    Never sleeps.
+    """
+    fe = day_family(state, day or pacific_today(), family)
+    rpd = limits.get("rpd")
+    if rpd is not None:
+        if rpd == 0:
+            return False, ("family '%s' has 0 requests/day on the current tier "
+                           "(billing_active/paid tier required)" % family), 0
+        if fe["requests"] >= rpd:
+            return False, ("daily quota exhausted for '%s' (%d/%d). Reset at "
+                           "midnight Pacific. Fall through the waterfall."
+                           % (family, fe["requests"], rpd)), 0
+    rpm = limits.get("rpm")
+    if rpm:
+        now = datetime.now(PACIFIC)
+        recent = [t for t in fe["call_times"]
+                  if now - datetime.fromisoformat(t) < timedelta(minutes=1)]
+        if len(recent) >= rpm:
+            oldest = datetime.fromisoformat(min(recent))
+            return False, "per-minute quota hit for '%s' (%d RPM)" % (family, rpm), \
+                max(1.0, 60.0 - (now - oldest).total_seconds() + 1.0)
+    tpm = limits.get("tpm_input")
+    if tpm:
+        now = datetime.now(PACIFIC)
+        recent_tok = [e for e in fe.get("token_times", [])
+                      if now - datetime.fromisoformat(e["ts"]) < timedelta(minutes=1)]
+        used = sum(int(e.get("n", 0)) for e in recent_tok)
+        if used + max(0, int(input_tokens)) > tpm:
+            oldest = min(datetime.fromisoformat(e["ts"]) for e in recent_tok) \
+                if recent_tok else now
+            return False, ("input-token quota hit for '%s' (%d+%d > %d TPM)"
+                           % (family, used, input_tokens, tpm)), \
+                max(1.0, 60.0 - (now - oldest).total_seconds() + 1.0)
+    return True, "", 0
+
+
+def apply_usage(fe, in_tokens=0, out_tokens=0, duration_s=None,
+                cost_actual=None, cost_notional=None, ws=None, ws_requests=1):
+    """Accumulate usage into a family entry; never touches requests/call_times."""
+    fe["input_tokens"] += in_tokens
+    fe["output_tokens"] += out_tokens
+    if ws:
+        w = fe.setdefault("by_ws", {}).setdefault(
+            ws, {"requests": 0, "in": 0, "out": 0})
+        w["requests"] += ws_requests
+        w["in"] += in_tokens
+        w["out"] += out_tokens
+    if cost_actual is None:
+        fe["unpriced"] = fe.get("unpriced", 0) + 1
+    else:
+        fe["cost_usd"] = round(fe.get("cost_usd", 0.0) + cost_actual, 6)
+        fe["notional_usd"] = round(fe.get("notional_usd", 0.0) + (cost_notional or 0.0), 6)
+    if duration_s is not None and duration_s > 0:
+        lat = fe.setdefault("lat", {"n": 0, "sum": 0.0, "min": None, "max": None})
+        lat["n"] += 1
+        lat["sum"] += duration_s
+        lat["min"] = duration_s if lat["min"] is None else min(lat["min"], duration_s)
+        lat["max"] = duration_s if lat["max"] is None else max(lat["max"], duration_s)
+
+
+def record_call(state, family, in_tokens=0, out_tokens=0, duration_s=None,
+                cost_actual=None, cost_notional=None, ws=None, requests=1):
+    """One-shot record of completed call(s); all dimensions stay consistent."""
+    fe = today_family(state, family)
+    n = max(1, int(requests))
+    fe["requests"] += n
+    apply_usage(fe, in_tokens, out_tokens, duration_s, cost_actual,
+                cost_notional, ws, ws_requests=n)
+    ts = now_iso()
+    fe["call_times"].extend([ts] * n)
+    if in_tokens:
+        fe.setdefault("token_times", []).append({"ts": ts, "n": int(in_tokens)})
+    prune_call_times(fe)
+
+
+def record_cache_hit(fam, ws):
+    with state_lock():
+        st = load_state()
+        fe = today_family(st, fam)
+        fe["cache_hits"] = fe.get("cache_hits", 0) + 1
+        if ws:
+            w = fe.setdefault("by_ws", {}).setdefault(ws, {"requests": 0, "in": 0, "out": 0})
+            w["cache_hits"] = w.get("cache_hits", 0) + 1
+        save_json(STATE_PATH, st)
+
+
+# ---------- reservations (durable quota journal) ----------
+
+def load_reservations():
+    r = load_json(RES_PATH, {"version": 1, "next": 1, "items": {}})
+    if not isinstance(r, dict) or not isinstance(r.get("items"), dict):
+        r = {"version": 1, "next": 1, "items": {}}
+    return r
+
+
+def save_reservations(r):
+    save_json(RES_PATH, r)
+
+
+def reconcile_stale_reservations(rf, now=None):
+    """Pending reservations older than RES_STALE_SECONDS are marked unknown."""
+    now = now or datetime.now(PACIFIC)
+    changed = 0
+    for item in rf.get("items", {}).values():
+        if item.get("status") != "pending":
+            continue
+        try:
+            started = datetime.fromisoformat(item.get("started", ""))
+        except (TypeError, ValueError):
+            started = now
+        if (now - started).total_seconds() > RES_STALE_SECONDS:
+            item["status"] = "unknown"
+            item["note"] = "stale pending reconciled (delivery unverifiable)"
+            item["finished"] = item.get("finished") or now.isoformat()
+            changed += 1
+    return changed
+
+
+def settle_failed(rid, note=""):
+    """Definite rejection (HTTP 4xx/daily 429 or provably pre-delivery): reclaim slot."""
+    with state_lock():
+        st = load_state()
+        rf = load_reservations()
+        item = rf["items"].get(rid)
+        if not item:
+            return
+        fe = day_family(st, item["day"], item["family"])
+        fe["requests"] = max(0, fe["requests"] - 1)
+        try:
+            fe.get("call_times", []).remove(item["started"])
+        except ValueError:
+            pass
+        token_ts = item.get("token_ts", item.get("started"))
+        fe["token_times"] = [e for e in fe.get("token_times", [])
+                             if e.get("ts") != token_ts]
+        w = (fe.get("by_ws") or {}).get(item.get("ws"))
+        if w:
+            w["requests"] = max(0, w.get("requests", 0) - 1)
+        item["status"] = "failed"
+        item["note"] = note[:200]
+        item["finished"] = now_iso()
+        if item.get("model"):
+            _circuit_record_locked(item["model"], False)
+        save_json(STATE_PATH, st)
+        save_reservations(rf)
+
+
+def settle_unknown(rid, note=""):
+    """Ambiguous outcome (timeout/malformed/interrupt): keep slot counted."""
+    with state_lock():
+        rf = load_reservations()
+        item = rf["items"].get(rid)
+        if not item:
+            return
+        item["status"] = "unknown"
+        item["note"] = note[:200]
+        item["finished"] = now_iso()
+        save_reservations(rf)
+
+
+def settle_success(rid, in_tok, out_tok, cost_actual, cost_notional,
+                   duration_s, model_version, actual_family=None, actual_model=None):
+    with state_lock():
+        st = load_state()
+        rf = load_reservations()
+        item = rf["items"].get(rid) or {}
+        day = item.get("day", pacific_today())
+        requested_fam = item.get("family", "gemini-other")
+        fam = actual_family or requested_fam
+        ws = item.get("ws")
+        if fam != requested_fam:
+            # The provider served an alias in a different quota family. Move the
+            # admission slot atomically so the ledger reflects the real family.
+            req_fe = day_family(st, day, requested_fam)
+            req_fe["requests"] = max(0, req_fe["requests"] - 1)
+            req_fe["call_times"] = [t for t in req_fe.get("call_times", [])
+                                    if t != item.get("started")]
+            token_ts = item.get("token_ts", item.get("started"))
+            req_fe["token_times"] = [e for e in req_fe.get("token_times", [])
+                                     if e.get("ts") != token_ts]
+            actual_fe = day_family(st, day, fam)
+            actual_fe["requests"] += 1
+            actual_fe.setdefault("call_times", []).append(item.get("started") or now_iso())
+            if token_ts:
+                actual_fe.setdefault("token_times", []).append(
+                    {"ts": token_ts, "n": int(item.get("estimated_input_tokens", 0))})
+            item["reconciled_from"] = requested_fam
+            item["family"] = fam
+        fe = day_family(st, day, fam)  # pinned to reservation day (midnight-safe)
+        apply_usage(fe, in_tok, out_tok, duration_s, cost_actual, cost_notional, ws=ws)
+        item.update(status="succeeded", tokens_in=in_tok, tokens_out=out_tok,
+                    cost_actual=cost_actual, cost_notional=cost_notional,
+                    duration_s=duration_s, model_version=model_version,
+                    actual_model=actual_model or model_version,
+                    finished=now_iso())
+        if item.get("model"):
+            _circuit_record_locked(item["model"], True)
+        save_json(STATE_PATH, st)
+        save_reservations(rf)
+
+
+# ---------- activity / tasks ----------
+
+def load_runtime():
+    return load_json(RUNTIME_PATH, {"version": 1, "blacklist": [], "running": []})
+
+
+def save_runtime(rt):
+    save_json(RUNTIME_PATH, rt)
+
+
+def add_activity(ws, event, task="", model="", note="", tid=""):
+    feed = load_json(ACTIVITY_PATH, [])
+    feed.append({"ts": now_iso(), "ws": ws, "event": event, "task": task[:200],
+                 "model": model, "note": note[:200], "id": tid})
+    save_json(ACTIVITY_PATH, feed[-300:])
+
+
+def task_fingerprint(text):
+    norm = " ".join((text or "").lower().split())
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
+
+
+def load_tasks():
+    store = load_json(TASKS_PATH, None)
+    if store is None or not isinstance(store, dict) or not isinstance(store.get("tasks"), dict):
+        store = {"version": 1, "tasks": {}}
+        # one-time migration: reconstruct open tasks from legacy activity feed
+        open_map = {}
+        for e in load_json(ACTIVITY_PATH, []):
+            key = (e.get("ws"), e.get("task", ""))
+            if e.get("event") == "start":
+                open_map[key] = e
+            elif e.get("event") in ("finish", "fail"):
+                open_map.pop(key, None)
+        for i, e in enumerate(open_map.values()):
+            tid = "legacy%02d%s" % (i, secrets.token_hex(2))
+            store["tasks"][tid] = {
+                "id": tid, "ws": e.get("ws", "?"), "task": e.get("task", "")[:200],
+                "model": e.get("model", ""), "note": "", "status": "open",
+                "started": e.get("ts", now_iso()), "finished": None,
+                "heartbeat": e.get("ts"), "lease_expires": None,
+                "fingerprint": task_fingerprint(e.get("task", ""))}
+    # harden records in memory
+    for tid, t in list(store["tasks"].items()):
+        if not isinstance(t, dict):
+            del store["tasks"][tid]
+            continue
+        st = t.get("started")
+        try:
+            dt = datetime.fromisoformat(st)
+            if dt.tzinfo is None:
+                t["started"] = dt.replace(tzinfo=PACIFIC).isoformat()
+        except (TypeError, ValueError):
+            t["started"] = now_iso()
+        t.setdefault("fingerprint", task_fingerprint(t.get("task", "")))
+        t.setdefault("status", "open")
+    return store
+
+
+def save_tasks(store):
+    save_json(TASKS_PATH, store)
+
+
+def open_tasks(store=None):
+    """Open, non-expired tasks. Lease expiry hides abandoned tasks (TTL 24h fallback)."""
+    store = store or load_tasks()
+    now = datetime.now(PACIFIC)
+    out = []
+    for t in store.get("tasks", {}).values():
+        if t.get("status") != "open":
+            continue
+        lease = t.get("lease_expires")
+        if lease:
+            try:
+                if datetime.fromisoformat(lease) < now:
+                    continue
+            except (TypeError, ValueError):
+                pass
+        else:
+            try:
+                if now - datetime.fromisoformat(t.get("started", "")) > timedelta(hours=24):
+                    continue
+            except (TypeError, ValueError):
+                pass
+        out.append(t)
+    out.sort(key=lambda t: t.get("started", ""))
+    return out
+
+
+# ---------- policy gate ----------
+
+def gate_check(reg, model, fam, approval_topic, state, tier=None,
+               caller_ws=None, allow_self_approval=False):
+    """Fail-closed gate for paid/gated Gemini models."""
+    gated = (fam == "gemini-pro") or (tier in ("gated", "paid"))
+    for m in (reg.get("gemini") or {}).get("models") or []:
+        if not isinstance(m, dict):
+            continue
+        if (m.get("name") or "").replace("models/", "") == model \
+                and m.get("tier") in ("gated", "paid"):
+            gated = True
+    if not gated:
+        return True, 0, ""
+    if not reg.get("billing_active"):
+        return False, 4, ("gated/paid model but registry billing_active=false; verify the "
+                          "paid tier at aistudio.google.com/rate-limit, then set "
+                          "billing_active=true")
+    if not approval_topic:
+        return False, 5, ("gated/paid model requires --approval-topic naming a recorded "
+                          "poll: router.py decision --topic T --approves N --denies M "
+                          "(N>=2 and N>M, today)")
+    topic = approval_topic.strip().lower()
+    day = state.get("days", {}).get(pacific_today(), {"decisions": []})
+    polls = [d for d in day.get("decisions", [])
+             if isinstance(d, dict) and (d.get("topic") or "").strip().lower() == topic]
+    if not polls:
+        return False, 5, "no poll recorded today for topic '%s'" % approval_topic
+    last = polls[-1]
+    a, dn = last.get("approves", 0), last.get("denies", 0)
+    if not (isinstance(a, int) and isinstance(dn, int) and a >= 2 and dn >= 0 and a > dn):
+        return False, 5, ("latest poll for '%s' does not approve (need >=2 approves, "
+                          "0+ denies, majority)" % approval_topic)
+    poll_ws = last.get("ws")
+    if caller_ws and poll_ws == caller_ws and not allow_self_approval:
+        return False, 5, ("approval poll for '%s' was recorded by the same workspace "
+                          "('%s'); record it from a separate workspace or pass "
+                          "--allow-self-approval" % (approval_topic, caller_ws))
+    return True, 0, ""
+
+
+# ---------- response cache ----------
+
+def cache_path(key):
+    return os.path.join(CACHE_DIR, key + ".json")
+
+
+def cache_get(key, ttl_s):
+    d = load_json(cache_path(key), None)
+    if not isinstance(d, dict):
+        return None
+    try:
+        age = (datetime.now(PACIFIC) - datetime.fromisoformat(d["ts"])).total_seconds()
+    except (KeyError, TypeError, ValueError):
+        return None
+    return d if age <= ttl_s else None
+
+
+def cache_put(key, entry):
+    save_json(cache_path(key), entry)
+
+
+# ---------- idempotency journal ----------
+
+def load_idem():
+    d = load_json(IDEM_PATH, {"version": 1, "items": {}})
+    if not isinstance(d, dict) or not isinstance(d.get("items"), dict):
+        d = {"version": 1, "items": {}}
+    return d
+
+
+def save_idem(d):
+    save_json(IDEM_PATH, d)
+
+
+def idem_begin(key, ttl_s, ws, model):
+    """Atomically register an idempotency key before any provider I/O.
+
+    Returns ("hit", item) | ("pending", item) | ("acquired", item).
+    """
+    with state_lock():
+        d = load_idem()
+        items = d["items"]
+        now = datetime.now(PACIFIC)
+        for k, it in list(items.items()):
+            try:
+                age = (now - datetime.fromisoformat(it.get("ts", ""))).total_seconds()
+            except (TypeError, ValueError):
+                age = ttl_s + 1
+            status = it.get("status")
+            if status == "succeeded" and age > ttl_s:
+                del items[k]
+            elif status == "pending" and age > IDEM_PENDING_SECONDS:
+                del items[k]
+        it = items.get(key)
+        if it:
+            try:
+                age = (now - datetime.fromisoformat(it.get("ts", ""))).total_seconds()
+            except (TypeError, ValueError):
+                age = ttl_s + 1
+            if it.get("status") == "succeeded" and age <= ttl_s:
+                return "hit", it
+            if it.get("status") in ("pending", "unknown") \
+                    and age <= IDEM_PENDING_SECONDS:
+                return "pending", it
+        it = {"status": "pending", "ts": now.isoformat(), "ws": ws,
+              "model": model}
+        items[key] = it
+        save_idem(d)
+        return "acquired", it
+
+
+def idem_finish(key, status, cache_key=None, note=""):
+    with state_lock():
+        d = load_idem()
+        it = d["items"].get(key)
+        if it:
+            it["status"] = status
+            it["ts"] = now_iso()
+            if cache_key:
+                it["cache_key"] = cache_key
+            if note:
+                it["note"] = note[:200]
+            save_idem(d)
+
+
+def request_cache_key(model, prompt, system, max_out, thinking):
+    blob = json.dumps({"m": model, "p": prompt, "s": system,
+                       "o": max_out, "t": thinking}, sort_keys=True)
+    return "req-" + hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+# ---------- commands: registry views ----------
+
+def cmd_list(args):
+    reg = load_json(REGISTRY_PATH, {})
+    state = load_state()
+    rt = load_runtime()
+    blacklisted = {b.get("model") for b in rt.get("blacklist", [])}
+    excluded = excluded_devices(reg)
+    rows = []
+    for provider in ("gemini", "lmstudio-cloud", "lmstudio-local"):
+        for m in (reg.get(provider) or {}).get("models", []):
+            ident = m.get("name") or m.get("id")
+            if ident in blacklisted and not getattr(args, "all", False):
+                continue
+            if provider == "lmstudio-local" and not getattr(args, "all", False):
+                if model_excluded(m, excluded):
+                    continue
+            if args.provider and provider != args.provider:
+                continue
+            if args.tier and m.get("tier") != args.tier:
+                continue
+            if args.name and args.name.lower() not in ident.lower():
+                continue
+            fam = m.get("family") or family_of(ident)
+            lim = effective_limits(reg, fam) if provider == "gemini" else {}
+            head = None
+            if lim.get("rpd"):
+                used = day_family(state, pacific_today(), fam)["requests"]
+                head = "%d/%d rpd" % (used, lim["rpd"])
+            elif lim.get("rpd") == 0:
+                head = "paid-only"
+            rows.append((provider, m, fam, head))
+    if args.json:
+        print(json.dumps([{"provider": p, "model": m, "family": f, "quota_today": h}
+                          for p, m, f, h in rows], indent=2))
+        return 0
+    for provider, m, fam, head in rows:
+        q = ("  [quota %s]" % head) if head else ""
+        note = ("  — %s" % m["note"]) if m.get("note") else ""
+        print("%-15s %-8s %-62s (%s)%s%s"
+              % (provider, m.get("tier", "?"), m.get("name") or m.get("id"), fam, q, note))
+    print("\n%d models. Policy: free first; lmstudio-cloud use freely; "
+          "gemini-pro only with approval poll." % len(rows))
+    return 0
+
+
+def cmd_status(args):
+    reg = load_json(REGISTRY_PATH, {})
+    state = load_state()
+    rt = load_runtime()
+    rf = load_reservations()
+    today = pacific_today()
+    day = state.get("days", {}).get(today, {"families": {}, "decisions": []})
+    families = {}
+    for fam in sorted(set(list((reg.get("quota_limits") or {}).keys())
+                          + list(day.get("families", {}).keys()))):
+        if fam.startswith("_"):
+            continue
+        fe = day["families"].get(fam, {})
+        lim = effective_limits(reg, fam)
+        rpd = lim.get("rpd")
+        families[fam] = {
+            "requests": fe.get("requests", 0),
+            "input_tokens": fe.get("input_tokens", 0),
+            "output_tokens": fe.get("output_tokens", 0),
+            "rpd": rpd,
+            "percent": (100 * fe.get("requests", 0) // rpd) if rpd else None,
+            "cache_hits": fe.get("cache_hits", 0),
+        }
+    bl = rt.get("blacklist", [])
+    recent = rt.get("running", [])[-10:]
+    ws_agg = {}
+    for u in day.get("families", {}).values():
+        for w, c in (u.get("by_ws") or {}).items():
+            a = ws_agg.setdefault(w, {"requests": 0, "in": 0, "out": 0})
+            a["requests"] += c.get("requests", 0)
+            a["in"] += c.get("in", 0)
+            a["out"] += c.get("out", 0)
+    feed = load_json(ACTIVITY_PATH, [])
+    ot = open_tasks(load_tasks())
+    items = rf.get("items", {})
+    pend = sum(1 for i in items.values() if i.get("status") == "pending")
+    unk = sum(1 for i in items.values() if i.get("status") == "unknown")
+
+    if args.json:
+        print(json.dumps({
+            "schema": 1, "date": today,
+            "workspace": args.workspace or workspace_label(),
+            "gemini_key_present": load_api_key() is not None,
+            "billing_active": bool(reg.get("billing_active")),
+            "gemini_pro_disabled": ((reg.get("quota_limits") or {})
+                                    .get("gemini-pro", {}).get("rpd") == 0),
+            "families": families,
+            "decisions": day.get("decisions", []),
+            "blacklist": bl,
+            "running": recent,
+            "workspaces": ws_agg,
+            "activity": feed[-10:],
+            "open_tasks": ot,
+            "reservations": {"pending": pend, "unknown": unk},
+            "queue": queue_summary(),
+            "circuits": circuit_snapshot(),
+        }, indent=2))
+        return 0
+
+    print("Quota status — %s (Pacific; resets midnight PT)" % today)
+    if load_api_key() is None:
+        print("  WARNING: no Gemini API key (GEMINI_API_KEY or config.json)")
+    for fam, f in families.items():
+        line = "  %-20s requests=%-5d in_tok=%-9d out_tok=%-8d" % (
+            fam, f["requests"], f["input_tokens"], f["output_tokens"])
+        if f["rpd"]:
+            line += "  limit_rpd=%s (%d%%)" % (f["rpd"], f["percent"])
+        if f["cache_hits"]:
+            line += "  cache_hits=%d" % f["cache_hits"]
+        print(line)
+    for d in day.get("decisions", []):
+        print("  decision: %s" % json.dumps(d))
+    if bl:
+        print("Blacklisted (workspace-self, not selectable):")
+        for b in bl:
+            print("  %s  ws=%s" % (b.get("model"), b.get("workspace", "")))
+    if recent:
+        print("Recently noted running models:")
+        for r in recent:
+            print("  %s [%s] on %s @ %s" % (r.get("model"), r.get("state"),
+                                            r.get("device", "?"), r.get("ts")))
+    if ws_agg:
+        print("Workspaces active today (this workspace: %s):"
+              % (args.workspace or workspace_label()))
+        for w in sorted(ws_agg):
+            a = ws_agg[w]
+            print("  %-28s req=%-4d tok(in/out)=%d/%d"
+                  % (w, a["requests"], a["in"], a["out"]))
+    if feed:
+        print("Recent cross-workspace activity:")
+        for e in feed[-10:]:
+            print("  %s [%s] %s%s"
+                  % ((e.get("ts") or "")[:19], e.get("ws", "?"), e.get("event", ""),
+                     (" — " + e["task"]) if e.get("task") else ""))
+    if ot:
+        print("Open tasks (started, not finished):")
+        for e in ot:
+            print("  %s — %s (model=%s since %s, id=%s)"
+                  % (e.get("ws", "?"), (e.get("task") or "?")[:80],
+                     e.get("model") or "-", (e.get("started") or "")[:19], e.get("id")))
+    if pend or unk:
+        print("Reservations: %d pending, %d unknown (see reservations.json; "
+              "'compact' reconciles stale pendings)" % (pend, unk))
+    q = queue_summary()
+    if q.get("total"):
+        print("Queue: %d queued, %d running, %d succeeded, %d failed, %d cancelled"
+              % (q["queued"], q["running"], q["succeeded"], q["failed"],
+                 q["cancelled"]))
+    circuits = circuit_snapshot()
+    if circuits:
+        print("Open circuits: %s" % ", ".join(sorted(circuits)))
+    return 0
+
+
+def _dispatcher_version():
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "VERSION")) as f:
+            return f.read().strip()
+    except OSError:
+        return "unknown"
+
+
+def _model_manifest_entry(reg, state, rt, provider, m, excluded):
+    ident = m.get("name") or m.get("id")
+    fam = m.get("family") or family_of(ident)
+    tier = m.get("tier", "free")
+    caps = m.get("capabilities") or {"text": True}
+    blacklisted = {b.get("model") for b in rt.get("blacklist", [])}
+    circuit = circuit_open(ident)
+    reasons = []
+    if ident in blacklisted:
+        reasons.append("blacklisted")
+    if circuit:
+        reasons.append("circuit_open")
+    if provider == "lmstudio-local" and model_excluded(m, excluded):
+        reasons.append("excluded_device")
+    quota_today = None
+    if provider == "gemini":
+        eff = effective_limits(reg, fam)
+        used = day_family(state, pacific_today(), fam)["requests"]
+        rpd = eff.get("rpd")
+        quota_today = {"requests": used, "rpd": rpd}
+        if rpd == 0:
+            reasons.append("zero_quota")
+        elif rpd is not None and used >= rpd:
+            reasons.append("daily_quota_exhausted")
+    price = price_for(reg, ident, fam) or {}
+    return {
+        "id": ident, "provider": provider, "family": fam, "tier": tier,
+        "context": m.get("context"),
+        "capabilities": caps,
+        "speed": m.get("speed", "balanced"),
+        "strengths": m.get("strengths", []),
+        "privacy": m.get("privacy", "hosted"),
+        "max_concurrency": m.get("max_concurrency"),
+        "pricing": {"in_per_mtok": price.get("in_per_mtok"),
+                    "out_per_mtok": price.get("out_per_mtok"),
+                    "cached_in_per_mtok": price.get("cached_in_per_mtok")},
+        "quota_today": quota_today,
+        "available": not reasons,
+        "unavailable_reasons": reasons,
+    }
+
+
+def dispatcher_manifest(reg=None, state=None, rt=None):
+    reg = reg or load_registry_strict()
+    state = state or load_state()
+    rt = rt or load_runtime()
+    excluded = excluded_devices(reg)
+    models = []
+    for provider in ("gemini", "lmstudio-cloud", "lmstudio-local"):
+        for m in (reg.get(provider) or {}).get("models", []):
+            models.append(_model_manifest_entry(reg, state, rt, provider, m, excluded))
+    return {
+        "schema": 1,
+        "protocol": "dispatcher",
+        "dispatcher_version": _dispatcher_version(),
+        "policies": reg.get("policy_modes") or {},
+        "task_classes": ["chat", "code", "vision", "extraction",
+                         "summarization", "research"],
+        "needs": ["vision", "tools", "json", "long-context"],
+        "gateway": {
+            "direct_call": ["gemini", "lmstudio-openai-call"],
+            "queue": ["gemini-call", "lmstudio-openai-call"],
+            "session_managed": ["lmstudio-cloud", "lmstudio-local"],
+            "managed_http": ["gemini-interactions"],
+        },
+        "limits": {
+            "billing_active": bool(reg.get("billing_active")),
+            "gemini_pro_disabled": ((reg.get("quota_limits") or {})
+                                    .get("gemini-pro", {}).get("rpd") == 0),
+            "excluded_devices": sorted({(r["identifier"] or r["name_pattern"])
+                                         for r in excluded
+                                         if r["identifier"] or r["name_pattern"]}),
+            "blacklisted": [b.get("model") for b in rt.get("blacklist", [])],
+        },
+        "queue": queue_summary(),
+        "models": models,
+    }
+
+
+def _manifest_prompt(manifest, selected_model=None):
+    lines = [
+        "## BionicMetal dispatcher protocol",
+        "Model selection and task dispatch are controlled by the dispatcher. "
+        "Do not assume you can switch models mid-task; state missing capabilities "
+        "so the dispatcher can route, escalate, or queue the work.",
+        "Policies: " + ", ".join(sorted(manifest.get("policies", {}))),
+        "Task classes: " + ", ".join(manifest["task_classes"]),
+        "Requirements: " + ", ".join(manifest["needs"]),
+        "Gateway: Gemini uses router-call; LM Studio cloud/local uses the "
+        "OpenAI-compatible adapter; the queue executes both.",
+        "Async protocol: submit with `interact`, continue other work, then poll "
+        "`queue updates/inbox` or stream `queue watch`; results are returned in "
+        "the job record.",
+    ]
+    if selected_model:
+        lines.append("Currently routed to: " + selected_model)
+    limits = manifest["limits"]
+    lines.append("Limits: billing_active=%s, gemini_pro_disabled=%s"
+                 % (limits["billing_active"], limits["gemini_pro_disabled"]))
+    lines.append("")
+    lines.append("Available models:")
+    for m in manifest["models"]:
+        if not m["available"]:
+            continue
+        caps = ",".join(k for k, v in m["capabilities"].items() if v) or "text"
+        lines.append("- %s [%s/%s] context=%s speed=%s privacy=%s "
+                     "strengths=%s capabilities=%s"
+                     % (m["id"], m["provider"], m["tier"], m.get("context") or "?",
+                        m.get("speed"), m.get("privacy"),
+                        ",".join(m.get("strengths") or []) or "-", caps))
+    q = manifest.get("queue") or {}
+    lines.append("")
+    lines.append("Queue: %d queued, %d running, %d succeeded, %d failed."
+                 % (q.get("queued", 0), q.get("running", 0),
+                    q.get("succeeded", 0), q.get("failed", 0)))
+    lines.append("Use the dispatcher's capability manifest when planning: prefer "
+                 "models with the required context, modality, privacy, and tools; "
+                 "degrade explicitly when a capability is unavailable.")
+    return "\n".join(lines)
+
+
+def cmd_capabilities(args):
+    manifest = dispatcher_manifest()
+    if getattr(args, "prompt", False):
+        print(_manifest_prompt(manifest, getattr(args, "model", None)))
+    elif getattr(args, "json", False):
+        print(json.dumps(manifest, indent=2))
+    else:
+        print("Dispatcher protocol %s" % manifest["dispatcher_version"])
+        print("Policies: " + ", ".join(sorted(manifest["policies"])))
+        print("Models:")
+        for m in manifest["models"]:
+            print("  %-70s %-8s %s" % (m["id"], "available" if m["available"] else "blocked",
+                                        ",".join(m.get("strengths") or [])))
+    return 0
+
+
+def cmd_blacklist(args):
+    with state_lock():
+        rt = load_runtime()
+        bl = rt.setdefault("blacklist", [])
+        if args.remove:
+            before = len(bl)
+            rt["blacklist"] = [b for b in bl if b.get("model") != args.model]
+            save_runtime(rt)
+            print("removed %d blacklist entr(ies) for %s"
+                  % (before - len(rt["blacklist"]), args.model))
+        elif args.add:
+            if not args.model or not args.model.strip():
+                fail(EXIT_FAIL, "blacklist", "--add requires --model")
+            model = args.model.strip()
+            if not any(b.get("model") == model for b in bl):
+                bl.append({"model": model, "workspace": args.workspace or "",
+                           "reason": args.reason or "workspace-self model",
+                           "ts": now_iso()})
+            save_runtime(rt)
+            print("blacklisted %s (never select for delegated tasks)" % model)
+        else:
+            if not bl:
+                print("blacklist empty")
+            for b in bl:
+                print("  %-70s ws=%s reason=%s ts=%s"
+                      % (b.get("model"), b.get("workspace", ""),
+                         b.get("reason", ""), b.get("ts", "")))
+    return 0
+
+
+def cmd_note_running(args):
+    with state_lock():
+        rt = load_runtime()
+        run = rt.setdefault("running", [])
+        run.append({"model": args.model, "device": args.device or "",
+                    "state": args.state, "ts": now_iso()})
+        rt["running"] = run[-100:]
+        save_runtime(rt)
+    print("noted running model: %s [%s] on %s"
+          % (args.model, args.state, args.device or "unknown-device"))
+    return 0
+
+
+# ---------- commands: Gemini call ----------
+
+def _emit_cached(args, cached, fam, ws):
+    reply = cached.get("reply", "")
+    actual_fam = cached.get("family") or fam
+    record_cache_hit(actual_fam, ws)
+    if args.json:
+        print(json.dumps({"model": cached.get("model_version"),
+                          "family": actual_fam, "requested_family": fam,
+                          "reply": reply, "cached": True,
+                          "cost_usd": 0.0, "notional_usd": 0.0}, indent=2))
+    else:
+        print(reply)
+    return 0
+
+
+def _classify_http(status, body, retry_after=None):
+    """Classify an HTTP failure as retryable ("transient") or final.
+
+    Gemini encodes quota windows in prose and structured details. Parse what we
+    can and fail closed on an unrecognized 429 rather than retry-burning quota.
+    """
+    if status in (400, 401, 403, 404):
+        return "definite"
+    if status == 429:
+        low = body.lower()
+        daily = any(k in low for k in (
+            "per day", "per_day", "daily", "requests_per_model_per_day",
+            "requests per day", "rpd"))
+        minute = any(k in low for k in (
+            "per minute", "per_minute", "per-minute", "tokens per minute",
+            "input_token_count", "output_token_count", "tpm", "rpm",
+            "retry in", "retry_after"))
+        if daily and not minute:
+            return "definite"
+        if minute:
+            return "transient"
+        return "transient" if retry_after else "definite"
+    if 500 <= status <= 599:
+        return "transient"
+    return "definite"
+
+
+def _install_termination_handler():
+    """Convert SIGTERM from a cancelled Swift stream into KeyboardInterrupt so
+    the reservation is settled as unknown instead of left pending."""
+    def _term(signum, frame):
+        raise KeyboardInterrupt()
+    try:
+        signal.signal(signal.SIGTERM, _term)
+    except (ValueError, OSError):
+        pass
+
+
+def _bump_attempts(rid):
+    with state_lock():
+        rf = load_reservations()
+        item = rf["items"].get(rid)
+        if item:
+            item["attempts"] = item.get("attempts", 0) + 1
+            save_reservations(rf)
+
+
+def _backoff_delay(attempt, retry_after, max_backoff):
+    if retry_after:
+        try:
+            return min(float(retry_after), max_backoff)
+        except ValueError:
+            pass
+    return min(max_backoff, (2 ** attempt) + random.uniform(0, 0.5))
+
+
+def cmd_call(args):
+    reg = load_registry_strict()
+    model = args.model.replace("models/", "")
+    entry = None
+    for m in (reg.get("gemini") or {}).get("models") or []:
+        if isinstance(m, dict) and (m.get("name") or "").replace("models/", "") == model:
+            entry = m
+            break
+    if entry is None:
+        if model.startswith("cloud:") or model.startswith("local:"):
+            fail(EXIT_POLICY, "session_managed_model",
+                 "model '%s' is session-managed; router.py call cannot execute it. "
+                 "Use a Bionic session, then record usage with log --session/--tokens"
+                 % model, model=model)
+        fail(EXIT_POLICY, "unknown_model",
+             "model '%s' is not in registry.gemini.models; add it before calling" % model,
+             model=model)
+    fam = entry.get("family") or family_of(model)
+    tier = entry.get("tier", "free")
+    ws = args.workspace or workspace_label()
+
+    # Build the request BEFORE admission (validation cannot leak quota).
+    if getattr(args, "body_file", None):
+        try:
+            with open(args.body_file, "r", encoding="utf-8") as f:
+                body = json.load(f)
+        except (OSError, ValueError) as e:
+            fail(EXIT_FAIL, "body_file", str(e))
+        if not isinstance(body, dict):
+            fail(EXIT_FAIL, "body_file", "body JSON must be an object")
+    else:
+        prompt = args.prompt
+        if args.prompt_file:
+            try:
+                with open(args.prompt_file, "r", encoding="utf-8") as f:
+                    prompt = f.read()
+            except OSError as e:
+                fail(EXIT_FAIL, "prompt_file", str(e))
+        if not prompt:
+            fail(EXIT_FAIL, "prompt", "Provide --prompt or --prompt-file.")
+        body = {"contents": [{"parts": [{"text": prompt}]}]}
+        if args.system:
+            body["systemInstruction"] = {"parts": [{"text": args.system}]}
+        gc = {}
+        if args.max_output_tokens is not None:
+            gc["maxOutputTokens"] = args.max_output_tokens
+        if args.thinking_budget is not None:
+            gc["thinkingConfig"] = {"thinkingBudget": args.thinking_budget}
+        if gc:
+            body["generationConfig"] = gc
+
+    estimated_input = max(1, len(json.dumps(body)) // 4)
+
+    # Fail closed if quota state was quarantined. A reset ledger can over-admit.
+    gate_state = load_state()
+    load_reservations()
+    load_idem()
+    bad = [os.path.basename(p) for p in CORRUPT_PATHS
+           if os.path.basename(p) in ("usage.json", "reservations.json",
+                                      "idempotency.json")]
+    if bad and not args.allow_corrupt_reset:
+        fail(EXIT_POLICY, "state_corrupt",
+             "quota state was corrupt and has been quarantined; refusing admission "
+             "(inspect state/, then rerun with --allow-corrupt-reset if intentional)",
+             files=sorted(set(bad)))
+
+    # Gate BEFORE cache: a cached paid reply must not bypass approval.
+    ok, code, detail = gate_check(reg, model, fam, args.approval_topic, gate_state,
+                                  tier=tier, caller_ws=ws,
+                                  allow_self_approval=args.allow_self_approval)
+    if not ok:
+        fail(code, "gate", detail, model=model)
+
+    key = load_api_key()
+    if not key:
+        fail(EXIT_FAIL, "api_key",
+             "No Gemini API key (GEMINI_API_KEY env or config.json).")
+
+    cache_target = None
+    idem_key = None
+    if args.idempotency_key:
+        cache_target = "idem-" + hashlib.sha256(
+            (model + "|" + ws + "|" + args.idempotency_key).encode()).hexdigest()
+        idem_key = cache_target
+        status, item = idem_begin(idem_key, args.idempotency_ttl, ws, model)
+        if status == "hit":
+            cached = cache_get(cache_target, args.idempotency_ttl)
+            if cached:
+                return _emit_cached(args, cached, fam, ws)
+            fail(EXIT_CONFLICT, "idempotency",
+                 "idempotency journal says succeeded but cache entry is missing",
+                 key=args.idempotency_key)
+        if status == "pending":
+            if not args.wait:
+                fail(EXIT_CONFLICT, "idempotency",
+                     "an identical idempotent request is already in flight",
+                     key=args.idempotency_key)
+            deadline = time.time() + min(max(args.timeout, 30), 300)
+            while time.time() < deadline:
+                time.sleep(1.0)
+                status, item = idem_begin(idem_key, args.idempotency_ttl, ws, model)
+                if status == "hit":
+                    cached = cache_get(cache_target, args.idempotency_ttl)
+                    if cached:
+                        return _emit_cached(args, cached, fam, ws)
+                    break
+                if status == "acquired":
+                    break
+            else:
+                fail(EXIT_CONFLICT, "idempotency",
+                     "timed out waiting for the in-flight idempotent request",
+                     key=args.idempotency_key)
+    elif args.cache_ttl:
+        cache_target = request_cache_key(model, prompt, args.system,
+                                         args.max_output_tokens,
+                                         args.thinking_budget)
+        cached = cache_get(cache_target, args.cache_ttl)
+        if cached:
+            return _emit_cached(args, cached, fam, ws)
+
+    lim = effective_limits(reg, fam)
+
+    # Atomic admission: reserve under lock before any network I/O.
+    rid = None
+    for _ in range(5):
+        with state_lock():
+            st = load_state()
+            rf = load_reservations()
+            reconcile_stale_reservations(rf)
+            okq, reason, retry_s = check_quota(st, fam, lim,
+                                               input_tokens=estimated_input)
+            if okq:
+                fe = today_family(st, fam)
+                ts = now_iso()
+                fe["requests"] += 1
+                fe.setdefault("call_times", []).append(ts)
+                fe.setdefault("token_times", []).append(
+                    {"ts": ts, "n": estimated_input})
+                prune_call_times(fe)
+                rid = "r%s%s" % (rf.get("next", 1), secrets.token_hex(2))
+                rf["next"] = rf.get("next", 1) + 1
+                rf["items"][rid] = {"id": rid, "family": fam, "model": model,
+                                    "ws": ws, "day": pacific_today(), "started": ts,
+                                    "status": "pending", "attempts": 0,
+                                    "tier": tier, "token_ts": ts,
+                                    "estimated_input_tokens": estimated_input}
+                save_json(STATE_PATH, st)
+                save_reservations(rf)
+                break
+        if retry_s <= 0 or not args.wait:
+            if idem_key:
+                idem_finish(idem_key, "failed", note="quota: %s" % reason)
+            fail(EXIT_QUOTA, "quota", reason, family=fam)
+        time.sleep(min(retry_s, 65.0))
+    if rid is None:
+        if idem_key:
+            idem_finish(idem_key, "failed", note="quota: retries exhausted")
+        fail(EXIT_QUOTA, "quota",
+             "still over per-minute limit after retries", family=fam)
+
+    _install_termination_handler()
+    url = "%s/%s:generateContent" % (API_BASE, urllib.parse.quote(model))
+    attempt = 0
+    while True:
+        req = urllib.request.Request(
+            url, data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json", "x-goog-api-key": key})
+        t0 = time.time()
+        try:
+            with urllib.request.urlopen(req, timeout=args.timeout) as resp:
+                raw = resp.read().decode("utf-8")
+            try:
+                data = json.loads(raw)
+            except ValueError:
+                settle_unknown(rid, "malformed HTTP 200 body")
+                if idem_key:
+                    idem_finish(idem_key, "unknown", note="malformed response")
+                fail(EXIT_FAIL, "bad_response", raw[:300], reservation=rid)
+            break
+        except urllib.error.HTTPError as e:
+            err_body = e.read().decode("utf-8", errors="replace")[:800]
+            retry_after = e.headers.get("Retry-After")
+            if _classify_http(e.code, err_body, retry_after) == "transient" \
+                    and attempt < args.retries:
+                attempt += 1
+                _bump_attempts(rid)
+                time.sleep(_backoff_delay(attempt, retry_after, args.max_backoff))
+                continue
+            settle_failed(rid, "HTTP %d" % e.code)
+            if idem_key:
+                idem_finish(idem_key, "failed", note="HTTP %d" % e.code)
+            fail(EXIT_FAIL, "http_%d" % e.code, err_body, reservation=rid)
+        except TimeoutError:
+            settle_unknown(rid, "timeout: delivery uncertain")
+            if idem_key:
+                idem_finish(idem_key, "unknown", note="timeout")
+            fail(EXIT_FAIL, "timeout",
+                 "request may have been accepted; reservation kept as unknown",
+                 reservation=rid)
+        except urllib.error.URLError as e:
+            reason_txt = str(getattr(e, "reason", e))
+            low = reason_txt.lower()
+            pre_delivery = any(k in low for k in
+                               ("refused", "name or service", "nodename", "getaddrinfo"))
+            if pre_delivery and attempt < args.retries:
+                attempt += 1
+                _bump_attempts(rid)
+                time.sleep(_backoff_delay(attempt, None, args.max_backoff))
+                continue
+            if pre_delivery:
+                settle_failed(rid, "connection failed pre-delivery")
+                if idem_key:
+                    idem_finish(idem_key, "failed", note="pre-delivery network error")
+            else:
+                settle_unknown(rid, "connection error: delivery uncertain")
+                if idem_key:
+                    idem_finish(idem_key, "unknown", note="ambiguous network error")
+            fail(EXIT_FAIL, "network", reason_txt, reservation=rid)
+        except Exception as e:  # noqa: BLE001 - ambiguous transport failure
+            settle_unknown(rid, "exception: delivery uncertain")
+            if idem_key:
+                idem_finish(idem_key, "unknown", note="transport exception")
+            fail(EXIT_FAIL, "exception", str(e), reservation=rid)
+        except KeyboardInterrupt:
+            settle_unknown(rid, "interrupted during request")
+            if idem_key:
+                idem_finish(idem_key, "unknown", note="interrupted")
+            raise
+
+    candidates = data.get("candidates") or []
+    finish = candidates[0].get("finishReason") if candidates else None
+    text_parts = []
+    for cand in candidates:
+        for part in (cand.get("content", {}) or {}).get("parts") or []:
+            if isinstance(part, dict) and "text" in part:
+                text_parts.append(part["text"])
+    reply = "".join(text_parts)
+    usage = data.get("usageMetadata", {}) or {}
+    in_tok = int(usage.get("promptTokenCount") or 0)
+    out_tok = int(usage.get("candidatesTokenCount") or 0)
+    duration = round(time.time() - t0, 2)
+    actual_model = data.get("modelVersion") or model
+    actual_family = family_of(actual_model)
+    if actual_family not in (reg.get("quota_limits") or {}) \
+            or actual_family == "gemini-other":
+        actual_family = fam
+    price_model = actual_model if actual_family != fam else model
+    cost_actual, cost_notional = compute_cost(reg, "gemini", price_model,
+                                              actual_family, in_tok, out_tok)
+    settle_success(rid, in_tok, out_tok, cost_actual, cost_notional,
+                   duration, actual_model, actual_family=actual_family,
+                   actual_model=actual_model)
+    if cache_target:
+        cache_put(cache_target, {"ts": now_iso(), "reply": reply, "usage": usage,
+                                 "model_version": actual_model,
+                                 "family": actual_family})
+    if idem_key:
+        idem_finish(idem_key, "succeeded", cache_target,
+                    note="reconciled %s -> %s" % (fam, actual_family)
+                    if actual_family != fam else "")
+    if args.json:
+        print(json.dumps({"model": actual_model, "family": actual_family,
+                          "requested_family": fam,
+                          "reconciled": actual_family != fam,
+                          "reply": reply, "usage": usage,
+                          "finish_reason": finish, "duration_s": duration,
+                          "cost_usd": cost_actual, "notional_usd": cost_notional,
+                          "reservation": rid}, indent=2))
+    else:
+        print(reply)
+    return 0
+
+
+def cmd_stream(args):
+    """Stream Gemini SSE through stdout while the router owns quota/gate/ledger.
+
+    Swift never needs the API key: it launches this command and parses the SSE
+    `data:` lines. Reservations are settled from the stream's usageMetadata.
+    """
+    reg = load_registry_strict()
+    model = args.model.replace("models/", "")
+    entry = None
+    for m in (reg.get("gemini") or {}).get("models") or []:
+        if isinstance(m, dict) and (m.get("name") or "").replace("models/", "") == model:
+            entry = m
+            break
+    if entry is None:
+        fail(EXIT_POLICY, "unknown_model",
+             "model '%s' is not in registry.gemini.models" % model, model=model)
+    fam = entry.get("family") or family_of(model)
+    tier = entry.get("tier", "free")
+    ws = args.workspace or workspace_label()
+
+    if getattr(args, "body_file", None):
+        try:
+            with open(args.body_file, "r", encoding="utf-8") as f:
+                body = json.load(f)
+        except (OSError, ValueError) as e:
+            fail(EXIT_FAIL, "body_file", str(e))
+        if not isinstance(body, dict):
+            fail(EXIT_FAIL, "body_file", "body JSON must be an object")
+    else:
+        prompt = args.prompt
+        if args.prompt_file:
+            try:
+                with open(args.prompt_file, "r", encoding="utf-8") as f:
+                    prompt = f.read()
+            except OSError as e:
+                fail(EXIT_FAIL, "prompt_file", str(e))
+        if not prompt:
+            fail(EXIT_FAIL, "prompt", "Provide --prompt or --prompt-file.")
+        body = {"contents": [{"parts": [{"text": prompt}]}]}
+        if args.system:
+            body["systemInstruction"] = {"parts": [{"text": args.system}]}
+        gc = {}
+        if args.max_output_tokens is not None:
+            gc["maxOutputTokens"] = args.max_output_tokens
+        if args.thinking_budget is not None:
+            gc["thinkingConfig"] = {"thinkingBudget": args.thinking_budget}
+        if gc:
+            body["generationConfig"] = gc
+    estimated_input = max(1, len(json.dumps(body)) // 4)
+
+    gate_state = load_state()
+    load_reservations()
+    bad = [os.path.basename(p) for p in CORRUPT_PATHS
+           if os.path.basename(p) in ("usage.json", "reservations.json")]
+    if bad and not args.allow_corrupt_reset:
+        fail(EXIT_POLICY, "state_corrupt",
+             "quota state was corrupt and has been quarantined; refusing admission",
+             files=sorted(set(bad)))
+    ok, code, detail = gate_check(reg, model, fam, args.approval_topic, gate_state,
+                                  tier=tier, caller_ws=ws,
+                                  allow_self_approval=args.allow_self_approval)
+    if not ok:
+        fail(code, "gate", detail, model=model)
+    key = load_api_key()
+    if not key:
+        fail(EXIT_FAIL, "api_key", "No Gemini API key (GEMINI_API_KEY env or config.json).")
+
+    lim = effective_limits(reg, fam)
+    rid = None
+    for _ in range(5):
+        with state_lock():
+            st = load_state()
+            rf = load_reservations()
+            reconcile_stale_reservations(rf)
+            okq, reason, retry_s = check_quota(st, fam, lim,
+                                               input_tokens=estimated_input)
+            if okq:
+                fe = today_family(st, fam)
+                ts = now_iso()
+                fe["requests"] += 1
+                fe.setdefault("call_times", []).append(ts)
+                fe.setdefault("token_times", []).append({"ts": ts, "n": estimated_input})
+                prune_call_times(fe)
+                rid = "r%s%s" % (rf.get("next", 1), secrets.token_hex(2))
+                rf["next"] = rf.get("next", 1) + 1
+                rf["items"][rid] = {"id": rid, "family": fam, "model": model,
+                                    "ws": ws, "day": pacific_today(), "started": ts,
+                                    "status": "pending", "attempts": 0,
+                                    "tier": tier, "token_ts": ts,
+                                    "estimated_input_tokens": estimated_input}
+                save_json(STATE_PATH, st)
+                save_reservations(rf)
+                break
+        if retry_s <= 0 or not args.wait:
+            fail(EXIT_QUOTA, "quota", reason, family=fam)
+        time.sleep(min(retry_s, 65.0))
+    if rid is None:
+        fail(EXIT_QUOTA, "quota",
+             "still over per-minute limit after retries", family=fam)
+
+    _install_termination_handler()
+    url = "%s/%s:streamGenerateContent?alt=sse" % (
+        API_BASE, urllib.parse.quote(model))
+    req = urllib.request.Request(
+        url, data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json", "x-goog-api-key": key})
+    t0 = time.time()
+    usage = {}
+    actual_model = model
+    finish = None
+    text_len = 0
+    got_data = False
+    try:
+        with urllib.request.urlopen(req, timeout=args.timeout) as resp:
+            while True:
+                raw = resp.readline()
+                if not raw:
+                    break
+                line = raw.decode("utf-8", errors="replace")
+                sys.stdout.write(line)
+                sys.stdout.flush()
+                stripped = line.strip()
+                if not stripped.startswith("data:"):
+                    continue
+                payload = stripped[5:].strip()
+                if not payload or payload == "[DONE]":
+                    continue
+                try:
+                    obj = json.loads(payload)
+                except ValueError:
+                    continue
+                if obj.get("error"):
+                    settle_failed(rid, "stream error")
+                    fail(EXIT_FAIL, "stream_error",
+                         json.dumps(obj.get("error"))[:800], reservation=rid)
+                if obj.get("usageMetadata"):
+                    usage = obj["usageMetadata"]
+                if obj.get("modelVersion"):
+                    actual_model = obj["modelVersion"]
+                for cand in obj.get("candidates") or []:
+                    finish = cand.get("finishReason") or finish
+                    for part in (cand.get("content", {}) or {}).get("parts") or []:
+                        if isinstance(part, dict) and "text" in part:
+                            text_len += len(part["text"])
+                    got_data = True
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="replace")[:800]
+        settle_failed(rid, "HTTP %d" % e.code)
+        fail(EXIT_FAIL, "http_%d" % e.code, err_body, reservation=rid)
+    except TimeoutError:
+        settle_unknown(rid, "stream timeout: delivery uncertain")
+        fail(EXIT_FAIL, "timeout",
+             "stream timed out after partial output; reservation kept as unknown",
+             reservation=rid)
+    except urllib.error.URLError as e:
+        reason_txt = str(getattr(e, "reason", e))
+        low = reason_txt.lower()
+        pre_delivery = any(k in low for k in
+                           ("refused", "name or service", "nodename", "getaddrinfo"))
+        if pre_delivery and not got_data:
+            settle_failed(rid, "connection failed pre-delivery")
+        else:
+            settle_unknown(rid, "stream connection error: delivery uncertain")
+        fail(EXIT_FAIL, "network", reason_txt, reservation=rid)
+    except Exception as e:  # noqa: BLE001 - ambiguous transport failure
+        settle_unknown(rid, "stream exception: delivery uncertain")
+        fail(EXIT_FAIL, "stream_exception", str(e), reservation=rid)
+    except KeyboardInterrupt:
+        settle_unknown(rid, "interrupted mid-stream")
+        raise
+
+    if not got_data:
+        settle_unknown(rid, "empty stream")
+        fail(EXIT_FAIL, "empty_stream",
+             "stream ended without any candidate text", reservation=rid)
+    in_tok = int(usage.get("promptTokenCount") or estimated_input)
+    out_tok = int(usage.get("candidatesTokenCount") or max(1, text_len // 4))
+    duration = round(time.time() - t0, 2)
+    actual_family = family_of(actual_model)
+    if actual_family not in (reg.get("quota_limits") or {}) \
+            or actual_family == "gemini-other":
+        actual_family = fam
+    price_model = actual_model if actual_family != fam else model
+    cost_actual, cost_notional = compute_cost(reg, "gemini", price_model,
+                                              actual_family, in_tok, out_tok)
+    settle_success(rid, in_tok, out_tok, cost_actual, cost_notional,
+                   duration, actual_model, actual_family=actual_family,
+                   actual_model=actual_model)
+    return 0
+
+
+BIONIC_PROJECTS_DIR = os.environ.get("BIONIC_PROJECTS_DIR") or os.path.join(
+    os.path.expanduser("~"), ".lmstudio", "apps", "bionic", "projects")
+SESSION_USAGE_PATH = os.path.join(STATE_DIR, "session_usage.json")
+
+
+def _find_bionic_project(spec):
+    if os.path.isdir(spec):
+        return spec
+    try:
+        names = os.listdir(BIONIC_PROJECTS_DIR)
+    except OSError:
+        return None
+    low = spec.lower()
+    for name in names:
+        path = os.path.join(BIONIC_PROJECTS_DIR, name)
+        if name.lower().startswith(low):
+            return path
+        try:
+            with open(os.path.join(path, "project.json")) as f:
+                if (json.load(f).get("name") or "").lower() == low:
+                    return path
+        except (OSError, ValueError):
+            pass
+    return None
+
+
+def _bionic_session_estimate(project_spec, session_spec):
+    project_dir = _find_bionic_project(project_spec)
+    if not project_dir:
+        raise ValueError("project not found: %s" % project_spec)
+    db = os.path.join(project_dir, ".internal", "ng-sessions.sqlite")
+    if not os.path.exists(db):
+        raise ValueError("session database not found for %s" % project_spec)
+    import sqlite3
+    conn = sqlite3.connect("file:%s?mode=ro" % db, uri=True, timeout=5)
+    try:
+        row = conn.execute(
+            "select session_id, session_name, committed_head_entry_id "
+            "from sessions where session_id like ? order by updated_timestamp desc limit 1",
+            (session_spec + "%",)).fetchone()
+        if not row:
+            raise ValueError("session not found: %s" % session_spec)
+        session_id, session_name, head = row
+        in_chars = out_chars = 0
+        seen = set()
+        while head and head not in seen:
+            seen.add(head)
+            entry = conn.execute(
+                "select previous_id, entry_json from chat_entries where id=?",
+                (head,)).fetchone()
+            if not entry:
+                break
+            prev, raw = entry
+            try:
+                obj = json.loads(raw)
+            except ValueError:
+                obj = {}
+            msg = obj.get("message") or {}
+            role = msg.get("role")
+            text = "".join(part.get("text", "")
+                           for part in msg.get("parts", [])
+                           if part.get("type") == "text")
+            if role == "assistant":
+                out_chars += len(text)
+            elif role in ("user", "system", "tool"):
+                in_chars += len(text)
+            head = prev
+        return {
+            "project": os.path.basename(project_dir),
+            "session": session_id,
+            "session_name": session_name or "",
+            "input_tokens": max(0, (in_chars + 3) // 4),
+            "output_tokens": max(0, (out_chars + 3) // 4),
+            "input_chars": in_chars,
+            "output_chars": out_chars,
+        }
+    finally:
+        conn.close()
+
+
+def _session_delta(project, session, in_now, out_now):
+    with state_lock():
+        d = load_json(SESSION_USAGE_PATH, {"version": 1, "sessions": {}})
+        key = project + "/" + session
+        last = d["sessions"].get(key) or {"in": 0, "out": 0}
+        din = max(0, in_now - int(last.get("in", 0)))
+        dout = max(0, out_now - int(last.get("out", 0)))
+        d["sessions"][key] = {"in": in_now, "out": out_now, "updated": now_iso()}
+        save_json(SESSION_USAGE_PATH, d)
+        return din, dout
+
+
+LMSTUDIO_DEFAULT_BASE = "http://127.0.0.1:1234/v1"
+
+
+def _registry_model(reg, selector):
+    bare = (selector or "").replace("models/", "")
+    for provider in ("gemini", "lmstudio-cloud", "lmstudio-local"):
+        for m in (reg.get(provider) or {}).get("models", []):
+            ident = (m.get("name") or m.get("id") or "").replace("models/", "")
+            if ident == bare or (m.get("id") or "") == selector:
+                return provider, m
+    return None, None
+
+
+def _lmstudio_base():
+    env = os.environ.get("LMSTUDIO_BASE_URL")
+    if env:
+        return env.rstrip("/")
+    cfg = load_json(os.path.join(SKILL_DIR, "config.json"), {})
+    return (cfg.get("lmstudio_base_url") or LMSTUDIO_DEFAULT_BASE).rstrip("/")
+
+
+def _openai_message(data):
+    """Extract (content, finish_reason, tool_calls) from an OpenAI-style body.
+
+    Content may be a string or a list of typed parts depending on provider."""
+    try:
+        choice = data["choices"][0]
+    except (KeyError, IndexError, TypeError):
+        return "", None, None
+    message = choice.get("message") or {}
+    content = message.get("content")
+    if isinstance(content, list):
+        content = "".join(part.get("text", "") for part in content
+                          if isinstance(part, dict))
+    return content or "", choice.get("finish_reason"), message.get("tool_calls")
+
+
+def cmd_openai_call(args):
+    reg = load_registry_strict()
+    provider, entry = _registry_model(reg, args.model)
+    if not entry or provider not in ("lmstudio-cloud", "lmstudio-local"):
+        fail(EXIT_POLICY, "unknown_model",
+             "openai-call requires a registry LM Studio cloud/local model",
+             model=args.model)
+    fam = entry.get("family") or provider
+    api_model = entry.get("api_model") or args.model.split(":", 1)[-1]
+    if args.body_file:
+        try:
+            with open(args.body_file, encoding="utf-8") as f:
+                body = json.load(f)
+        except (OSError, ValueError) as e:
+            fail(EXIT_FAIL, "body_file", str(e))
+    else:
+        prompt = args.prompt
+        if args.prompt_file:
+            with open(args.prompt_file, encoding="utf-8") as f:
+                prompt = f.read()
+        if not prompt:
+            fail(EXIT_FAIL, "prompt", "Provide --prompt, --prompt-file, or --body-file")
+        body = {"messages": [{"role": "user", "content": prompt}]}
+    body["model"] = api_model
+    body["stream"] = False
+    if args.max_output_tokens is not None:
+        body["max_tokens"] = args.max_output_tokens
+    url = _lmstudio_base() + "/chat/completions"
+    headers = {"Content-Type": "application/json"}
+    key = os.environ.get("LMSTUDIO_API_KEY")
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    t0 = time.time()
+    in_tok = out_tok = 0
+    reply, finish, tool_calls, usage = "", None, None, {}
+    # A reasoning model can spend the whole budget thinking and emit no content.
+    # Re-sending the same cap cannot help, so widen it (bounded) before failing.
+    for _attempt in range(3):
+        req = urllib.request.Request(
+            url, data=json.dumps(body).encode("utf-8"), headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=args.timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode("utf-8", errors="replace")[:1200]
+            fail(EXIT_FAIL, "http_%d" % e.code, detail)
+        except Exception as e:  # noqa: BLE001
+            fail(EXIT_FAIL, "network", str(e))
+        usage = data.get("usage") or {}
+        in_tok += int(usage.get("prompt_tokens") or 0)
+        out_tok += int(usage.get("completion_tokens") or 0)
+        reply, finish, tool_calls = _openai_message(data)
+        if reply.strip() or tool_calls:
+            break
+        cap = int(body.get("max_tokens") or 0)
+        bumped = min(max(cap * 2, 512), 8192)
+        if finish != "length" or bumped <= cap:
+            break
+        body["max_tokens"] = bumped
+    # Empty content is not success: an issuing model cannot distinguish a silent
+    # provider from a real answer. Fail retryably so the queue rotates models.
+    if not reply.strip() and not tool_calls:
+        kind = "truncated" if finish == "length" else "empty_reply"
+        fail(EXIT_FAIL, kind,
+             "provider returned no message content"
+             + (" (stopped at max_output_tokens during reasoning)"
+                if finish == "length" else ""),
+             finish_reason=finish,
+             usage={"prompt_tokens": in_tok, "completion_tokens": out_tok})
+    duration = round(time.time() - t0, 2)
+    cost_actual, cost_notional = compute_cost(reg, provider, args.model, fam,
+                                              in_tok, out_tok)
+    ws = args.workspace or workspace_label()
+    with state_lock():
+        state = load_state()
+        record_call(state, fam, in_tok, out_tok, duration_s=duration,
+                    cost_actual=cost_actual, cost_notional=cost_notional,
+                    ws=ws)
+        save_json(STATE_PATH, state)
+    if args.json:
+        print(json.dumps({"model": data.get("model") or api_model,
+                          "family": fam, "provider": provider, "reply": reply,
+                          "finish_reason": finish,
+                          "usage": usage, "duration_s": duration,
+                          "cost_usd": cost_actual,
+                          "notional_usd": cost_notional}, indent=2))
+    else:
+        print(reply)
+    return 0
+
+
+def cmd_log(args):
+    reqs = args.requests if args.requests is not None else 1
+    if reqs < 1:
+        fail(EXIT_FAIL, "usage", "--requests must be >= 1")
+    if args.tokens_in < 0 or args.tokens_out < 0:
+        fail(EXIT_FAIL, "usage", "token counts must be >= 0")
+    reg = load_registry_strict()
+    model = args.model or ""
+    provider = None
+    fam = None
+    session_info = None
+    if getattr(args, "session", None):
+        raw = args.session
+        if "/" in raw:
+            project_spec, session_spec = raw.rsplit("/", 1)
+        else:
+            project_spec, session_spec = "", raw
+            for name in os.listdir(BIONIC_PROJECTS_DIR) \
+                    if os.path.isdir(BIONIC_PROJECTS_DIR) else []:
+                try:
+                    _bionic_session_estimate(os.path.join(BIONIC_PROJECTS_DIR, name),
+                                             session_spec)
+                    project_spec = os.path.join(BIONIC_PROJECTS_DIR, name)
+                    break
+                except ValueError:
+                    continue
+        if not project_spec:
+            fail(EXIT_POLICY, "session", "session not found: %s" % raw)
+        try:
+            session_info = _bionic_session_estimate(project_spec, session_spec)
+        except ValueError as e:
+            fail(EXIT_POLICY, "session", str(e))
+        din, dout = _session_delta(session_info["project"], session_info["session"],
+                                   session_info["input_tokens"],
+                                   session_info["output_tokens"])
+        if not model:
+            model = "session:%s" % session_info["session"][:8]
+        fam = args.family or "lmstudio-cloud"
+        provider = fam
+        if args.tokens_in == 0 and args.tokens_out == 0:
+            args.tokens_in, args.tokens_out = din, dout
+            session_info["delta_tokens_in"] = din
+            session_info["delta_tokens_out"] = dout
+            session_info["estimated"] = True
+    if args.family:
+        fam = args.family
+        if fam in ("lmstudio-cloud", "lmstudio-local"):
+            provider = fam
+        elif fam.startswith("gemini") or fam == "gemma4-api":
+            provider = "gemini"
+        else:
+            fail(EXIT_POLICY, "unknown_family",
+                 "unknown family '%s'; use lmstudio-cloud, lmstudio-local, "
+                 "gemini-*, or gemma4-api" % fam)
+    elif model.startswith("cloud:"):
+        fam, provider = "lmstudio-cloud", "lmstudio-cloud"
+    elif model.startswith("local:"):
+        fam, provider = "lmstudio-local", "lmstudio-local"
+    else:
+        found = None
+        bare = model.replace("models/", "")
+        for pkey in ("gemini", "lmstudio-cloud", "lmstudio-local"):
+            for m in (reg.get(pkey) or {}).get("models", []):
+                ident = m.get("name") or m.get("id") or ""
+                if ident.replace("models/", "") == bare:
+                    found = (pkey, m.get("family") or family_of(ident))
+                    break
+            if found:
+                break
+        if not found:
+            fail(EXIT_POLICY, "unknown_model",
+                 "model '%s' is not in the registry; prefix cloud:/local: or pass "
+                 "--family" % model)
+        provider, fam = found
+    cost_actual, cost_notional = compute_cost(reg, provider, model, fam,
+                                              args.tokens_in, args.tokens_out)
+    ws = args.workspace or workspace_label()
+    with state_lock():
+        state = load_state()
+        record_call(state, fam, args.tokens_in, args.tokens_out,
+                    duration_s=args.duration_s, cost_actual=cost_actual,
+                    cost_notional=cost_notional, ws=ws, requests=reqs)
+        save_json(STATE_PATH, state)
+    if args.json:
+        payload = {"family": fam, "provider": provider,
+                   "requests": reqs, "tokens_in": args.tokens_in,
+                   "tokens_out": args.tokens_out,
+                   "cost_usd": cost_actual,
+                   "notional_usd": cost_notional,
+                   "workspace": ws}
+        if session_info:
+            payload["session"] = session_info
+        print(json.dumps(payload, indent=2))
+    else:
+        print("logged %d request(s), +%d in / +%d out tokens to family '%s' (cost=%s)"
+              % (reqs, args.tokens_in, args.tokens_out, fam,
+                 "unknown" if cost_actual is None else "$%.4f" % cost_actual))
+    return 0
+
+
+def cmd_cost(args):
+    state = load_state()
+    reg = load_json(REGISTRY_PATH, {})
+    days = sorted(state.get("days", {}).keys())
+    if args.days:
+        days = days[-args.days:]
+    agg = {}
+    for d in days:
+        for fam, u in state["days"][d].get("families", {}).items():
+            a = agg.setdefault(fam, {"requests": 0, "in": 0, "out": 0, "cost": 0.0,
+                                     "notional": 0.0, "unpriced": 0, "cache_hits": 0})
+            a["requests"] += u.get("requests", 0)
+            a["in"] += u.get("input_tokens", 0)
+            a["out"] += u.get("output_tokens", 0)
+            a["cost"] += u.get("cost_usd", 0.0)
+            a["notional"] += u.get("notional_usd", 0.0)
+            a["unpriced"] += u.get("unpriced", 0)
+            a["cache_hits"] += u.get("cache_hits", 0)
+    tot_c = round(sum(a["cost"] for a in agg.values()), 6)
+    tot_n = round(sum(a["notional"] for a in agg.values()), 6)
+    if args.json:
+        print(json.dumps({"schema": 1, "days": days,
+                          "billing_active": bool(reg.get("billing_active")),
+                          "totals": {"actual_usd": tot_c, "notional_usd": tot_n},
+                          "families": agg}, indent=2))
+        return 0
+    print("Cost report — last %d active day(s): %s" % (len(days), ", ".join(days) or "none"))
+    for fam in sorted(agg):
+        a = agg[fam]
+        extra = ""
+        if a["unpriced"]:
+            extra += "  [%d unpriced, notional incomplete]" % a["unpriced"]
+        if a["cache_hits"]:
+            extra += "  [%d cache hits]" % a["cache_hits"]
+        print("  %-20s req=%-5d tok(in/out)=%d/%d  actual=$%.4f  notional=$%.4f%s"
+              % (fam, a["requests"], a["in"], a["out"], a["cost"], a["notional"], extra))
+    print("  TOTAL actual=$%.4f  notional=$%.4f" % (tot_c, tot_n))
+    if not reg.get("billing_active"):
+        print("  note: billing_active=false → Gemini actual=$0 (free tier); LM Studio cloud"
+              " credits are always real spend; notional compares paid rates.")
+    return 0
+
+
+def cmd_optimize(args):
+    reg = load_json(REGISTRY_PATH, {})
+    state = load_state()
+    rf = load_reservations()
+    day = state.get("days", {}).get(pacific_today(), {"families": {}, "decisions": []})
+    fams = day.get("families", {})
+    tips = []
+    for fam, lim in sorted((reg.get("quota_limits") or {}).items()):
+        if fam.startswith("_") or not isinstance(lim, dict):
+            continue
+        eff = effective_limits(reg, fam)
+        rpd = eff.get("rpd")
+        used = fams.get(fam, {}).get("requests", 0)
+        lat = fams.get(fam, {}).get("lat") or {}
+        avg_lat = (lat["sum"] / lat["n"]) if lat.get("n") else None
+        if rpd:
+            pct = 100 * used // rpd
+            if used >= rpd:
+                tips.append("EXHAUSTED: '%s' hit %d/%d rpd — route to fallback family"
+                            " until midnight PT" % (fam, used, rpd))
+            elif pct >= 80:
+                tips.append("HIGH UTILIZATION: '%s' at %d%% (%d/%d) — shift bulk work"
+                            % (fam, pct, used, rpd))
+        if avg_lat and avg_lat > 30:
+            tips.append("SLOW: '%s' averaging %.0fs — reserve for non-latency-sensitive tasks"
+                        % (fam, avg_lat))
+    hits = sum(f.get("cache_hits", 0) for f in fams.values())
+    if hits:
+        tips.append("cache: %d hit(s) today — $0 and zero quota consumed" % hits)
+    pend = [i for i in rf.get("items", {}).values() if i.get("status") == "pending"]
+    unk = [i for i in rf.get("items", {}).values() if i.get("status") == "unknown"]
+    if pend:
+        tips.append("reservations: %d pending (in flight)" % len(pend))
+    if unk:
+        tips.append("reservations: %d unknown outcomes — quota may be slightly"
+                    " conservative; run 'compact' to reconcile" % len(unk))
+    dlog = load_json(DISPATCH_LOG_PATH, [])[-50:]
+    if dlog:
+        picks = {}
+        for r in dlog:
+            m = (r.get("primary") or {}).get("model", "?")
+            picks[m] = picks.get(m, 0) + 1
+        top = max(picks.items(), key=lambda kv: kv[1])
+        tips.append("dispatch history: %d decisions; most-picked '%s' (%dx)"
+                    % (len(dlog), top[0], top[1]))
+    for model in sorted(circuit_snapshot()):
+        tips.append("CIRCUIT OPEN: %s excluded until cooldown expires" % model)
+    if not tips:
+        tips.append("all healthy: no exhausted families, no slow averages, low utilization")
+    if args.json:
+        print(json.dumps({"schema": 1, "date": pacific_today(),
+                          "recommendations": tips}, indent=2))
+        return 0
+    print("Optimization report — %s (Pacific)" % pacific_today())
+    print("Recommendations:")
+    for t in tips:
+        print("  - %s" % t)
+    return 0
+
+
+# ---------- capability routing helpers ----------
+
+TASK_KEYWORDS = {
+    "vision": ("image", "photo", "screenshot", "diagram", "visual", "ocr"),
+    "code": ("code", "function", "class ", "debug", "bug", "swift", "python",
+             "javascript", "typescript", "rust", "sql", "api", "compile", "test"),
+    "extraction": ("extract", "json", "schema", "parse", "structured", "fields"),
+    "summarization": ("summarize", "summary", "tl;dr", "condense", "shorten"),
+    "research": ("research", "compare", "analyze", "source", "cite", "evidence",
+                 "investigate", "literature"),
+}
+
+
+def classify_task(text):
+    low = (text or "").lower()
+    scores = {name: sum(1 for word in words if word in low)
+              for name, words in TASK_KEYWORDS.items()}
+    best = max(scores, key=lambda k: scores[k])
+    return best if scores[best] > 0 else "chat"
+
+
+def quality_stats(entries, task_class=None):
+    scoped = [e for e in entries
+              if task_class and e.get("task_class") == task_class]
+    if scoped:
+        entries = scoped
+    ratings = [e.get("quality") for e in entries if isinstance(e.get("quality"), int)]
+    outcomes = [e.get("success") for e in entries if e.get("success") is not None]
+    n = max(len(ratings), len(outcomes))
+    # Shrink sparse samples toward neutral priors: quality 3.0, success 0.5.
+    avg_quality = (sum(ratings) + 6.0) / (len(ratings) + 2.0)
+    success_rate = (sum(1 for x in outcomes if x) + 1.0) / (len(outcomes) + 2.0)
+    return {"n": n, "avg_quality": round(avg_quality, 3),
+            "success_rate": round(success_rate, 3),
+            "ratings": len(ratings), "outcomes": len(outcomes),
+            "scoped": bool(scoped), "task_class": task_class}
+
+
+FITNESS_HALF_LIFE_DAYS = 7.0
+
+
+def fitness_load():
+    d = load_json(FITNESS_PATH, {"version": 1, "models": {}})
+    if not isinstance(d, dict) or not isinstance(d.get("models"), dict):
+        d = {"version": 1, "models": {}}
+    return d
+
+
+def fitness_record(model, task_class, ok, latency_s=None, empty=False,
+                   truncated=False, retries=0, cost_usd=None):
+    """Record one observed outcome. The queue is the sensor: these samples are
+    what the selector actually learns from, not human opinion."""
+    model = canonical_model(model)
+    task_class = task_class or "chat"
+    with state_lock():
+        d = fitness_load()
+        entry = d["models"].setdefault(model, {"classes": {}, "events": []})
+        entry["events"].append({
+            "ts": now_iso(), "task_class": task_class, "ok": bool(ok),
+            "latency_s": None if latency_s is None else round(float(latency_s), 2),
+            "empty": bool(empty), "truncated": bool(truncated),
+            "retries": int(retries or 0),
+            "cost_usd": cost_usd})
+        # Raw events drive decayed stats; keep the tail bounded.
+        entry["events"] = entry["events"][-400:]
+        agg = entry["classes"].setdefault(task_class, {})
+        agg["n"] = int(agg.get("n", 0)) + 1
+        agg["ok"] = int(agg.get("ok", 0)) + (1 if ok else 0)
+        agg["empty"] = int(agg.get("empty", 0)) + (1 if empty else 0)
+        agg["truncated"] = int(agg.get("truncated", 0)) + (1 if truncated else 0)
+        agg["retries"] = int(agg.get("retries", 0)) + int(retries or 0)
+        if latency_s is not None:
+            lat = agg.setdefault("latencies", [])
+            lat.append(round(float(latency_s), 2))
+            agg["latencies"] = lat[-50:]
+        d["models"][model] = entry
+        save_json(FITNESS_PATH, d)
+
+
+def _decay_weight(ts_text):
+    try:
+        age = (datetime.now(PACIFIC) - datetime.fromisoformat(ts_text)).total_seconds()
+    except (TypeError, ValueError):
+        return 0.0
+    if age < 0:
+        return 1.0
+    return 0.5 ** (age / (FITNESS_HALF_LIFE_DAYS * 86400.0))
+
+
+def fitness_stats(model, task_class=None, min_weight=0.05):
+    """Decayed outcome statistics for one model, optionally one task class.
+
+    Recent samples dominate: a model that was good last month but truncates
+    today must lose to the one that works today. Sparse data shrinks toward
+    neutral priors so an unknown model is not punished for being new."""
+    model = canonical_model(model)
+    entry = fitness_load()["models"].get(model) or {}
+    events = [e for e in entry.get("events", [])
+              if not task_class or e.get("task_class") == task_class]
+    weight = 0.0
+    ok_w = 0.0
+    empty_w = 0.0
+    trunc_w = 0.0
+    retry_w = 0.0
+    latencies = []
+    for event in events:
+        w = _decay_weight(event.get("ts"))
+        if w < min_weight:
+            continue
+        weight += w
+        if event.get("ok"):
+            ok_w += w
+        if event.get("empty"):
+            empty_w += w
+        if event.get("truncated"):
+            trunc_w += w
+        retry_w += w * float(event.get("retries") or 0)
+        if event.get("latency_s") is not None:
+            latencies.append((float(event["latency_s"]), w))
+    # shrink to priors: success 0.5, plus two pseudo-observations
+    success = (ok_w + 1.0) / (weight + 2.0)
+    empty_rate = empty_w / weight if weight else 0.0
+    truncation_rate = trunc_w / weight if weight else 0.0
+    retries_per_job = retry_w / weight if weight else 0.0
+    p50 = p95 = None
+    if latencies:
+        ordered = sorted(latencies)
+        total = sum(w for _, w in ordered)
+        def at(fraction):
+            target = total * fraction
+            seen = 0.0
+            for value, w in ordered:
+                seen += w
+                if seen >= target:
+                    return value
+            return ordered[-1][0]
+        p50, p95 = at(0.5), at(0.95)
+    return {"n": len(events), "weight": round(weight, 2),
+            "success": round(success, 3),
+            "empty_rate": round(empty_rate, 3),
+            "truncation_rate": round(truncation_rate, 3),
+            "retries_per_job": round(retries_per_job, 2),
+            "p50_latency": p50, "p95_latency": p95,
+            "task_class": task_class, "model": model}
+
+
+def job_task_class(job):
+    """Task class for a job, derived from its prompt text — the queue records
+    outcomes against the kind of work that produced them."""
+    text = ""
+    path = job.get("prompt_file")
+    if path:
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read(2000)
+        except OSError:
+            text = ""
+    if not text:
+        text = (job.get("model") or "") and ""
+    return classify_task(text)
+
+
+def queue_load_by_model():
+    """Jobs queued or running per model — the queuing signal for selection."""
+    load = {}
+    for job in queue_all():
+        if job.get("status") in ("queued", "running"):
+            model = canonical_model(job.get("model") or "")
+            load[model] = load.get(model, 0) + 1
+    return load
+
+
+def load_circuits():
+    d = load_json(CIRCUIT_PATH, {"version": 1, "models": {}})
+    if not isinstance(d, dict) or not isinstance(d.get("models"), dict):
+        d = {"version": 1, "models": {}}
+    return d
+
+
+def _circuit_record_locked(model, ok):
+    model = canonical_model(model)
+    d = load_circuits()
+    now = datetime.now(PACIFIC)
+    entry = d["models"].setdefault(model, {"events": [], "open_until": None})
+    events = [e for e in entry.get("events", [])
+              if now - datetime.fromisoformat(e["ts"]) < timedelta(hours=1)]
+    events.append({"ts": now.isoformat(), "ok": bool(ok)})
+    entry["events"] = events[-20:]
+    recent = entry["events"][-5:]
+    if len(recent) >= 4 and sum(1 for e in recent if not e["ok"]) >= 3 \
+            and sum(1 for e in recent if e["ok"]) <= 1:
+        entry["open_until"] = (now + timedelta(minutes=5)).isoformat()
+        entry["reason"] = "recent failure rate too high"
+    d["models"][model] = entry
+    save_json(CIRCUIT_PATH, d)
+
+
+def circuit_open(model):
+    d = load_circuits()
+    entry = d["models"].get(canonical_model(model)) or {}
+    try:
+        return datetime.fromisoformat(entry.get("open_until") or "") > datetime.now(PACIFIC)
+    except (TypeError, ValueError):
+        return False
+
+
+def circuit_snapshot():
+    d = load_circuits()
+    now = datetime.now(PACIFIC)
+    out = {}
+    for model, entry in d.get("models", {}).items():
+        try:
+            open_now = datetime.fromisoformat(entry.get("open_until") or "") > now
+        except (TypeError, ValueError):
+            open_now = False
+        if open_now:
+            out[model] = entry
+    return out
+
+
+# ---------- commands: dispatch ----------
+
+def _evals_by_model():
+    by = {}
+    for e in load_json(EVALS_PATH, []):
+        if isinstance(e, dict) and e.get("model"):
+            by.setdefault(canonical_model(e["model"]), []).append(e)
+    return by
+
+
+def cmd_dispatch(args):
+    reg = load_registry_strict()
+    state = load_state()
+    rt = load_runtime()
+    mine = args.workspace or workspace_label()
+    blacklisted = {b.get("model") for b in rt.get("blacklist", [])}
+    excluded = excluded_devices(reg)
+    evals = _evals_by_model()
+    billing_active = bool(reg.get("billing_active"))
+
+    policy_name = getattr(args, "policy", "balanced") or "balanced"
+    policy_modes = reg.get("policy_modes") or {}
+    weights = policy_modes.get(policy_name) or policy_modes.get("balanced") or {
+        "quality": 1.0, "success": 1.0, "latency": 0.6,
+        "cost": 1.0, "privacy": 0.4, "diversity": 0.5}
+    task_class = classify_task(args.task)
+    needs = {n.strip().lower() for n in (getattr(args, "needs", "") or "").split(",")
+             if n.strip()}
+    if task_class == "vision":
+        needs.add("vision")
+    estimated_tokens = max(1, len(args.task) // 4)
+    if estimated_tokens > 100_000:
+        needs.add("long-context")
+    private_only = bool(getattr(args, "private_only", False)) or policy_name == "private"
+    risk = getattr(args, "risk", "normal") or "normal"
+    callable_only = bool(getattr(args, "callable_only", False))
+    allow_lite_high = bool(getattr(args, "allow_lite_high", False))
+    minimums = reg.get("task_minimums") or {}
+    floor = minimums.get(task_class, "lite")
+    if args.complexity == "high":
+        floor = minimums.get("_high_complexity", "standard")
+    class_rank = {"lite": 0, "standard": 1, "strong": 2}
+
+    fp = task_fingerprint(args.task)
+    all_open = open_tasks(load_tasks())
+    others = [t for t in all_open if t.get("ws") != mine]
+    dups = [t for t in others if t.get("fingerprint") == fp]
+
+    cands = []
+    circuit_skipped = []
+    rejected = {}
+    load_map = queue_load_by_model()
+    for provider in ("gemini", "lmstudio-cloud", "lmstudio-local"):
+        for m in (reg.get(provider) or {}).get("models", []):
+            ident = m.get("name") or m.get("id")
+            if ident in blacklisted:
+                rejected[ident] = "blacklisted"
+                continue
+            if circuit_open(ident):
+                circuit_skipped.append(ident)
+                continue
+            if provider == "lmstudio-local" and model_excluded(m, excluded):
+                rejected[ident] = "excluded device"
+                continue
+            fam = m.get("family") or family_of(ident)
+            tier = m.get("tier", "free")
+            execution = "router-call" if provider == "gemini" else "openai-call"
+            router_callable = execution == "router-call"
+            queue_executable = True
+            if callable_only and not queue_executable:
+                rejected[ident] = "not queue-executable"
+                continue
+            cap_class = m.get("capability_class", "standard")
+            if class_rank.get(cap_class, 1) < class_rank.get(floor, 0) \
+                    and not allow_lite_high:
+                rejected[ident] = "capability floor (%s < %s)" % (cap_class, floor)
+                continue
+            caps = m.get("capabilities") or {}
+            if "vision" in needs and not caps.get("vision"):
+                rejected[ident] = "vision required"
+                continue
+            if "tools" in needs and not caps.get("tools"):
+                rejected[ident] = "tools required"
+                continue
+            if "json" in needs and not caps.get("json"):
+                rejected[ident] = "structured output required"
+                continue
+            context = int(m.get("context") or 0)
+            if "long-context" in needs and context < estimated_tokens:
+                rejected[ident] = "context too small"
+                continue
+            privacy = m.get("privacy", "hosted")
+            if private_only and privacy != "local":
+                rejected[ident] = "private-only policy"
+                continue
+            if provider == "gemini":
+                eff = effective_limits(reg, fam)
+                rpd = eff.get("rpd")
+                used = day_family(state, pacific_today(), fam)["requests"]
+                if rpd == 0:
+                    rejected[ident] = "zero quota on current tier"
+                    continue
+                if rpd is not None and used >= rpd:
+                    rejected[ident] = "daily quota exhausted"
+                    continue
+            if tier in ("gated", "paid") and provider == "gemini":
+                if args.priority != "high" or not billing_active:
+                    rejected[ident] = "gate/billing"
+                    continue
+            score = {"free": 0.0, "paid": 20.0, "gated": 60.0}.get(tier, 30.0)
+            score *= max(0.4, float(weights.get("cost", 1.0)))
+            rationale = []
+            if tier in ("gated", "paid") and provider == "gemini":
+                score += 20.0
+                rationale.append("PAID: approval poll required")
+            if args.complexity == "high" and tier == "paid" \
+                    and policy_name in ("balanced", "best_quality", "high_stakes"):
+                score = -10.0
+                rationale.append("complex task: paid cloud preferred")
+            elif args.complexity in ("low", "medium") and tier == "paid":
+                score += 15.0 * float(weights.get("cost", 1.0))
+                rationale.append("%s complexity: free-first" % args.complexity)
+            lat = day_family(state, pacific_today(), fam).get("lat") or {}
+            avg_lat = (lat["sum"] / lat["n"]) if lat.get("n") else None
+            speed = m.get("speed", "balanced")
+            speed_penalty = {"fast": 0.0, "balanced": 3.0, "slow": 8.0}.get(speed, 4.0)
+            score += speed_penalty * float(weights.get("latency", 0.6))
+            if args.latency_sensitive:
+                if speed == "fast":
+                    score -= 5.0 * float(weights.get("latency", 0.6))
+                    rationale.append("fast class")
+                elif avg_lat and avg_lat > 30:
+                    score += 10.0 * float(weights.get("latency", 0.6))
+                    rationale.append("learned slow (%.0fs)" % avg_lat)
+            if avg_lat is not None:
+                score += min(10.0, avg_lat / 10.0) * float(weights.get("latency", 0.6))
+            entry = price_for(reg, ident, fam)
+            if entry and entry.get("in_per_mtok") is not None:
+                rate = float(entry["in_per_mtok"]) + float(entry.get("out_per_mtok") or 0) / 4.0
+                if provider == "gemini" and not billing_active:
+                    rate = 0.0
+                score += min(10.0, rate) * float(weights.get("cost", 1.0))
+            elif provider != "lmstudio-local":
+                score += 8.0 * float(weights.get("cost", 1.0))
+                rationale.append("price unknown")
+            stats = quality_stats(evals.get(canonical_model(ident), []), task_class)
+            score -= (stats["avg_quality"] - 3.0) * 2.4 * float(weights.get("quality", 1.0))
+            score -= (stats["success_rate"] - 0.5) * 10.0 * float(weights.get("success", 1.0))
+            if stats["n"]:
+                rationale.append("quality %.1f success %.0f%% n=%d"
+                                 % (stats["avg_quality"], stats["success_rate"] * 100,
+                                    stats["n"]))
+            # Observed outcomes recorded by the queue itself: the model that
+            # actually finishes this kind of work outranks the one that merely
+            # looks good on paper.
+            fit = fitness_stats(canonical_model(ident), task_class)
+            if fit["n"] >= 3:
+                score -= (fit["success"] - 0.5) * 9.0 * float(weights.get("success", 1.0))
+                score += (fit["empty_rate"] * 5.0
+                          + fit["truncation_rate"] * 4.0) * float(weights.get("quality", 1.0))
+                if fit["p95_latency"]:
+                    score += min(10.0, fit["p95_latency"] / 10.0) \
+                        * float(weights.get("latency", 0.5))
+                rationale.append("observed %.0f%% ok n=%d empty %.0f%% p95 %.0fs"
+                                 % (fit["success"] * 100, fit["n"],
+                                    fit["empty_rate"] * 100, fit["p95_latency"] or 0))
+            if fit["n"] < 5:
+                # Exploration bonus: an under-sampled model must still get tried.
+                score -= 1.5 * (1.0 - fit["n"] / 5.0)
+            load_now = load_map.get(canonical_model(ident), 0)
+            if load_now:
+                score += min(6.0, load_now * 1.5)
+                rationale.append("queue load %d" % load_now)
+                if load_now >= int(m.get("max_concurrency") or 1):
+                    score += 6.0
+                    rationale.append("saturated")
+            strengths = set(m.get("strengths") or [])
+            if task_class in strengths:
+                score -= 4.0 * float(weights.get("quality", 1.0))
+                rationale.append("%s fit" % task_class)
+            elif task_class != "chat":
+                score += 2.0
+            if privacy == "local":
+                score -= 3.0 * float(weights.get("privacy", 0.4))
+                rationale.append("local privacy")
+            elif private_only:
+                continue
+            else:
+                score += 1.0 * float(weights.get("privacy", 0.4))
+            if risk == "high" and tier == "free" and provider == "lmstudio-cloud":
+                score -= 2.0
+            cands.append({"model": ident, "provider": provider, "family": fam,
+                          "tier": tier, "score": round(score, 1),
+                          "execution": execution,
+                          "router_callable": router_callable,
+                          "queue_executable": queue_executable,
+                          "capability_class": cap_class,
+                          "speed": speed, "context": context, "privacy": privacy,
+                          "strengths": sorted(strengths),
+                          "avg_quality": stats["avg_quality"],
+                          "success_rate": stats["success_rate"],
+                          "samples": stats["n"],
+                          "observed": {"n": fit["n"], "success": fit["success"],
+                                       "empty_rate": fit["empty_rate"],
+                                       "truncation_rate": fit["truncation_rate"],
+                                       "p50_latency": fit["p50_latency"],
+                                       "p95_latency": fit["p95_latency"]},
+                          "queue_load": load_now,
+                          "rationale": "; ".join(rationale) or "policy default"})
+    if not cands:
+        fail(EXIT_FAIL, "no_eligible_models",
+             "no eligible models after capability/quota/circuit filtering",
+             task=args.task[:200], needs=sorted(needs),
+             policy=policy_name, rejected=rejected)
+    cands.sort(key=lambda c: (c["score"], c["model"]))
+    primary = cands[0]
+    # Prefer a diverse fallback chain: different provider/family first.
+    fallbacks = []
+    seen = {(primary["provider"], primary["family"])}
+    for c in cands[1:]:
+        key = (c["provider"], c["family"])
+        if key in seen:
+            continue
+        fallbacks.append(c)
+        seen.add(key)
+        if len(fallbacks) >= 3:
+            break
+    for c in cands[1:]:
+        if len(fallbacks) >= 3:
+            break
+        if c not in fallbacks:
+            fallbacks.append(c)
+    if primary["tier"] != "free" and all(f["tier"] != "free" for f in fallbacks):
+        best_free = next((c for c in cands[1:] if c["tier"] == "free"), None)
+        if best_free and best_free not in fallbacks:
+            fallbacks = (fallbacks[:2] + [best_free]) if len(fallbacks) >= 3 \
+                else fallbacks + [best_free]
+    profile = {"task_class": task_class, "needs": sorted(needs),
+               "estimated_tokens": estimated_tokens,
+               "private_only": private_only, "risk": risk,
+               "policy": policy_name, "capability_floor": floor}
+    warnings = []
+    if primary["tier"] == "free" and args.complexity == "high":
+        warnings.append("high-complexity task routed to a free-tier model; verify quality")
+    if not primary.get("router_callable"):
+        warnings.append("primary executes through the LM Studio OpenAI adapter, not router.py call")
+    if primary.get("capability_class") == "lite" and args.complexity == "high":
+        warnings.append("capability floor overridden: lite model on high-complexity task")
+    result = {"schema": 1, "protocol": "dispatcher",
+              "generated": now_iso(), "workspace": mine,
+              "task": args.task[:300], "complexity": args.complexity,
+              "priority": args.priority, "latency_sensitive": args.latency_sensitive,
+              "policy": policy_name, "profile": profile,
+              "warnings": warnings,
+              "primary": primary, "fallbacks": fallbacks,
+              "candidates_considered": len(cands),
+              "circuit_open": circuit_skipped,
+              "rejected": rejected,
+              "other_workspaces_inflight": [
+                  {"ws": t.get("ws"), "task": t.get("task"), "model": t.get("model"),
+                   "since": t.get("started"), "id": t.get("id")} for t in others],
+              "duplicates": [t.get("id") for t in dups],
+              "duplicate_blocked": bool(dups) and not args.allow_duplicate}
+    with state_lock():
+        dlog = load_json(DISPATCH_LOG_PATH, [])
+        dlog.append(result)
+        save_json(DISPATCH_LOG_PATH, dlog[-200:])
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        p = result["primary"]
+        print("POLICY  : %s · task=%s · chars=%d · needs=%s"
+              % (policy_name, task_class, estimated_tokens,
+                 ",".join(sorted(needs)) or "-"))
+        print("PRIMARY : %s [%s/%s/%s] score=%.1f — %s"
+              % (p["model"], p["provider"], p["tier"], p["capability_class"],
+                 p["score"], p["rationale"]))
+        for warning in warnings:
+            print("WARNING : " + warning)
+        for f in result["fallbacks"]:
+            print("FALLBACK: %-60s [%s] score=%.1f — %s"
+                  % (f["model"], f["tier"], f["score"], f["rationale"]))
+        for o in result["other_workspaces_inflight"]:
+            print("IN-FLIGHT elsewhere: %s — %s (model=%s since %s, id=%s)"
+                  % (o["ws"], (o["task"] or "?")[:80], o["model"] or "-",
+                     (o["since"] or "")[:19], o["id"]))
+    if result["duplicate_blocked"]:
+        print("DUPLICATE WORK: an identical task is in flight elsewhere; pass"
+              " --allow-duplicate to override.", file=sys.stderr)
+        return 3
+    return 0
+
+
+# ---------- commands: task lifecycle ----------
+
+LEASE_HOURS = 4
+
+
+def cmd_announce(args):
+    ws = args.workspace or workspace_label()
+    msg = ""
+    task_id = None
+    with state_lock():
+        store = load_tasks()
+        tasks = store.setdefault("tasks", {})
+        if args.event == "start":
+            private = bool(getattr(args, "private", False))
+            display_task = "" if private else (args.task or "")
+            fp = task_fingerprint(args.task or "")
+            dups = [t for t in tasks.values()
+                    if t.get("status") == "open" and t.get("fingerprint") == fp]
+            if dups and not args.force:
+                fail(EXIT_TASK, "duplicate_work",
+                     "an identical task is already open; pass --force to start anyway",
+                     duplicates=[{"ws": d.get("ws"), "id": d.get("id")}
+                                 for d in dups])
+            tid = None
+            while tid is None or tid in tasks:
+                tid = secrets.token_hex(4)
+            now = datetime.now(PACIFIC)
+            task_id = tid
+            tasks[tid] = {"id": tid, "ws": ws, "task": display_task[:200],
+                          "private": private,
+                          "model": args.model or "", "note": args.note or "",
+                          "status": "open", "started": now.isoformat(),
+                          "finished": None, "heartbeat": now.isoformat(),
+                          "lease_expires": (now + timedelta(hours=LEASE_HOURS)).isoformat(),
+                          "fingerprint": fp}
+            save_tasks(store)
+            add_activity(ws, "start", task=display_task, model=args.model or "",
+                         note=args.note or "", tid=tid)
+            msg = ("announced [%s] start — private task (task id: %s)" % (ws, tid)
+                   if private else
+                   "announced [%s] start — %s (task id: %s)" % (ws, args.task or "", tid))
+            if dups:
+                msg += "\nWARNING: identical task already in flight: %s" \
+                    % ", ".join("%s/%s" % (d.get("ws"), d.get("id")) for d in dups)
+        elif args.event in ("finish", "fail", "heartbeat"):
+            target = tasks.get(getattr(args, "task_id", None) or "")
+            if target is None and args.task:
+                for t in reversed(list(tasks.values())):
+                    if t.get("status") == "open" and t.get("ws") == ws \
+                            and t.get("task") == (args.task or "")[:200]:
+                        target = t
+                        break
+            if target is None:
+                fail(EXIT_TASK, "task_not_found",
+                     "no matching open task (pass --id or the exact --task)")
+            if target.get("status") != "open":
+                fail(EXIT_TASK, "task_closed",
+                     "task %s is already %s" % (target.get("id"),
+                                                 target.get("status")))
+            if target.get("ws") != ws and not args.force:
+                fail(EXIT_TASK, "task_not_owner",
+                     "task %s belongs to workspace '%s' (use --force to override)"
+                     % (target.get("id"), target.get("ws")))
+            task_id = target["id"]
+            now = datetime.now(PACIFIC)
+            if args.event == "heartbeat":
+                target["heartbeat"] = now.isoformat()
+                target["lease_expires"] = (now + timedelta(hours=LEASE_HOURS)).isoformat()
+                save_tasks(store)
+                add_activity(ws, "heartbeat", task=target.get("task", ""),
+                             model=target.get("model", ""), tid=target["id"])
+                msg = "heartbeat [%s] — %s (task id: %s, lease extended %dh)" \
+                    % (ws, target.get("task", ""), target["id"], LEASE_HOURS)
+            else:
+                target["status"] = "done" if args.event == "finish" else "failed"
+                target["finished"] = now.isoformat()
+                save_tasks(store)
+                add_activity(ws, args.event, task=target.get("task", ""),
+                             model=target.get("model", ""),
+                             note=args.note or "", tid=target["id"])
+                msg = "announced [%s] %s — %s (task id: %s)" \
+                    % (ws, args.event, target.get("task", ""), target["id"])
+        else:  # note
+            add_activity(ws, "note", task=args.task or "",
+                         model=args.model or "", note=args.note or "")
+            msg = "announced [%s] note — %s" % (ws, args.task or args.note or "")
+    if getattr(args, "json", False):
+        print(json.dumps({"schema": 1, "event": args.event, "workspace": ws,
+                          "task_id": task_id, "message": msg}, indent=2))
+    else:
+        print(msg)
+    return 0
+
+
+def cmd_decision(args):
+    if args.approves < 0 or args.denies < 0:
+        fail(EXIT_FAIL, "decision", "poll counts must be >= 0")
+    if not args.topic.strip():
+        fail(EXIT_FAIL, "decision", "--topic must be non-empty")
+    ws = args.workspace or workspace_label()
+    record = {"ts": now_iso(), "topic": args.topic.strip(),
+              "approves": args.approves, "denies": args.denies,
+              "used_paid_gemini": bool(args.used), "note": args.note or "",
+              "ws": ws}
+    with state_lock():
+        state = load_state()
+        day = state["days"].setdefault(pacific_today(), {"families": {}, "decisions": []})
+        decs = day.setdefault("decisions", [])
+        decs.append(record)
+        day["decisions"] = decs[-50:]
+        save_json(STATE_PATH, state)
+    if getattr(args, "json", False):
+        print(json.dumps({"schema": 1, "decision": record}, indent=2))
+    else:
+        print("decision recorded for: %s" % args.topic.strip())
+    return 0
+
+
+def cmd_feedback(args):
+    quality = args.quality
+    if quality is not None and not (1 <= quality <= 5):
+        fail(EXIT_FAIL, "feedback", "--quality must be 1..5")
+    model = args.model
+    if not model and args.task_id:
+        t = load_tasks().get("tasks", {}).get(args.task_id)
+        model = (t or {}).get("model")
+    if not model:
+        fail(EXIT_FAIL, "feedback", "Provide --model or a valid --task-id")
+    model = canonical_model(model)
+    task_class = getattr(args, "task_class", None)
+    if not task_class and args.task_id:
+        t = load_tasks().get("tasks", {}).get(args.task_id) or {}
+        if t.get("task"):
+            task_class = classify_task(t.get("task"))
+    success = None
+    if args.success is not None:
+        success = args.success.lower() in ("1", "true", "yes")
+    with state_lock():
+        evals = load_json(EVALS_PATH, [])
+        if not isinstance(evals, list):
+            evals = []
+        evals.append({"ts": now_iso(), "task_id": args.task_id or "",
+                      "model": model, "ws": args.workspace or workspace_label(),
+                      "success": success, "quality": quality,
+                      "task_class": task_class,
+                      "note": args.note or ""})
+        save_json(EVALS_PATH, evals[-2000:])
+        if success is not None:
+            _circuit_record_locked(model, success)
+    print("feedback recorded for %s%s" % (model, (" (task %s)" % args.task_id)
+                                          if args.task_id else ""))
+    return 0
+
+
+def cmd_quality(args):
+    by = _evals_by_model()
+
+    def summarize(es):
+        qs = [e.get("quality") for e in es if isinstance(e.get("quality"), int)]
+        succ = [e.get("success") for e in es if e.get("success") is not None]
+        return {"n": len(es),
+                "avg_quality": round(sum(qs) / len(qs), 2) if qs else None,
+                "success_rate": round(sum(1 for s in succ if s) / len(succ), 2)
+                if succ else None}
+
+    if args.json:
+        out = {}
+        for m, es in by.items():
+            row = summarize(es)
+            groups = {}
+            for e in es:
+                tc = e.get("task_class") or "unscoped"
+                groups.setdefault(tc, []).append(e)
+            row["by_task_class"] = {tc: summarize(items)
+                                    for tc, items in sorted(groups.items())}
+            out[m] = row
+        print(json.dumps(out, indent=2))
+        return 0
+    if not by:
+        print("no feedback recorded yet (router.py feedback --model M --quality 1..5)")
+        return 0
+    for m in sorted(by):
+        es = by[m]
+        row = summarize(es)
+        print("  %-60s n=%-3d avg_q=%s success=%s"
+              % (m, row["n"],
+                 ("%.2f" % row["avg_quality"]) if row["avg_quality"] is not None else "-",
+                 ("%.0f%%" % (100 * row["success_rate"])) if row["success_rate"] is not None else "-"))
+        groups = {}
+        for e in es:
+            tc = e.get("task_class") or "unscoped"
+            groups.setdefault(tc, []).append(e)
+        for tc in sorted(groups):
+            sub = summarize(groups[tc])
+            print("    %-14s n=%-3d avg_q=%s success=%s"
+                  % (tc, sub["n"],
+                     ("%.2f" % sub["avg_quality"]) if sub["avg_quality"] is not None else "-",
+                     ("%.0f%%" % (100 * sub["success_rate"])) if sub["success_rate"] is not None else "-"))
+    return 0
+
+
+# ---------- commands: maintenance ----------
+
+def cmd_refresh(args):
+    key = load_api_key()
+    if not key:
+        fail(EXIT_FAIL, "api_key", "No Gemini API key.")
+    req = urllib.request.Request(API_BASE, headers={"x-goog-api-key": key})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"error": "refresh_failed", "detail": str(e)}), file=sys.stderr)
+        return 1
+    models = data.get("models", [])
+    with state_lock():
+        save_json(GEMINI_CACHE_PATH, {"fetched": now_iso(),
+                                      "count": len(models), "models": models})
+    print("refreshed: %d Gemini models cached to state/gemini_models.json" % len(models))
+    return 0
+
+
+def cmd_compact(args):
+    now = datetime.now(PACIFIC)
+    task_cut = now - timedelta(days=args.task_days)
+    res_cut = now - timedelta(days=args.keep_days)
+    plan = {"reservations_unknown": 0, "reservations_removed": 0,
+            "tasks_expired": 0, "tasks_removed": 0,
+            "call_times_pruned": 0, "decisions_truncated": 0,
+            "cache_removed": 0, "idempotency_removed": 0}
+    with state_lock():
+        st = load_state()
+        rf = load_reservations()
+        tasks = load_tasks()
+        idem = load_idem()
+        plan["reservations_unknown"] = reconcile_stale_reservations(rf, now)
+        for rid, item in list(rf["items"].items()):
+            if item.get("status") in ("succeeded", "failed", "unknown"):
+                fin = item.get("finished") or item.get("started") or ""
+                try:
+                    if datetime.fromisoformat(fin) < res_cut:
+                        del rf["items"][rid]
+                        plan["reservations_removed"] += 1
+                except (TypeError, ValueError):
+                    pass
+        for tid, t in list(tasks["tasks"].items()):
+            try:
+                started = datetime.fromisoformat(t.get("started", ""))
+            except (TypeError, ValueError):
+                started = now
+            if t.get("status") == "open":
+                expired = started < task_cut
+                lease = t.get("lease_expires")
+                if lease:
+                    try:
+                        expired = expired or datetime.fromisoformat(lease) < now
+                    except (TypeError, ValueError):
+                        pass
+                if expired:
+                    t["status"] = "expired"
+                    t["finished"] = now.isoformat()
+                    plan["tasks_expired"] += 1
+            elif started < task_cut:
+                del tasks["tasks"][tid]
+                plan["tasks_removed"] += 1
+        for day in st.get("days", {}).values():
+            for fe in day.get("families", {}).values():
+                before = len(fe.get("call_times", []))
+                prune_call_times(fe)
+                plan["call_times_pruned"] += before - len(fe.get("call_times", []))
+            decs = day.get("decisions")
+            if isinstance(decs, list) and len(decs) > 50:
+                plan["decisions_truncated"] += len(decs) - 50
+                day["decisions"] = decs[-50:]
+        for key, item in list(idem.get("items", {}).items()):
+            try:
+                aged = datetime.fromisoformat(item.get("ts", "")) < res_cut
+            except (TypeError, ValueError):
+                aged = False
+            if aged:
+                del idem["items"][key]
+                plan["idempotency_removed"] += 1
+        if os.path.isdir(CACHE_DIR):
+            for name in os.listdir(CACHE_DIR):
+                if not name.endswith(".json"):
+                    continue
+                path = os.path.join(CACHE_DIR, name)
+                try:
+                    if datetime.fromtimestamp(os.path.getmtime(path), PACIFIC) < res_cut:
+                        if not args.dry_run:
+                            os.remove(path)
+                        plan["cache_removed"] += 1
+                except OSError:
+                    pass
+        if not args.dry_run:
+            save_json(STATE_PATH, st)
+            save_reservations(rf)
+            save_tasks(tasks)
+            save_idem(idem)
+    print("Compaction plan%s:" % (" (dry-run — nothing written)" if args.dry_run else ""))
+    for k, v in plan.items():
+        print("  %-24s %d" % (k.replace("_", " "), v))
+    return 0
+
+
+def cmd_http(args):
+    """Narrow Gemini API proxy used by the optional managed research adapter.
+
+    This keeps the key in Python but deliberately does not reserve quota or
+    price the interaction: the managed endpoint has its own provider billing.
+    """
+    key = load_api_key()
+    if not key:
+        fail(EXIT_FAIL, "api_key", "No Gemini API key.")
+    path = (args.path or "").lstrip("/")
+    if not path.startswith("v1beta/") or "://" in path or ".." in path:
+        fail(EXIT_POLICY, "path", "path must start with v1beta/ and stay on the API host")
+    data = None
+    if args.body_file:
+        try:
+            with open(args.body_file, "rb") as f:
+                data = f.read()
+        except OSError as e:
+            fail(EXIT_FAIL, "body_file", str(e))
+    req = urllib.request.Request(
+        "https://generativelanguage.googleapis.com/" + path,
+        data=data, method=args.method,
+        headers={"Content-Type": "application/json", "x-goog-api-key": key})
+    try:
+        with urllib.request.urlopen(req, timeout=args.timeout) as resp:
+            body = resp.read()
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", errors="replace")[:2000]
+        fail(EXIT_FAIL, "http_%d" % e.code, detail)
+    except Exception as e:  # noqa: BLE001
+        fail(EXIT_FAIL, "network", str(e))
+    sys.stdout.buffer.write(body)
+    sys.stdout.buffer.flush()
+    return 0
+
+
+
+# ---------- durable concurrent queue ----------
+
+def _queue_dirs():
+    os.makedirs(QUEUE_JOBS_DIR, exist_ok=True)
+    os.makedirs(QUEUE_BODIES_DIR, exist_ok=True)
+
+
+def _queue_path(job_id):
+    return os.path.join(QUEUE_JOBS_DIR, job_id + ".json")
+
+
+def queue_load(job_id):
+    return load_json(_queue_path(job_id), None)
+
+
+def queue_save(job):
+    _queue_dirs()
+    save_json(_queue_path(job["id"]), job)
+
+
+def queue_all():
+    _queue_dirs()
+    jobs = []
+    for name in os.listdir(QUEUE_JOBS_DIR):
+        if not name.endswith(".json"):
+            continue
+        job = load_json(os.path.join(QUEUE_JOBS_DIR, name), None)
+        if isinstance(job, dict) and job.get("id"):
+            jobs.append(job)
+    jobs.sort(key=lambda j: (j.get("created", ""), j["id"]))
+    return jobs
+
+
+def _queue_terminal(job):
+    return job.get("status") in ("succeeded", "failed", "cancelled")
+
+
+def _queue_update(job_id, event=None, **fields):
+    with state_lock():
+        job = queue_load(job_id)
+        if not job:
+            return None
+        before = job.get("status")
+        job.update(fields)
+        job["updated"] = now_iso()
+        after = job.get("status")
+        if event or before != after:
+            job.setdefault("events", []).append({
+                "ts": job["updated"], "state": after,
+                "message": event or ("%s → %s" % (before, after)),
+                "error": job.get("error"),
+            })
+        queue_save(job)
+        if after in ("succeeded", "failed", "cancelled") \
+                and before not in ("succeeded", "failed", "cancelled"):
+            inbox = load_json(QUEUE_INBOX_PATH, [])
+            inbox.append({"ts": job["updated"], "job_id": job_id,
+                          "workspace": job.get("workspace", ""),
+                          "state": after, "model": job.get("model", ""),
+                          "error": job.get("error"), "read": False})
+            save_json(QUEUE_INBOX_PATH, inbox[-1000:])
+        return job
+
+
+def _queue_claim():
+    with state_lock():
+        now = datetime.now(PACIFIC)
+        jobs = []
+        for job in queue_all():
+            if job.get("status") != "queued":
+                continue
+            try:
+                ready = datetime.fromisoformat(job.get("run_after", "")) <= now
+            except (TypeError, ValueError):
+                ready = True
+            if ready:
+                jobs.append(job)
+        if not jobs:
+            return None
+        jobs.sort(key=lambda j: (0 if j.get("priority") == "high" else 1,
+                                 j.get("created", "")))
+        job = jobs[0]
+        job["status"] = "running"
+        job["started"] = now_iso()
+        job["heartbeat"] = now_iso()
+        job["attempts"] = int(job.get("attempts", 0)) + 1
+        job["updated"] = now_iso()
+        job.setdefault("events", []).append({
+            "ts": job["updated"], "state": "running",
+            "message": "worker %s claimed job (attempt %d)" %
+                       (job.get("pid") or "worker", job["attempts"]),
+            "error": None})
+        queue_save(job)
+        return job
+
+
+def _queue_runner_alive():
+    os.makedirs(QUEUE_DIR, exist_ok=True)
+    fd = os.open(QUEUE_LOCK_PATH, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            return False
+        except BlockingIOError:
+            return True
+    finally:
+        os.close(fd)
+
+
+def _queue_ensure_runner(workers):
+    if _queue_runner_alive():
+        return False
+    os.makedirs(QUEUE_DIR, exist_ok=True)
+    log = open(QUEUE_LOG_PATH, "a", encoding="utf-8")
+    try:
+        subprocess.Popen(
+            [sys.executable, os.path.abspath(__file__), "queue", "run",
+             "--workers", str(max(1, workers)), "--idle-timeout", "120"],
+            stdout=log, stderr=log, start_new_session=True,
+            env=dict(os.environ, MODEL_ROUTER_WORKSPACE=workspace_label()))
+    finally:
+        log.close()
+    return True
+
+
+def _queue_job_command(job):
+    subcommand = "call" if job.get("provider", "gemini") == "gemini" else "openai-call"
+    cmd = [sys.executable, os.path.abspath(__file__), subcommand,
+           "--model", job["model"], "--json",
+           "--workspace", job.get("workspace") or workspace_label()]
+    if job.get("body_file"):
+        cmd += ["--body-file", job["body_file"]]
+    elif job.get("prompt_file"):
+        cmd += ["--prompt-file", job["prompt_file"]]
+    if job.get("max_output_tokens") is not None:
+        cmd += ["--max-output-tokens", str(job["max_output_tokens"])]
+    if job.get("approval_topic"):
+        cmd += ["--approval-topic", job["approval_topic"]]
+    return cmd
+
+
+def _queue_run_job(job):
+    job_id = job["id"]
+    try:
+        proc = subprocess.Popen(
+            _queue_job_command(job), stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True,
+            env=dict(os.environ,
+                     MODEL_ROUTER_WORKSPACE=job.get("workspace") or workspace_label()))
+    except Exception as e:  # noqa: BLE001
+        _queue_update(job_id, status="failed", error=str(e), finished=now_iso())
+        return
+    _queue_update(job_id, pid=proc.pid, heartbeat=now_iso())
+    started = time.time()
+    timeout = max(10, int(job.get("timeout", 600)))
+    timed_out = False
+    while proc.poll() is None:
+        time.sleep(1.0)
+        current = queue_load(job_id) or {}
+        if current.get("cancel_requested"):
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            _queue_update(job_id, status="cancelled", finished=now_iso(),
+                          pid=None)
+            return
+        if time.time() - started > timeout:
+            timed_out = True
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            break
+        _queue_update(job_id, heartbeat=now_iso())
+    out, err = proc.communicate()
+    current = queue_load(job_id) or {}
+    if current.get("cancel_requested"):
+        _queue_update(job_id, status="cancelled", finished=now_iso(), pid=None)
+        return
+    max_attempts = max(1, int(job.get("max_attempts", 3)))
+    attempts = int(job.get("attempts", 1))
+    detail = (err or out or "job failed").strip()[:2000]
+    if timed_out:
+        rc = -1
+        detail = "queue worker timeout after %ss" % timeout
+    else:
+        rc = proc.returncode
+    if rc == 0:
+        try:
+            result = json.loads(out)
+        except ValueError:
+            result = {"reply": out}
+        _queue_update(job_id, status="succeeded", result=result,
+                      error=None, finished=now_iso(), pid=None,
+                      heartbeat=None)
+        try:
+            payload = result if isinstance(result, dict) else {}
+            reply = payload.get("reply")
+            fitness_record(job.get("model"), job_task_class(job), True,
+                           latency_s=payload.get("duration_s"),
+                           empty=isinstance(reply, str) and not reply.strip(),
+                           truncated=payload.get("finish_reason") == "length",
+                           retries=max(0, attempts - 1),
+                           cost_usd=payload.get("cost_usd"))
+        except Exception:  # noqa: BLE001 - telemetry must never break a job
+            pass
+        return
+    terminal = rc in (4, 5, 6)
+    retryable = rc in (1, 2, 7, -1) or rc >= 500
+    if retryable and not terminal and attempts < max_attempts:
+        base = max(0.1, float(job.get("retry_backoff", 10)))
+        delay = 60 if rc == 2 else (base / 2 if rc == 7 else min(120, base * attempts))
+        chain = job.get("model_chain") or [job.get("model")]
+        index = min(int(job.get("model_index", 0)) + 1, len(chain) - 1)
+        next_model = chain[index]
+        reg = load_registry_strict()
+        next_provider, next_entry = _registry_model(reg, next_model)
+        fields = {"status": "queued", "error": detail,
+                  "model": next_model, "model_index": index,
+                  "run_after": (datetime.now(PACIFIC)
+                                + timedelta(seconds=delay)).isoformat(),
+                  "pid": None, "heartbeat": None}
+        if next_entry:
+            fields["provider"] = next_provider
+            fields["family"] = next_entry.get("family") or next_provider
+        _queue_update(job_id, **fields)
+        return
+    _queue_update(job_id, status="failed", error=detail,
+                  finished=now_iso(), pid=None, heartbeat=None)
+    try:
+        fitness_record(job.get("model"), job_task_class(job), False,
+                       latency_s=time.time() - started,
+                       retries=max(0, attempts - 1))
+    except Exception:  # noqa: BLE001 - telemetry must never break a job
+        pass
+
+
+def queue_summary():
+    jobs = queue_all()
+    counts = {"queued": 0, "running": 0, "succeeded": 0,
+              "failed": 0, "cancelled": 0}
+    for job in jobs:
+        status = job.get("status", "unknown")
+        counts[status] = counts.get(status, 0) + 1
+    counts["total"] = len(jobs)
+    counts["runner_alive"] = _queue_runner_alive()
+    return counts
+
+
+def cmd_queue_updates(args):
+    job = queue_load(args.id)
+    if not job:
+        fail(EXIT_TASK, "queue_not_found", "no queue job '%s'" % args.id)
+    deadline = time.time() + max(0, args.wait)
+    while True:
+        events = job.get("events") or []
+        chunk = events[args.since:]
+        if chunk:
+            print(json.dumps({"schema": 1, "job_id": args.id,
+                              "status": job.get("status"),
+                              "events": chunk,
+                              "next": args.since + len(chunk)}, indent=2))
+            return 0
+        if job.get("status") in ("succeeded", "failed", "cancelled") \
+                or time.time() >= deadline:
+            print(json.dumps({"schema": 1, "job_id": args.id,
+                              "status": job.get("status"), "events": [],
+                              "next": args.since}, indent=2))
+            return 0
+        time.sleep(0.5)
+        job = queue_load(args.id) or job
+
+
+def cmd_queue_watch(args):
+    job = queue_load(args.id)
+    if not job:
+        fail(EXIT_TASK, "queue_not_found", "no queue job '%s'" % args.id)
+    seen = int(args.since)
+    while True:
+        events = job.get("events") or []
+        for event in events[seen:]:
+            print(json.dumps({"job_id": args.id, **event}), flush=True)
+            seen += 1
+        if job.get("status") in ("succeeded", "failed", "cancelled"):
+            return 0
+        time.sleep(0.5)
+        job = queue_load(args.id) or job
+
+
+def cmd_queue_inbox(args):
+    with state_lock():
+        inbox = load_json(QUEUE_INBOX_PATH, [])
+        if args.workspace:
+            rows = [e for e in inbox if e.get("workspace") == args.workspace]
+        else:
+            rows = list(inbox)
+        if args.mark_read:
+            for e in inbox:
+                if not args.workspace or e.get("workspace") == args.workspace:
+                    e["read"] = True
+            save_json(QUEUE_INBOX_PATH, inbox)
+    if args.json:
+        print(json.dumps({"schema": 1, "notifications": rows}, indent=2))
+    else:
+        if not rows:
+            print("inbox empty")
+        for e in rows:
+            print("%s %-9s %-14s %s" % (e.get("ts", "")[:19], e.get("state"),
+                                        e.get("job_id"), e.get("error") or ""))
+    return 0
+
+
+def cmd_queue_submit(args):
+    _queue_dirs()
+    if not args.model:
+        fail(EXIT_FAIL, "queue", "--model is required")
+    if not (args.prompt or args.prompt_file or args.body_file):
+        fail(EXIT_FAIL, "queue", "one of --prompt, --prompt-file, or --body-file is required")
+    reg = load_registry_strict()
+    provider, entry = _registry_model(reg, args.model)
+    if not entry:
+        fail(EXIT_POLICY, "unknown_model",
+             "model '%s' is not in the registry" % args.model, model=args.model)
+    fam = entry.get("family") or provider
+    fallback_models = [x.strip() for x in
+                       (getattr(args, "fallback_models", "") or "").split(",")
+                       if x.strip()]
+    for fb in fallback_models:
+        if not _registry_model(reg, fb)[1]:
+            fail(EXIT_POLICY, "unknown_model",
+                 "fallback model '%s' is not in the registry" % fb)
+    if getattr(args, "idempotency_key", None):
+        with state_lock():
+            for existing in queue_all():
+                if existing.get("idempotency_key") == args.idempotency_key \
+                        and existing.get("status") in ("queued", "running", "succeeded"):
+                    print(json.dumps({"id": existing["id"],
+                                      "status": existing["status"],
+                                      "deduplicated": True}, indent=2))
+                    return 0
+    job_id = "q" + secrets.token_hex(6)
+    prompt_path = body_path = None
+    if args.body_file:
+        body_path = os.path.join(QUEUE_BODIES_DIR, job_id + ".json")
+        with open(args.body_file, "r", encoding="utf-8") as src, \
+                open(body_path, "w", encoding="utf-8") as dst:
+            dst.write(src.read())
+    else:
+        prompt = args.prompt
+        if args.prompt_file:
+            try:
+                with open(args.prompt_file, "r", encoding="utf-8") as f:
+                    prompt = f.read()
+            except OSError as e:
+                fail(EXIT_FAIL, "queue", str(e))
+        prompt_path = os.path.join(QUEUE_BODIES_DIR, job_id + ".prompt")
+        with open(prompt_path, "w", encoding="utf-8") as f:
+            f.write(prompt or "")
+    ts = now_iso()
+    job = {"id": job_id, "status": "queued", "created": ts, "updated": ts,
+           "started": None, "finished": None, "heartbeat": None,
+           "workspace": args.workspace or workspace_label(),
+           "provider": provider, "family": fam,
+           "model": args.model,
+           "model_chain": [args.model] + fallback_models,
+           "model_index": 0,
+           "prompt_file": prompt_path,
+           "body_file": body_path, "max_output_tokens": args.max_output_tokens,
+           "approval_topic": args.approval_topic, "priority": args.priority,
+           "attempts": 0, "max_attempts": max(1, getattr(args, "max_attempts", 3)),
+           "timeout": max(10, getattr(args, "timeout", 600)),
+           "retry_backoff": max(0.1, float(getattr(args, "retry_backoff", 10))),
+           "idempotency_key": getattr(args, "idempotency_key", None),
+           "run_after": ts,
+           "events": [{"ts": ts, "state": "queued", "message": "submitted", "error": None}],
+           "pid": None, "result": None, "error": None}
+    with state_lock():
+        queue_save(job)
+    started = False
+    if not args.no_start:
+        started = _queue_ensure_runner(args.workers)
+    if args.json:
+        print(json.dumps({**job, "runner_started": started}, indent=2))
+    else:
+        print("queued %s (%s)%s" % (job_id, job["model"],
+                                    " — runner started" if started else ""))
+    return 0
+
+
+def cmd_queue_list(args):
+    jobs = queue_all()
+    counts = queue_summary()
+    if args.json:
+        print(json.dumps({"schema": 1, "counts": counts,
+                          "jobs": jobs[-args.limit:]}, indent=2))
+        return 0
+    print("Queue: %(queued)d queued · %(running)d running · "
+          "%(succeeded)d succeeded · %(failed)d failed · %(cancelled)d cancelled"
+          % counts)
+    for job in jobs[-args.limit:]:
+        print("  %-14s %-9s %-38s ws=%s" %
+              (job["id"], job.get("status", "?"), job.get("model", "?"),
+               job.get("workspace", "?")))
+    return 0
+
+
+def cmd_queue_get(args):
+    job = queue_load(args.id)
+    if not job:
+        fail(EXIT_TASK, "queue_not_found", "no queue job '%s'" % args.id)
+    if args.json:
+        print(json.dumps(job, indent=2))
+    else:
+        print("%s %s %s" % (job["id"], job.get("status"),
+                            job.get("model")))
+        if job.get("result"):
+            print(json.dumps(job["result"], indent=2)[:8000])
+        if job.get("error"):
+            print(job["error"])
+    return 0
+
+
+def cmd_queue_cancel(args):
+    with state_lock():
+        job = queue_load(args.id)
+        if not job:
+            fail(EXIT_TASK, "queue_not_found", "no queue job '%s'" % args.id)
+        if _queue_terminal(job):
+            print("job %s is already %s" % (args.id, job["status"]))
+            return 0
+        job["cancel_requested"] = True
+        job["updated"] = now_iso()
+        queue_save(job)
+        pid = job.get("pid")
+    if job.get("status") == "queued":
+        _queue_update(args.id, status="cancelled", finished=now_iso())
+    elif pid:
+        try:
+            os.kill(int(pid), signal.SIGTERM)
+        except OSError:
+            pass
+    print("cancellation requested for %s" % args.id)
+    return 0
+
+
+def cmd_queue_wait(args):
+    deadline = time.time() + args.timeout
+    while time.time() < deadline:
+        job = queue_load(args.id)
+        if not job:
+            fail(EXIT_TASK, "queue_not_found", "no queue job '%s'" % args.id)
+        if _queue_terminal(job):
+            if job.get("status") == "succeeded":
+                if args.json:
+                    print(json.dumps(job, indent=2))
+                else:
+                    result = job.get("result") or {}
+                    print(result.get("reply") or json.dumps(result))
+                return 0
+            if args.json:
+                print(json.dumps(job, indent=2))
+            else:
+                print("job %s %s: %s" % (args.id, job["status"],
+                                         job.get("error") or ""))
+            return 1
+        time.sleep(0.5)
+    fail(EXIT_TASK, "queue_timeout", "job %s did not finish in %ss" %
+         (args.id, args.timeout))
+
+
+def cmd_queue_run(args):
+    os.makedirs(QUEUE_DIR, exist_ok=True)
+    lock_fd = os.open(QUEUE_LOCK_PATH, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("queue runner already active")
+            return 0
+        # Single runner owns the queue. Any running job from a previous runner
+        # is requeued so it survives crashes/restarts.
+        for job in queue_all():
+            if job.get("status") == "running":
+                if int(job.get("attempts", 0)) >= int(job.get("max_attempts", 3)):
+                    job["status"] = "failed"
+                    job["error"] = "runner restarted after maximum attempts"
+                    job["finished"] = now_iso()
+                else:
+                    job["status"] = "queued"
+                    job["run_after"] = now_iso()
+                    job["note"] = "requeued after runner restart"
+                job["pid"] = None
+                job["heartbeat"] = None
+                job["updated"] = now_iso()
+                queue_save(job)
+        idle_until = time.time() + args.idle_timeout
+        active = set()
+        with concurrent.futures.ThreadPoolExecutor(
+                max_workers=max(1, args.workers)) as pool:
+            while True:
+                while len(active) < args.workers:
+                    job = _queue_claim()
+                    if not job:
+                        break
+                    active.add(pool.submit(_queue_run_job, job))
+                if active:
+                    done, active = concurrent.futures.wait(
+                        active, timeout=1,
+                        return_when=concurrent.futures.FIRST_COMPLETED)
+                    if done:
+                        idle_until = time.time() + args.idle_timeout
+                    continue
+                if time.time() >= idle_until:
+                    if queue_summary().get("queued", 0) > 0:
+                        idle_until = time.time() + args.idle_timeout
+                        continue
+                    break
+                time.sleep(0.5)
+        print("queue runner stopped")
+        return 0
+    finally:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        finally:
+            os.close(lock_fd)
+
+
+
+def cmd_queue_status(args):
+    jobs = queue_all()
+    counts = queue_summary()
+    recent = sorted(jobs, key=lambda j: j.get("updated", ""), reverse=True)[:10]
+    if args.json:
+        print(json.dumps({"schema": 1, "counts": counts,
+                          "recent": recent}, indent=2))
+        return 0
+    print("Queue: " + " · ".join("%s=%d" % (k, counts.get(k, 0)) for k in
+                                 ("queued", "running", "succeeded", "failed",
+                                  "cancelled", "total")))
+    for job in recent:
+        print("  %-14s %-9s %-38s %s" %
+              (job["id"], job.get("status", "?"), job.get("model", "?"),
+               job.get("error") or ""))
+    return 0
+
+
+def cmd_queue_retry(args):
+    with state_lock():
+        job = queue_load(args.id)
+        if not job:
+            fail(EXIT_TASK, "queue_not_found", "no queue job '%s'" % args.id)
+        if job.get("status") not in ("failed", "cancelled"):
+            fail(EXIT_FAIL, "queue", "only failed/cancelled jobs can be retried")
+        job.update(status="queued", attempts=0, error=None, result=None,
+                   started=None, finished=None, heartbeat=None, pid=None,
+                   cancel_requested=False, run_after=now_iso(),
+                   updated=now_iso())
+        queue_save(job)
+    started = False
+    if not args.no_start:
+        started = _queue_ensure_runner(args.workers)
+    print(json.dumps({"id": args.id, "status": "queued",
+                      "runner_started": started}, indent=2))
+    return 0
+
+
+def cmd_queue_purge(args):
+    cutoff = time.time() - max(0, args.days) * 86400
+    removed = 0
+    with state_lock():
+        for job in queue_all():
+            if job.get("status") not in ("succeeded", "failed", "cancelled"):
+                continue
+            try:
+                updated = datetime.fromisoformat(job.get("updated", "")).timestamp()
+            except (TypeError, ValueError):
+                updated = 0
+            if updated >= cutoff:
+                continue
+            for key in ("prompt_file", "body_file"):
+                path = job.get(key)
+                if path:
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
+            try:
+                os.remove(_queue_path(job["id"]))
+            except OSError:
+                pass
+            removed += 1
+    print(json.dumps({"removed": removed}, indent=2))
+    return 0
+
+
+def cmd_interact(args):
+    """Dispatch and enqueue an external-model interaction asynchronously."""
+    if args.model:
+        dispatch = {"primary": {"model": args.model}, "fallbacks": [],
+                    "policy": args.policy, "profile": {"task_class": classify_task(args.task)},
+                    "warnings": []}
+    else:
+        dargs = [sys.executable, os.path.abspath(__file__), "dispatch",
+                 "--task", args.task, "--complexity", args.complexity,
+                 "--policy", args.policy, "--risk", args.risk, "--json"]
+        if args.needs:
+            dargs += ["--needs", args.needs]
+        if args.private_only:
+            dargs.append("--private-only")
+        if args.workspace:
+            dargs += ["--workspace", args.workspace]
+        proc = subprocess.run(dargs, capture_output=True, text=True)
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "dispatch failed").strip()
+            fail(proc.returncode if proc.returncode in (3, 6) else EXIT_FAIL,
+                 "interact_dispatch", detail[:2000])
+        dispatch = json.loads(proc.stdout)
+    primary = dispatch["primary"]["model"]
+    fallbacks = [f["model"] for f in dispatch.get("fallbacks", [])][:3]
+    qargs = [sys.executable, os.path.abspath(__file__), "queue", "submit",
+             "--model", primary, "--json"]
+    if fallbacks:
+        qargs += ["--fallback-models", ",".join(fallbacks)]
+    if args.body_file:
+        qargs += ["--body-file", args.body_file]
+    elif args.prompt_file:
+        qargs += ["--prompt-file", args.prompt_file]
+    else:
+        qargs += ["--prompt", args.prompt or args.task]
+    qargs += ["--priority", args.priority,
+              "--max-attempts", str(args.max_attempts),
+              "--timeout", str(args.timeout),
+              "--retry-backoff", str(args.retry_backoff)]
+    if args.max_output_tokens is not None:
+        qargs += ["--max-output-tokens", str(args.max_output_tokens)]
+    if args.idempotency_key:
+        qargs += ["--idempotency-key", args.idempotency_key]
+    if args.workspace:
+        qargs += ["--workspace", args.workspace]
+    if args.no_start:
+        qargs.append("--no-start")
+    qproc = subprocess.run(qargs, capture_output=True, text=True)
+    if qproc.returncode != 0:
+        detail = (qproc.stderr or qproc.stdout or "queue submit failed").strip()
+        fail(qproc.returncode if qproc.returncode in (6,) else EXIT_FAIL,
+             "interact_queue", detail[:2000])
+    qjob = json.loads(qproc.stdout)
+    job_id = qjob["id"]
+    payload = {
+        "schema": 1, "protocol": "dispatcher",
+        "interaction_id": job_id, "job_id": job_id,
+        "status": qjob.get("status", "queued"),
+        "state": qjob.get("status", "queued"),
+        "model": primary, "fallbacks": fallbacks,
+        "policy": dispatch.get("policy", args.policy),
+        "profile": dispatch.get("profile", {}),
+        "warnings": dispatch.get("warnings", []),
+        "poll": {
+            "status": "python3 router.py queue get --id %s --json" % job_id,
+            "updates": "python3 router.py queue updates --id %s --json" % job_id,
+            "watch": "python3 router.py queue watch --id %s" % job_id,
+            "wait": "python3 router.py queue wait --id %s --json" % job_id,
+        },
+    }
+    print(json.dumps(payload, indent=2))
+    return 0
+
+
+def main():
+    p = argparse.ArgumentParser(
+        description="model-router: unified model routing + shared quota ledger")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sp = sub.add_parser("list", help="show unified registry with quota headroom")
+    sp.add_argument("--provider", choices=["gemini", "lmstudio-cloud", "lmstudio-local"])
+    sp.add_argument("--tier", choices=["free", "paid", "gated"])
+    sp.add_argument("--name")
+    sp.add_argument("--all", action="store_true", help="include blacklisted models")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_list)
+
+    sp = sub.add_parser("status", help="usage, blacklist, reservations, cross-workspace view")
+    sp.add_argument("--workspace", help="label shown as 'this workspace'")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_status)
+
+    sp = sub.add_parser("blacklist", help="manage workspace-self model blacklist")
+    sp.add_argument("--add", action="store_true")
+    sp.add_argument("--remove", action="store_true")
+    sp.add_argument("--model")
+    sp.add_argument("--workspace")
+    sp.add_argument("--reason")
+    sp.set_defaults(func=cmd_blacklist)
+
+    sp = sub.add_parser("note-running", help="record a model observed running")
+    sp.add_argument("--model", required=True)
+    sp.add_argument("--device")
+    sp.add_argument("--state", default="running", choices=["running", "loaded", "idle"])
+    sp.set_defaults(func=cmd_note_running)
+
+    sp = sub.add_parser("call", help="Gemini generateContent with atomic quota guard")
+    sp.add_argument("--model", required=True)
+    sp.add_argument("--prompt")
+    sp.add_argument("--prompt-file")
+    sp.add_argument("--body-file", help="full Gemini request JSON (multi-turn)")
+    sp.add_argument("--system")
+    sp.add_argument("--max-output-tokens", type=int)
+    sp.add_argument("--thinking-budget", type=int)
+    sp.add_argument("--wait", action="store_true")
+    sp.add_argument("--timeout", type=int, default=120)
+    sp.add_argument("--retries", type=int, default=0,
+                    help="retries for transient 429/5xx/pre-delivery failures")
+    sp.add_argument("--max-backoff", type=float, default=30.0)
+    sp.add_argument("--cache-ttl", type=int, default=0,
+                    help="cache identical requests for N seconds (0=off)")
+    sp.add_argument("--idempotency-key", help="return the first successful result for this key")
+    sp.add_argument("--idempotency-ttl", type=int, default=86400)
+    sp.add_argument("--approval-topic", help="required for gated/paid models")
+    sp.add_argument("--allow-self-approval", action="store_true",
+                    help="allow a poll recorded by this same workspace")
+    sp.add_argument("--allow-corrupt-reset", action="store_true",
+                    help="admit even if quota state was quarantined")
+    sp.add_argument("--workspace")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_call)
+
+    sp = sub.add_parser("http", help="narrow Gemini API proxy for managed research")
+    sp.add_argument("--method", choices=["GET", "POST"], default="GET")
+    sp.add_argument("--path", required=True)
+    sp.add_argument("--body-file")
+    sp.add_argument("--timeout", type=int, default=60)
+    sp.set_defaults(func=cmd_http)
+
+    sp = sub.add_parser("openai-call", help="OpenAI-compatible LM Studio cloud/local call")
+    sp.add_argument("--model", required=True)
+    sp.add_argument("--prompt")
+    sp.add_argument("--prompt-file")
+    sp.add_argument("--body-file")
+    sp.add_argument("--max-output-tokens", type=int)
+    sp.add_argument("--timeout", type=int, default=600)
+    sp.add_argument("--workspace")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_openai_call)
+
+    sp = sub.add_parser("stream", help="stream Gemini SSE with quota/gate/ledger")
+    sp.add_argument("--model", required=True)
+    sp.add_argument("--prompt")
+    sp.add_argument("--prompt-file")
+    sp.add_argument("--body-file", help="full Gemini request JSON (multi-turn)")
+    sp.add_argument("--system")
+    sp.add_argument("--max-output-tokens", type=int)
+    sp.add_argument("--thinking-budget", type=int)
+    sp.add_argument("--timeout", type=int, default=120)
+    sp.add_argument("--wait", action="store_true")
+    sp.add_argument("--approval-topic")
+    sp.add_argument("--allow-self-approval", action="store_true")
+    sp.add_argument("--allow-corrupt-reset", action="store_true")
+    sp.add_argument("--workspace")
+    sp.set_defaults(func=cmd_stream)
+
+    sp = sub.add_parser("log", help="record LM Studio (session-based) calls")
+    sp.add_argument("--model")
+    sp.add_argument("--family")
+    sp.add_argument("--session",
+                    help="Bionic <project>/<session>; estimates token usage from the session store")
+    sp.add_argument("--tokens-in", type=int, default=0)
+    sp.add_argument("--tokens-out", type=int, default=0)
+    sp.add_argument("--requests", type=int, default=1)
+    sp.add_argument("--duration-s", type=float)
+    sp.add_argument("--workspace")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_log)
+
+    sp = sub.add_parser("cost", help="spend report from the ledger")
+    sp.add_argument("--days", type=int, default=7)
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_cost)
+
+    sp = sub.add_parser("optimize", help="quota/latency/cache/reservation analysis")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_optimize)
+
+    sp = sub.add_parser("dispatch", help="recommend best model (primary + fallbacks)")
+    sp.add_argument("--task", required=True)
+    sp.add_argument("--complexity", default="medium", choices=["low", "medium", "high"])
+    sp.add_argument("--priority", default="normal", choices=["normal", "high"])
+    sp.add_argument("--latency-sensitive", action="store_true")
+    sp.add_argument("--policy", default="balanced",
+                    choices=["balanced", "fastest", "cheapest", "best_quality",
+                             "private", "high_stakes"])
+    sp.add_argument("--needs", help="comma list: vision,tools,json,long-context")
+    sp.add_argument("--private-only", action="store_true")
+    sp.add_argument("--risk", default="normal", choices=["low", "normal", "high"])
+    sp.add_argument("--callable-only", action="store_true",
+                    help="only include models router.py call can execute")
+    sp.add_argument("--allow-lite-high", action="store_true",
+                    help="override the high-complexity capability floor")
+    sp.add_argument("--allow-duplicate", action="store_true",
+                    help="override duplicate-work block (exit 3 without it)")
+    sp.add_argument("--workspace")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_dispatch)
+
+    sp = sub.add_parser("announce", help="task lifecycle (start/finish/fail/heartbeat/note)")
+    sp.add_argument("--event", required=True,
+                    choices=["start", "finish", "fail", "heartbeat", "note"])
+    sp.add_argument("--task")
+    sp.add_argument("--model")
+    sp.add_argument("--note")
+    sp.add_argument("--id", dest="task_id")
+    sp.add_argument("--force", action="store_true",
+                    help="allow closing a task owned by another workspace")
+    sp.add_argument("--workspace")
+    sp.add_argument("--private", action="store_true",
+                    help="store no task text in shared views (fingerprint only)")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_announce)
+
+    sp = sub.add_parser("decision", help="record a paid-model approval poll")
+    sp.add_argument("--topic", required=True)
+    sp.add_argument("--approves", type=int, default=0)
+    sp.add_argument("--denies", type=int, default=0)
+    sp.add_argument("--used", action="store_true")
+    sp.add_argument("--note")
+    sp.add_argument("--workspace")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_decision)
+
+    sp = sub.add_parser("feedback", help="record quality outcome for a model/task")
+    sp.add_argument("--task-id")
+    sp.add_argument("--model")
+    sp.add_argument("--success", choices=["true", "false", "1", "0", "yes", "no"])
+    sp.add_argument("--quality", type=int, help="1..5")
+    sp.add_argument("--task-class", choices=["chat", "code", "vision",
+                                             "extraction", "summarization",
+                                             "research"])
+    sp.add_argument("--note")
+    sp.add_argument("--workspace")
+    sp.set_defaults(func=cmd_feedback)
+
+    sp = sub.add_parser("quality", help="aggregate feedback scores per model")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_quality)
+
+    sp = sub.add_parser("compact", help="expire/archive stale state (try --dry-run)")
+    sp.add_argument("--dry-run", action="store_true")
+    sp.add_argument("--task-days", type=int, default=30)
+    sp.add_argument("--keep-days", type=int, default=7)
+    sp.set_defaults(func=cmd_compact)
+
+    sp = sub.add_parser("capabilities", help="dispatcher capability manifest")
+    sp.add_argument("--json", action="store_true")
+    sp.add_argument("--prompt", action="store_true")
+    sp.add_argument("--model", help="selected model for prompt context")
+    sp.set_defaults(func=cmd_capabilities)
+
+    sp = sub.add_parser("refresh", help="re-fetch live Gemini model list")
+    sp.set_defaults(func=cmd_refresh)
+
+    sp = sub.add_parser("interact", help="dispatch and enqueue an async external-model interaction")
+    sp.add_argument("--task", required=True)
+    sp.add_argument("--model", help="optional explicit model; otherwise dispatcher chooses")
+    sp.add_argument("--prompt")
+    sp.add_argument("--prompt-file")
+    sp.add_argument("--body-file")
+    sp.add_argument("--max-output-tokens", type=int)
+    sp.add_argument("--complexity", default="medium", choices=["low", "medium", "high"])
+    sp.add_argument("--priority", default="normal", choices=["normal", "high"])
+    sp.add_argument("--policy", default="balanced",
+                    choices=["balanced", "fastest", "cheapest", "best_quality",
+                             "private", "high_stakes"])
+    sp.add_argument("--needs")
+    sp.add_argument("--private-only", action="store_true")
+    sp.add_argument("--risk", default="normal", choices=["low", "normal", "high"])
+    sp.add_argument("--max-attempts", type=int, default=3)
+    sp.add_argument("--timeout", type=int, default=600)
+    sp.add_argument("--retry-backoff", type=float, default=10)
+    sp.add_argument("--idempotency-key")
+    sp.add_argument("--workspace")
+    sp.add_argument("--no-start", action="store_true")
+    # Output is always JSON; the flag exists so every command accepts it and
+    # clients (RouterClient) need no per-command special case.
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_interact)
+
+    q = sub.add_parser("queue", help="durable concurrent request queue")
+    qs = q.add_subparsers(dest="queue_cmd", required=True)
+
+    qp = qs.add_parser("submit", help="enqueue a model call")
+    qp.add_argument("--model", required=True)
+    qp.add_argument("--prompt")
+    qp.add_argument("--prompt-file")
+    qp.add_argument("--body-file")
+    qp.add_argument("--max-output-tokens", type=int)
+    qp.add_argument("--approval-topic")
+    qp.add_argument("--priority", choices=["normal", "high"], default="normal")
+    qp.add_argument("--workspace")
+    qp.add_argument("--max-attempts", type=int, default=3)
+    qp.add_argument("--timeout", type=int, default=600)
+    qp.add_argument("--retry-backoff", type=float, default=10)
+    qp.add_argument("--idempotency-key")
+    qp.add_argument("--fallback-models",
+                    help="comma-separated Gemini models tried on retry")
+    qp.add_argument("--workers", type=int, default=4)
+    qp.add_argument("--no-start", action="store_true")
+    qp.add_argument("--json", action="store_true")
+    qp.set_defaults(func=cmd_queue_submit)
+
+    qp = qs.add_parser("list", help="list tracked queue jobs")
+    qp.add_argument("--limit", type=int, default=50)
+    qp.add_argument("--json", action="store_true")
+    qp.set_defaults(func=cmd_queue_list)
+
+    qp = qs.add_parser("get", help="get a queue job and its result")
+    qp.add_argument("--id", required=True)
+    qp.add_argument("--json", action="store_true")
+    qp.set_defaults(func=cmd_queue_get)
+
+    qp = qs.add_parser("cancel", help="cancel a queued/running job")
+    qp.add_argument("--id", required=True)
+    qp.set_defaults(func=cmd_queue_cancel)
+
+    qp = qs.add_parser("wait", help="wait for a job result")
+    qp.add_argument("--id", required=True)
+    qp.add_argument("--timeout", type=float, default=300)
+    qp.add_argument("--json", action="store_true")
+    qp.set_defaults(func=cmd_queue_wait)
+
+    qp = qs.add_parser("status", help="queue counts and recent jobs")
+    qp.add_argument("--json", action="store_true")
+    qp.set_defaults(func=cmd_queue_status)
+
+    qp = qs.add_parser("retry", help="requeue a failed/cancelled job")
+    qp.add_argument("--id", required=True)
+    qp.add_argument("--workers", type=int, default=4)
+    qp.add_argument("--no-start", action="store_true")
+    qp.set_defaults(func=cmd_queue_retry)
+
+    qp = qs.add_parser("purge", help="remove old terminal jobs")
+    qp.add_argument("--days", type=int, default=7)
+    qp.set_defaults(func=cmd_queue_purge)
+
+    qp = qs.add_parser("updates", help="read incremental job events")
+    qp.add_argument("--id", required=True)
+    qp.add_argument("--since", type=int, default=0)
+    qp.add_argument("--wait", type=float, default=0)
+    qp.add_argument("--json", action="store_true")
+    qp.set_defaults(func=cmd_queue_updates)
+
+    qp = qs.add_parser("watch", help="stream job events until terminal")
+    qp.add_argument("--id", required=True)
+    qp.add_argument("--since", type=int, default=0)
+    qp.set_defaults(func=cmd_queue_watch)
+
+    qp = qs.add_parser("inbox", help="read completion notifications")
+    qp.add_argument("--workspace")
+    qp.add_argument("--mark-read", action="store_true")
+    qp.add_argument("--json", action="store_true")
+    qp.set_defaults(func=cmd_queue_inbox)
+
+    qp = qs.add_parser("run", help="run the multithreaded queue worker")
+    qp.add_argument("--workers", type=int, default=4)
+    qp.add_argument("--idle-timeout", type=float, default=120)
+    qp.set_defaults(func=cmd_queue_run)
+
+    args = p.parse_args()
+    code = args.func(args)
+    for warning in WARNINGS:
+        print(warning, file=sys.stderr)
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()

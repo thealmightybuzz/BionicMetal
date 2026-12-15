@@ -82,6 +82,9 @@ struct BionicMetalApp: App {
         if args.contains("--router-capabilities") {
             SelfTest.routerCapabilities()
         }
+        if args.contains("--dispatcher-ping") {
+            SelfTest.dispatcherPing()
+        }
         if args.contains("--perf") {
             SelfTest.perf()
         }

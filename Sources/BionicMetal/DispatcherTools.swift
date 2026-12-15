@@ -1,0 +1,320 @@
+import Foundation
+
+/// Native dispatcher tools.
+///
+/// The dispatcher is a local service that owns every external model call: it
+/// picks the model, runs the work on a durable queue, tracks progress, and
+/// reports completion. These tools hand that broker to the model as ordinary
+/// tool calls, so the model never has to shell out or read a skill file.
+///
+/// Contract:
+///   dispatcher_interact → returns an interaction id immediately, then the
+///                         model keeps working instead of blocking
+///   dispatcher_updates  → incremental progress events for one job
+///   dispatcher_result   → terminal state plus returned data (may wait briefly)
+///   dispatcher_jobs     → everything this workspace has in flight
+///   dispatcher_inbox    → completions that landed since the model last looked
+///   dispatcher_cancel   → stop a queued or running job
+enum DispatcherTools {
+    static let toolNames: Set<String> = [
+        "dispatcher_interact", "dispatcher_updates", "dispatcher_result",
+        "dispatcher_jobs", "dispatcher_inbox", "dispatcher_cancel",
+    ]
+
+    /// The dispatcher drives external models, not the workspace sandbox, so
+    /// these tools are available even when the backend is a remote host.
+    static var isAvailable: Bool { RouterClient.isAvailable }
+
+    static func handles(_ name: String) -> Bool { toolNames.contains(name) }
+
+    static var specs: [[String: Any]] {
+        [
+            spec("dispatcher_interact",
+                 """
+                 Hand a task to the dispatcher, which selects a model (Gemini, \
+                 LM Studio cloud, or an on-device model) and runs it on its \
+                 background queue. Returns an interaction id immediately instead \
+                 of the answer, so you can keep working and collect the result \
+                 later with dispatcher_result or dispatcher_updates. Use this for \
+                 work that can proceed in parallel: a second opinion, a review, \
+                 a long research pass, or a subtask you do not need right now.
+                 """,
+                 ["task": ["type": "string",
+                           "description": "Short description of the work; used for model selection."],
+                  "prompt": ["type": "string",
+                             "description": "Full instruction for the model. Defaults to the task text."],
+                  "model": ["type": "string",
+                            "description": "Force a model id (e.g. models/gemini-2.5-flash, cloud:vendor/model, local:model). Omit to let the dispatcher choose."],
+                  "policy": ["type": "string",
+                             "enum": ["balanced", "fastest", "cheapest", "best_quality", "private", "high_stakes"],
+                             "description": "Selection policy. Default balanced."],
+                  "complexity": ["type": "string", "enum": ["low", "medium", "high"],
+                                 "description": "Task complexity; high enforces a capability floor."],
+                  "priority": ["type": "string", "enum": ["normal", "high"]],
+                  "needs": ["type": "string",
+                            "description": "Comma-separated required capabilities, e.g. code,reasoning,research,vision,tools,summarization,extraction,polling,private."],
+                  "private_only": ["type": "boolean",
+                                   "description": "Restrict to on-device models (nothing leaves the machine)."],
+                  "max_output_tokens": ["type": "integer"],
+                  "max_attempts": ["type": "integer",
+                                   "description": "Retries with fallback models on failure. Default 3."]],
+                 ["task"]),
+            spec("dispatcher_updates",
+                 """
+                 Progress events for a dispatched job (queued, running, \
+                 succeeded, failed, cancelled) with timestamps and errors. Set \
+                 wait_seconds to block briefly for the next event instead of \
+                 polling in a tight loop.
+                 """,
+                 ["id": ["type": "string", "description": "Interaction id from dispatcher_interact."],
+                  "since": ["type": "integer", "description": "Index of the first event to return. Default 0."],
+                  "wait_seconds": ["type": "number",
+                                   "description": "Block up to this long (0-60) for a new event. Default 0."]],
+                 ["id"]),
+            spec("dispatcher_result",
+                 """
+                 State and returned data for a dispatched job. With \
+                 timeout_seconds at 0 it reports the current state immediately; \
+                 above 0 it waits up to that long for the job to finish. A \
+                 succeeded job includes the model's reply; a failed job includes \
+                 the error reason.
+                 """,
+                 ["id": ["type": "string"],
+                  "timeout_seconds": ["type": "number",
+                                      "description": "Wait up to this long (0-600) for completion. Default 0."]],
+                 ["id"]),
+            spec("dispatcher_jobs",
+                 """
+                 List this workspace's dispatched jobs with their state, newest \
+                 first. Use it to recover ids you stopped tracking or to see what \
+                 is still running.
+                 """,
+                 ["limit": ["type": "integer", "description": "Maximum jobs to return. Default 20."]],
+                 []),
+            spec("dispatcher_inbox",
+                 """
+                 Completion notifications that arrived since you last checked: \
+                 which jobs finished, whether they succeeded, and why they failed. \
+                 Marks them read unless mark_read is false. Call this when you \
+                 resume work to learn what the dispatcher finished for you.
+                 """,
+                 ["mark_read": ["type": "boolean", "description": "Clear the notification list. Default true."]],
+                 []),
+            spec("dispatcher_cancel",
+                 """
+                 Cancel a queued or running job so its slot and quota are released.
+                 """,
+                 ["id": ["type": "string"]],
+                 ["id"]),
+        ]
+    }
+
+    // MARK: - Execution
+
+    static func execute(name: String, argumentsJSON: String) async -> ToolResult {
+        guard let router = RouterClient() else {
+            return .error("dispatcher is not installed (model-router script not found; set MODEL_ROUTER_SCRIPT)")
+        }
+        guard let args = parse(argumentsJSON) else {
+            return .error("arguments are not a JSON object")
+        }
+        do {
+            switch name {
+            case "dispatcher_interact":
+                let task = (args["task"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard !task.isEmpty else { return .error("task is required") }
+                let prompt = (args["prompt"] as? String).flatMap {
+                    $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
+                } ?? task
+                var payload = try await router.interact(
+                    task: task, prompt: prompt,
+                    model: nonEmpty(args["model"]),
+                    policy: nonEmpty(args["policy"]) ?? "balanced",
+                    complexity: nonEmpty(args["complexity"]) ?? "medium",
+                    needs: nonEmpty(args["needs"]),
+                    privateOnly: bool(args["private_only"]) ?? false,
+                    priority: nonEmpty(args["priority"]) ?? "normal",
+                    maxOutputTokens: int(args["max_output_tokens"]),
+                    maxAttempts: int(args["max_attempts"]))
+                payload.removeValue(forKey: "poll")
+                payload["next"] = "Keep working. Collect the answer with "
+                    + "dispatcher_result {\"id\": \"\(payload["interaction_id"] as? String ?? "<id>")\"}"
+                    + " or follow progress with dispatcher_updates."
+                return .ok(jsonText(payload))
+
+            case "dispatcher_updates":
+                guard let id = nonEmpty(args["id"]) else { return .error("id is required") }
+                let payload = try await router.queueUpdates(
+                    id: id, since: int(args["since"]) ?? 0,
+                    wait: min(max(double(args["wait_seconds"]) ?? 0, 0), 60))
+                return .ok(jsonText(payload))
+
+            case "dispatcher_result":
+                guard let id = nonEmpty(args["id"]) else { return .error("id is required") }
+                let timeout = min(max(double(args["timeout_seconds"]) ?? 0, 0), 600)
+                let job = timeout > 0
+                    ? try await router.queueWait(id: id, timeout: timeout)
+                    : try await router.queueGet(id: id)
+                return .ok(jsonText(condense(job)))
+
+            case "dispatcher_jobs":
+                let limit = min(max(int(args["limit"]) ?? 20, 1), 100)
+                let payload = try await router.queueList(limit: limit)
+                return .ok(jsonText(payload))
+
+            case "dispatcher_inbox":
+                let payload = try await router.queueInbox(
+                    workspace: RouterClient.workspaceID,
+                    markRead: bool(args["mark_read"]) ?? true)
+                return .ok(jsonText(payload))
+
+            case "dispatcher_cancel":
+                guard let id = nonEmpty(args["id"]) else { return .error("id is required") }
+                try await router.queueCancel(id: id)
+                return .ok("cancelled \(id)")
+
+            default:
+                return .error("unknown dispatcher tool: \(name)")
+            }
+        } catch {
+            return .error(failureText(error))
+        }
+    }
+
+    /// Unread completions for the active workspace, as a system-prompt note.
+    ///
+    /// This is how an issuing model gets *told* rather than having to remember
+    /// to poll: every new turn starts with whatever finished since the last one.
+    /// Returns nil when there is nothing to report.
+    static func pendingNotifications(limit: Int = 10) async -> String? {
+        guard let router = RouterClient() else { return nil }
+        let workspace = RouterClient.workspaceID
+        guard let payload = try? await router.queueInbox(workspace: workspace,
+                                                         markRead: false),
+              let rows = payload["notifications"] as? [[String: Any]] else { return nil }
+        let unread = rows.filter { ($0["read"] as? Bool) != true }
+        guard !unread.isEmpty else { return nil }
+        _ = try? await router.queueInbox(workspace: workspace, markRead: true)
+
+        var lines = ["Dispatcher results since your previous turn "
+                     + "(use dispatcher_result with the id to read the data):"]
+        for row in unread.suffix(limit) {
+            let id = row["job_id"] as? String ?? "?"
+            let state = row["state"] as? String ?? "?"
+            let model = row["model"] as? String ?? ""
+            var line = "- \(id) \(state)" + (model.isEmpty ? "" : " via \(model)")
+            if let error = row["error"] as? String, !error.isEmpty {
+                line += " — error: \(error)"
+            }
+            lines.append(line)
+        }
+        if unread.count > limit {
+            lines.append("- …and \(unread.count - limit) more (dispatcher_inbox)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// One-line hint appended to the capability prompt so a routed model knows
+    /// the broker is available natively rather than through a shell.
+    static let usageHint = """
+    Dispatcher tools are available natively: dispatcher_interact hands work to \
+    the dispatcher and returns an id; dispatcher_result/dispatcher_updates read \
+    it back; dispatcher_inbox lists what finished. Prefer them over shell calls \
+    to the dispatcher CLI.
+    """
+
+    // MARK: - Helpers
+
+    private static func spec(_ name: String, _ description: String,
+                             _ properties: [String: Any],
+                             _ required: [String]) -> [String: Any] {
+        ["type": "function", "function": [
+            "name": name,
+            "description": description,
+            "parameters": ["type": "object", "properties": properties,
+                           "required": required] as [String: Any],
+        ]]
+    }
+
+    private static func parse(_ json: String) -> [String: Any]? {
+        guard let data = json.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        return object
+    }
+
+    private static func nonEmpty(_ value: Any?) -> String? {
+        guard let text = value as? String else { return nil }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func int(_ value: Any?) -> Int? {
+        if let n = value as? Int { return n }
+        if let d = value as? Double { return Int(d) }
+        if let s = value as? String { return Int(s) }
+        return nil
+    }
+
+    private static func double(_ value: Any?) -> Double? {
+        if let d = value as? Double { return d }
+        if let n = value as? Int { return Double(n) }
+        if let s = value as? String { return Double(s) }
+        return nil
+    }
+
+    private static func bool(_ value: Any?) -> Bool? {
+        if let b = value as? Bool { return b }
+        if let n = value as? Int { return n != 0 }
+        if let s = value as? String {
+            switch s.lowercased() {
+            case "true", "yes", "1": return true
+            case "false", "no", "0": return false
+            default: return nil
+            }
+        }
+        return nil
+    }
+
+    private static func failureText(_ error: Error) -> String {
+        if let failure = error as? RouterClient.Failure {
+            return "dispatcher \(failure.kind): \(failure.detail)"
+        }
+        return "dispatcher failed: \(error.localizedDescription)"
+    }
+
+    /// Keep the model's context small: a full job record carries paths,
+    /// timestamps and heartbeat fields that matter to the CLI, not to a model.
+    private static func condense(_ job: [String: Any]) -> [String: Any] {
+        var out: [String: Any] = [:]
+        for key in ["id", "status", "model", "provider", "error",
+                    "attempts", "max_attempts", "created", "finished"] {
+            if let value = job[key], !(value is NSNull) { out[key] = value }
+        }
+        out["status"] = job["status"] ?? job["state"] ?? "unknown"
+        if let events = job["events"] as? [[String: Any]] {
+            out["events"] = events.suffix(8).map { event in
+                ["ts": event["ts"] ?? "", "state": event["state"] ?? "",
+                 "message": event["message"] ?? ""]
+            }
+        }
+        if let result = job["result"] as? [String: Any] {
+            var trimmed: [String: Any] = [:]
+            for key in ["reply", "usage", "finish_reason", "duration_s"] {
+                if let value = result[key] { trimmed[key] = value }
+            }
+            out["result"] = trimmed
+        }
+        return out
+    }
+
+    private static func jsonText(_ object: [String: Any]) -> String {
+        guard let data = try? JSONSerialization.data(
+                withJSONObject: object, options: [.sortedKeys]),
+              let text = String(data: data, encoding: .utf8) else {
+            return "{}"
+        }
+        return text
+    }
+}
