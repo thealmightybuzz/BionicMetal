@@ -1525,6 +1525,32 @@ enum SelfTest {
         exit(1)
     }
 
+    static func routerCapabilities() -> Never {
+        guard let router = RouterClient() else {
+            print("{\"status\":\"error\",\"error\":\"model-router skill not found\"}")
+            exit(1)
+        }
+        final class Box { var text = ""; var error: String? }
+        let box = Box()
+        let sem = DispatchSemaphore(value: 0)
+        Task {
+            do { box.text = try await router.capabilitiesPrompt() }
+            catch { box.error = error.localizedDescription }
+            sem.signal()
+        }
+        sem.wait()
+        let payload: [String: Any] = box.error == nil
+            ? ["status": "ok", "chars": box.text.count,
+               "protocol": box.text.contains("dispatcher protocol")]
+            : ["status": "error", "error": box.error!]
+        if let data = try? JSONSerialization.data(withJSONObject: payload,
+                                                  options: [.prettyPrinted, .sortedKeys]),
+           let text = String(data: data, encoding: .utf8) {
+            print(text)
+        }
+        exit(box.error == nil ? 0 : 1)
+    }
+
     static func routerHTTP() -> Never {
         guard let router = RouterClient() else {
             print("{\"status\":\"error\",\"error\":\"model-router skill not found\"}")

@@ -274,8 +274,16 @@ key, including the managed Deep Research adapter, which uses the router’s narr
 `http` proxy.
 
 **Router Dashboard (⇧⌘D)** shows cross-workspace quota, open tasks, the
-blacklist, and actual/notional cost. Task text is hidden by default; research
-leases are announced privately (ids/fingerprints only).
+blacklist, actual/notional cost, and the durable request queue. Task text is
+hidden by default; research leases are announced privately.
+
+The dashboard’s **Dispatcher controls routing** switch makes the dispatcher
+choose models instead of the chat selector or research role pickers. Choose a
+policy — balanced, fastest, cheapest, best quality, private, or high stakes. It
+applies per chat turn and to all research roles, and persists across launches.
+The dispatcher injects its capability manifest into the model context: policies,
+task classes, model strengths/context/modalities/privacy, limits, and queue
+state.
 
 **Paid research:** with paid models enabled, the research sheet requires an
 independent two-model approval poll. The poll is run with free Gemini models and

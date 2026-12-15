@@ -73,6 +73,9 @@ struct BionicMetalApp: App {
         if args.contains("--router-http") {
             SelfTest.routerHTTP()
         }
+        if args.contains("--router-capabilities") {
+            SelfTest.routerCapabilities()
+        }
         if args.contains("--perf") {
             SelfTest.perf()
         }
