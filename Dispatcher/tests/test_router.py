@@ -846,5 +846,181 @@ class RegistrySyncTest(unittest.TestCase):
             "models/gemini-3.6-flash")
 
 
+class _GetServer:
+    """Tiny GET server serving a configurable OpenAI-style /models payload."""
+
+    def __init__(self, status=200, ids=("gpt-test", "m2")):
+        self.status = status
+        self.ids = ids
+        self._seen_headers = {}
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                outer._seen_headers = dict(self.headers)
+                if outer.status != 200:
+                    self.send_response(outer.status)
+                    self.end_headers()
+                    return
+                body = json.dumps({"data": [{"id": i} for i in outer.ids]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        self.httpd = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *args):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+class OpenNetTest(unittest.TestCase):
+    """WAN probing for OpenAI-compatible networks, catalog merging, dispatch
+    transparency, and stale cloud-ID detection. No external network used."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="router-opennet-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.router = os.path.join(self.tmp, "router.py")
+        shutil.copy(os.path.join(ROOT, "router.py"), self.router)
+        shutil.copy(os.path.join(ROOT, "registry.json"),
+                    os.path.join(self.tmp, "registry.json"))
+        with open(os.path.join(self.tmp, "config.json"), "w") as f:
+            json.dump({"api_key": "dummy"}, f)
+        spec = importlib.util.spec_from_file_location(
+            "router_opennet_under_test", self.router)
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+
+    @staticmethod
+    def endpoint(port, eid="stubnet"):
+        return {"id": eid, "name": "Stub", "key_env": "OPEN_NET_TEST_KEY",
+                "base_url": "http://127.0.0.1:%d/v1" % port}
+
+    def test_probe_reports_catalog(self):
+        with _GetServer(ids=("beta", "alpha", "alpha")) as s:
+            res = self.mod.probe_open_network(self.endpoint(s.port))
+        self.assertEqual(res["kind"], "ok")
+        self.assertEqual(res["models"], ["alpha", "beta"])
+
+    def test_probe_auth_and_http_errors(self):
+        with _GetServer(status=401) as s:
+            self.assertEqual(
+                self.mod.probe_open_network(self.endpoint(s.port))["kind"], "auth")
+        with _GetServer(status=500) as s:
+            self.assertEqual(
+                self.mod.probe_open_network(self.endpoint(s.port))["kind"], "http_500")
+
+    def test_probe_unreachable(self):
+        res = self.mod.probe_open_network(self.endpoint(1, "deadnet"), timeout=1)
+        self.assertIn(res["kind"], ("unreachable", "timeout"))
+
+    def test_merge_adds_chat_models_only_and_is_idempotent(self):
+        os.environ["OPEN_NET_TEST_KEY"] = "dummy"
+        self.addCleanup(os.environ.pop, "OPEN_NET_TEST_KEY", None)
+        reg = {"open_networks": {"endpoints": [self.endpoint(1)]},
+               "open-net": {"models": []}}
+        results = {"stubnet": {"kind": "ok",
+                                "models": ["m1", "text-embedding-3", "m2"]}}
+        added = self.mod.merge_open_networks(reg, results)
+        ids = [m["id"] for m in reg["open-net"]["models"]]
+        self.assertIn("open:stubnet:m1", ids)
+        self.assertIn("open:stubnet:m2", ids)
+        self.assertNotIn("open:stubnet:text-embedding-3", ids)
+        self.assertEqual(len(added), 2)
+        self.assertEqual(self.mod.merge_open_networks(reg, results), [])
+
+    def test_open_net_models_appear_in_catalog(self):
+        path = os.path.join(self.tmp, "registry.json")
+        with open(path) as f:
+            reg = json.load(f)
+        reg.setdefault("open-net", {"models": []})["models"].append(
+            {"id": "open:stubnet:m1", "family": "open-net", "tier": "free"})
+        with open(path, "w") as f:
+            json.dump(reg, f)
+        p = subprocess.run([sys.executable, self.router, "list", "--json"],
+                           cwd=self.tmp, capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        providers = {row["provider"] for row in json.loads(p.stdout)}
+        self.assertIn("open-net", providers)
+
+    def test_merge_skips_endpoints_without_key(self):
+        reg = {"open_networks": {"endpoints": [self.endpoint(1)]},
+               "open-net": {"models": []}}
+        results = {"stubnet": {"kind": "ok", "models": ["m1"]}}
+        self.assertEqual(self.mod.merge_open_networks(reg, results), [])
+        self.assertEqual(reg["open-net"]["models"], [])
+
+    def test_queue_submit_reports_where_and_why(self):
+        p = subprocess.run(
+            [sys.executable, self.router, "queue", "submit",
+             "--model", "models/gemini-3.5-flash", "--prompt", "hi",
+             "--no-start", "--json", "--dispatch-why", "test reason"],
+            cwd=self.tmp, capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        payload = json.loads(p.stdout)
+        self.assertEqual(payload["dispatch"]["why"], "test reason")
+        self.assertEqual(payload["dispatch"]["model"], "models/gemini-3.5-flash")
+        self.assertEqual(payload["dispatch"]["provider"], "gemini")
+
+    def test_cloud_probe_detects_stale_id(self):
+        class _ChatServer:
+            def __init__(self):
+                class Handler(http.server.BaseHTTPRequestHandler):
+                    def do_POST(self):
+                        length = int(self.headers.get("Content-Length", 0))
+                        req = json.loads(self.rfile.read(length) or b"{}")
+                        if "bad" in str(req.get("model", "")):
+                            body = json.dumps({"error": {
+                                "message": "Invalid model identifier",
+                                "code": "model_not_found"}}).encode()
+                            self.send_response(400)
+                        else:
+                            body = json.dumps({"choices": [
+                                {"message": {"content": "ok"}}]}).encode()
+                            self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+
+                    def log_message(self, *args):
+                        pass
+
+                self.httpd = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+                self.port = self.httpd.server_address[1]
+                self.thread = threading.Thread(target=self.httpd.serve_forever,
+                                               daemon=True)
+
+            def __enter__(self):
+                self.thread.start()
+                return self
+
+            def __exit__(self, *args):
+                self.httpd.shutdown()
+                self.httpd.server_close()
+
+        with _ChatServer() as server:
+            os.environ["LMSTUDIO_BASE_URL"] = "http://127.0.0.1:%d/v1" % server.port
+            try:
+                good = self.mod._probe_cloud_model({"id": "cloud:good/model"})
+                bad = self.mod._probe_cloud_model({"id": "cloud:bad/model"})
+            finally:
+                os.environ.pop("LMSTUDIO_BASE_URL", None)
+        self.assertEqual(good["kind"], "ok")
+        self.assertEqual(bad["kind"], "not_found")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

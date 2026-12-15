@@ -264,6 +264,22 @@ BionicMetal must use `RouterClient.swift`, which launches this CLI with `MODEL_R
 
 `status --json` exposes `gemini_key_present`, `billing_active`, per-family quota, workspaces, open tasks, blacklist, and reservation health for the app dashboard. BionicMetal also uses this for its Router Dashboard, dispatch-driven research roles, paid-approval poll, private research leases, and the managed-research `http` proxy.
 
+## Open networks and registry upkeep
+
+- `refresh --probe --update-registry [--assist-model auto]` reconciles the Gemini
+  catalog (see CHANGELOG v0.4.1). `refresh --probe-cloud --update-registry` checks
+  every `lmstudio-cloud` entry with a 1-token call and retires stale IDs.
+- `probe-open-net [--update-registry]` probes OpenAI-compatible public endpoints
+  from `registry.open_networks.endpoints` with a single free `/models` GET (no
+  generation, no tokens). Endpoints whose catalog is readable but cannot be used
+  without a key are reported but not added. With a key present (named env var or
+  `config.json open_net_keys.<id>`) their chat models are added to the
+  `open-net` provider as `open:<endpoint>:<model>` and become dispatch choices.
+- Every dispatch names the chosen model and why: `queue submit` returns a
+  `dispatch` block (`model`, `why`, `fallbacks`, `provider`), `interact` returns
+  `why` alongside the model, and `dispatch` returns per-candidate rationale.
+  Relay the model and reason to the user.
+
 ## Notes
 
 - **Device exclusions:** machine-local configuration. The dispatcher merges `registry.policy.excluded_devices` (keep empty) with the shared BionicMetal device policy file at `~/Library/Application Support/BionicMetal/device-policy.json`; `list`, `dispatch`, and `capabilities` honor both. Exclusion rules carry an `identifier` (matched against local model IDs, which embed their source-device segment) and a case-insensitive `name_pattern`. Nothing deployment-specific is hardcoded in this repo.
