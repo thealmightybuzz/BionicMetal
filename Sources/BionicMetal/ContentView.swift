@@ -381,6 +381,7 @@ struct ContentView: View {
 struct ChatPaneView: View {
     @ObservedObject var chat: ChatModel
     @ObservedObject private var toolPrefs = ToolPreferences.shared
+    @ObservedObject private var routerControl = RouterControlSettings.shared
     let isFocused: Bool
 
     private var activity: ChatActivity {
@@ -432,13 +433,23 @@ struct ChatPaneView: View {
             .frame(width: 24)
 
             Menu {
-                let local = chat.models.filter { !$0.isCloud }
+                let local = chat.models.filter { !$0.isCloud && !$0.isLMStudioCloud }
+                let lmsCloud = chat.models.filter(\.isLMStudioCloud)
                 let cloud = chat.models.filter { $0.isCloud }
                 Section(chat.activeWorkspace.kind == .remoteHTTP
                         ? "LM Studio · remote endpoint"
-                        : "LM Studio · local + LM Link") {
+                        : chat.activeWorkspace.kind == .linkDevice
+                            ? "LM Link · \(chat.activeWorkspace.name)"
+                            : "LM Studio · local + LM Link") {
                     ForEach(local) { model in
                         Button(model.label) { chat.selectedModel = model.id }
+                    }
+                }
+                if !lmsCloud.isEmpty {
+                    Section("Cloud · LM Studio") {
+                        ForEach(lmsCloud) { model in
+                            Button(model.label) { chat.selectedModel = model.id }
+                        }
                     }
                 }
                 if !cloud.isEmpty {
@@ -468,6 +479,23 @@ struct ChatPaneView: View {
             .frame(width: 24)
             .help("Reasoning level")
             .accessibilityLabel("Reasoning level")
+
+            // Dispatcher control belongs on the chat page: it decides which
+            // model serves the next message, so it must be visible/toggleable
+            // where the model is picked.
+            Picker(selection: Binding(
+                get: { routerControl.enabled },
+                set: { routerControl.enabled = $0 })) {
+                Text("Single").tag(false)
+                Text("Dispatch").tag(true)
+            } label: {
+                EmptyView()
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 132)
+            .font(.system(size: 9, design: .monospaced))
+            .help("Single: use the selected model. Dispatch: the dispatcher picks a model per message (policy in the dispatcher dashboard).")
+            .accessibilityLabel("Dispatcher control")
 
             toolModeMenu
 

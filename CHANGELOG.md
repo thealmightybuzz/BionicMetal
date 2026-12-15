@@ -3,6 +3,32 @@
 All notable changes to BionicMetal are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.27.0 — 2026-12-15
+### Added
+- Single / Dispatch switch in the chat toolbar: dispatcher control is now
+  visible and toggleable where the model is picked (policy still lives in the
+  dispatcher dashboard).
+- LM Studio cloud models (`cloud:` ids) get their own picker section when the
+  local server offers them; Gemini free tier remains a separate section.
+### Fixed
+- LM Link device discovery no longer busy-waits 3 s and kills the CLI before
+  reading its output — discovery uses the async process runner with drained
+  pipes and a 12 s budget, so linked devices appear reliably.
+- Switching to a linked device now scopes the model menu to that device's own
+  loaded models (with a cached fallback) and selects one of them, instead of
+  showing the aggregated list and silently keeping a This-Mac model selected.
+- Workspace switching and device refreshes now invalidate the app shell, so the
+  toolbar label and checkmark no longer stay on the previously selected device.
+- Model catalog unions the `/v1/models` endpoint with the full `lms ls`
+  inventory, so downloaded models no longer vanish from the picker.
+- The Gemini cloud section survives transient router failures by serving the
+  last successful listing instead of disappearing (known limitation: no stale
+  indicator yet).
+### Changed
+- `LMSModelSources` now carries per-device loaded models from link status;
+  new selftests cover device scoping, cached fallback, and cloud-id
+  classification.
+
 ## v0.26.0 — 2026-12-15
 ### Added
 - Dispatcher protocol selector (Single model vs Dispatcher) with persisted policy
@@ -146,7 +172,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
   and a cyan focus border on the active pane.
 - Chat status uses explicit Ready, Connecting, Thinking, Tool, Approval, Error,
   and Offline badges.
-- Native window chrome uses an elevated dark surface while the Metal transcript
+- Native window chrome uses an elevated dark surface while the transcript
   canvas stays pure black.
 - Added a Keyboard Shortcuts reference sheet.
 

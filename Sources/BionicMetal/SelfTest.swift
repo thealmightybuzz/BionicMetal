@@ -1,4 +1,5 @@
 import BionicMetalDispatcherCore
+import Combine
 import Foundation
 import AppKit
 import Metal
@@ -658,11 +659,13 @@ enum SelfTest {
         let box = Box()
         Task { @MainActor in
             let discovery = ResearchModelDiscovery()
+            let linkWorkspaces = await WorkspaceStore.discoverLinkDevices()
             await discovery.refresh(
                 baseURL: AppSettings.serverURLString(),
                 workspaces: [WorkspaceStore.localWorkspace()]
                     + WorkspaceStore.customWorkspaces()
-                    + WorkspaceStore.discoverLinkDevices())
+                    + linkWorkspaces)
+
             box.candidates = discovery.candidates
             box.auto = discovery.autoAssignments(paidAllowed: false)
             box.done = true
@@ -838,6 +841,34 @@ enum SelfTest {
         checks["origin_peer"] = sources.origin(forDeviceIdentifier: "peer-a")
             == .lmLink(deviceName: "Studio")
         checks["origin_unknown"] = sources.origin(forDeviceIdentifier: "unknown-id") == .unknown
+
+        // Device switching: a linked-device workspace must be scoped to the
+        // peer's own loaded models, never the aggregated multi-device list.
+        let scopeJSON = """
+        {"status":"online","peers":[
+          {"deviceIdentifier":"peer-a","deviceName":"Studio","status":"connected","loadedModels":["peer-model"]}
+        ]}
+        """
+        let scopeSources = LMSModelSources(link: LMSLinkStatus.parse(Data(scopeJSON.utf8)))
+        let peerWS = Workspace(id: "link-peer-a", name: "Studio", kind: .linkDevice,
+                               baseURL: "", deviceIdentifier: "peer-a",
+                               loadedModels: ["peer-model"], online: true, modelCount: nil)
+        let allIDs = ["local-model", "peer-model"]
+        checks["device_scope_filters"] =
+            ChatModel.scopedModelIDs(ids: allIDs, workspace: peerWS, sources: scopeSources)
+                == ["peer-model"]
+        checks["device_scope_local_passthrough"] =
+            ChatModel.scopedModelIDs(ids: allIDs, workspace: WorkspaceStore.localWorkspace(),
+                                     sources: scopeSources) == allIDs
+        let cachedOnly = Workspace(id: "link-peer-x", name: "Studio", kind: .linkDevice,
+                                   baseURL: "", deviceIdentifier: "missing",
+                                   loadedModels: ["peer-model"], online: true, modelCount: nil)
+        checks["device_scope_cached_fallback"] =
+            ChatModel.scopedModelIDs(ids: allIDs, workspace: cachedOnly, sources: scopeSources)
+                == ["peer-model"]
+        checks["cloud_id_classification"] =
+            AppModel.lmStudio(name: "cloud:example/model", origin: .unknown).isLMStudioCloud
+            && !AppModel.lmStudio(name: "qwen3-14b-mlx", origin: .local).isLMStudioCloud
 
         let modelJSON = """
         [{"type":"llm","modelKey":"local-model","displayName":"Local Model",
@@ -1045,7 +1076,7 @@ enum SelfTest {
                 items.append(["id": ws.id, "name": ws.name, "kind": ws.kind.rawValue,
                               "online": r.online, "models": r.models])
             }
-            for ws in WorkspaceStore.discoverLinkDevices() {
+            for ws in await WorkspaceStore.discoverLinkDevices() {
                 items.append(["id": ws.id, "name": ws.name, "kind": ws.kind.rawValue,
                               "online": true, "loaded": ws.loadedModels])
             }
@@ -1192,6 +1223,46 @@ enum SelfTest {
                                     "session": paneA.currentSessionId,
                                     "status": paneA.status,
                                     "transcript": paneA.transcript.length]
+
+            // A linked workspace may have an older session whose last model
+            // was Gemini. Returning to the device must clear that restored
+            // selection so refreshModels() can choose the device-first default.
+            paneA.switchWorkspace("link-testdevice")
+            paneA.selectedModel = "gemini:gemini-flash-lite-latest"
+            let cloudSessionID = paneA.currentSessionId
+            paneA.saveCurrent()
+            let cloudSessionURL = temp
+                .appendingPathComponent(".bionic-metal/workspaces/link-testdevice/sessions")
+                .appendingPathComponent(cloudSessionID + ".json")
+            var cloudSessionSaved = false
+            for _ in 0..<200 {
+                if let data = try? Data(contentsOf: cloudSessionURL),
+                   let stored = try? JSONDecoder().decode(StoredSession.self, from: data),
+                   stored.model == "gemini:gemini-flash-lite-latest" {
+                    cloudSessionSaved = true
+                    break
+                }
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+            c["cloud_session_saved"] = cloudSessionSaved
+            paneA.switchWorkspace("local")
+            paneA.switchWorkspace("link-testdevice")
+            c["link_switch_clears_saved_cloud_model"] = paneA.selectedModel.isEmpty
+            paneA.switchWorkspace("local")
+
+            // The app shell observes PaneStore, not its child ChatModel. A
+            // workspace switch must therefore publish through PaneStore or
+            // the toolbar keeps showing the previous device.
+            let shell = PaneStore()
+            var shellUpdates = 0
+            let shellSubscription = shell.objectWillChange.sink { shellUpdates += 1 }
+            shell.switchWorkspace("link-testdevice")
+            c["workspace_switch_notifies_shell"] = shellUpdates > 0
+            shell.switchWorkspace("local")
+            shellUpdates = 0
+            await shell.refreshAll()
+            c["workspace_refresh_notifies_shell"] = shellUpdates > 0
+            withExtendedLifetime(shellSubscription) {}
 
             box.checks = c
             box.done = true

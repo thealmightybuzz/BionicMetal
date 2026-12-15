@@ -291,10 +291,8 @@ final class ChatModel: ObservableObject {
     func refreshWorkspaces() async {
         var all = [WorkspaceStore.localWorkspace()]
         all += WorkspaceStore.customWorkspaces()
-        // Discovery off the main thread (spawns the lms CLI).
-        let links = await Task.detached(priority: .utility) {
-            WorkspaceStore.discoverLinkDevices()
-        }.value
+        // Discovery through the async process runner (no busy-wait).
+        let links = await WorkspaceStore.discoverLinkDevices()
         if !links.isEmpty {
             WorkspaceStore.saveCachedLinkWorkspaces(links)
         }
@@ -343,6 +341,10 @@ final class ChatModel: ObservableObject {
         messages = []
         loadIndex()
         loadAvailableSession()
+        // A restored linked-device session may have last used a cloud model.
+        // Clear it so refreshModels() applies the device-first default instead
+        // of treating that restored cloud id as a valid device selection.
+        if ws.kind == .linkDevice { selectedModel = "" }
         switch ws.kind {
         case .remoteHTTP:
             if let base = WorkspaceStore.chatBase(for: ws.baseURL),
@@ -458,14 +460,25 @@ final class ChatModel: ObservableObject {
         RouterClient.workspaceID = workspace.id
         var catalog: [AppModel] = []
         do {
-            let ids = try await activeClient.listModels()
+            var ids = try await activeClient.listModels()
             guard generation == clientGeneration else { return }
+            if workspace.kind != .remoteHTTP {
+                // The endpoint list can lag the on-disk inventory (and some
+                // servers only report loaded/aggregated models). Union in
+                // everything `lms ls` knows about so downloads never vanish.
+                for info in inventory where !ids.contains(info.modelKey) {
+                    ids.append(info.modelKey)
+                }
+            }
+            ids = Self.scopedModelIDs(ids: ids, workspace: workspace, sources: sources)
             let origins = Self.originsForModels(
                 ids: ids, inventory: inventory, sources: sources, workspace: workspace)
             catalog = ids.filter { !$0.contains("embedding") }.map {
                 AppModel.lmStudio(name: $0, origin: origins[$0] ?? .unknown)
             }
-            status = "connected"
+            status = workspace.kind == .linkDevice && catalog.isEmpty
+                ? "no models loaded on \(workspace.name) — load one in LM Studio"
+                : "connected"
         } catch {
             guard generation == clientGeneration else { return }
             status = RouterClient.isAvailable
@@ -476,9 +489,30 @@ final class ChatModel: ObservableObject {
         catalog += await ModelCatalog.geminiModels(using: RouterClient())
         models = catalog
         if selectedModel.isEmpty || !catalog.contains(where: { $0.id == selectedModel }) {
-            selectedModel = catalog.first(where: { $0.id.hasPrefix("lmstudio:qwen3-14b") })?.id
+            // On a linked device, prefer that device's own models — never
+            // silently fall back to a This-Mac model after a device switch.
+            selectedModel = (workspace.kind == .linkDevice ? catalog.first?.id : nil)
+                ?? catalog.first(where: { $0.id.hasPrefix("lmstudio:qwen3-14b") })?.id
                 ?? catalog.first?.id ?? ""
         }
+    }
+
+    /// A linked-device workspace exposes only that device's own models, so
+    /// switching devices actually changes what chat runs on. The link status
+    /// reports each peer's currently loaded models — the ones routable
+    /// through the local bridge. Falls back to the cached workspace entry if
+    /// the live link status is briefly unavailable.
+    nonisolated static func scopedModelIDs(ids: [String], workspace: Workspace,
+                                           sources: LMSModelSources) -> [String] {
+        guard workspace.kind == .linkDevice else { return ids }
+        let deviceModels: Set<String>
+        if let ident = workspace.deviceIdentifier,
+           let loaded = sources.loadedModelsByDevice[ident] {
+            deviceModels = Set(loaded)
+        } else {
+            deviceModels = Set(workspace.loadedModels)
+        }
+        return ids.filter { deviceModels.contains($0) }
     }
 
     nonisolated static func originsForModels(ids: [String], inventory: [LMSModelInfo],
