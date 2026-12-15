@@ -442,20 +442,20 @@ struct ChatPaneView: View {
                             ? "LM Link · \(chat.activeWorkspace.name)"
                             : "LM Studio · local + LM Link") {
                     ForEach(local) { model in
-                        Button(model.label) { chat.selectedModel = model.id }
+                        Button(model.label) { chat.selectModel(model.id) }
                     }
                 }
                 if !lmsCloud.isEmpty {
                     Section("Cloud · LM Studio") {
                         ForEach(lmsCloud) { model in
-                            Button(model.label) { chat.selectedModel = model.id }
+                            Button(model.label) { chat.selectModel(model.id) }
                         }
                     }
                 }
                 if !cloud.isEmpty {
                     Section("Cloud · Gemini free tier") {
                         ForEach(cloud) { model in
-                            Button(model.label) { chat.selectedModel = model.id }
+                            Button(model.label) { chat.selectModel(model.id) }
                         }
                     }
                 }
