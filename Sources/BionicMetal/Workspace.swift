@@ -58,18 +58,18 @@ enum WorkspaceStore {
     static let legacyActiveKey = "MetalBionicActiveWorkspace"
     static let cachedLinksKey = "BionicMetalCachedLinkWorkspaces"
 
-    /// Devices hidden from the workspace switcher (comma-separated, matching
-    /// substrings). Configure per user/deployment; nothing is hardcoded.
-    static func excludedDeviceNames() -> [String] {
-        (ProcessInfo.processInfo.environment["BIONIC_METAL_EXCLUDE_DEVICES"] ?? "")
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
-            .filter { !$0.isEmpty }
+    /// Machine-local device policy (hidden devices + paired peers). All
+    /// BionicMetal instances on this Mac share the same file; tests may point
+    /// this at a temporary path. Nothing about any deployment is hardcoded.
+    static var devicePolicyURL: URL = DevicePolicyStore.defaultPath
+
+    static func currentPolicy() -> DevicePolicy {
+        DevicePolicyStore.load(from: devicePolicyURL)
     }
 
-    static func isExcluded(deviceName: String) -> Bool {
-        let lowered = deviceName.lowercased()
-        return excludedDeviceNames().contains { lowered.contains($0) }
+    static func isExcluded(deviceName: String?, identifier: String?) -> Bool {
+        DevicePolicyStore.isExcluded(name: deviceName, identifier: identifier,
+                                     in: currentPolicy())
     }
 
     // MARK: - Local / persistence
@@ -122,7 +122,8 @@ enum WorkspaceStore {
             return []
         }
         return ws.filter {
-            $0.kind == .linkDevice && !isExcluded(deviceName: $0.name)
+            $0.kind == .linkDevice
+                && !isExcluded(deviceName: $0.name, identifier: $0.deviceIdentifier)
         }
     }
 
@@ -185,7 +186,7 @@ enum WorkspaceStore {
                   let name = peer["deviceName"] as? String,
                   let ident = peer["deviceIdentifier"] as? String else { return nil }
             // Device exclusions are user/deployment configuration, not code.
-            if isExcluded(deviceName: name) { return nil }
+            if isExcluded(deviceName: name, identifier: ident) { return nil }
             return Workspace(
                 id: "link-" + String(ident.prefix(12)),
                 name: name, kind: .linkDevice, baseURL: "",

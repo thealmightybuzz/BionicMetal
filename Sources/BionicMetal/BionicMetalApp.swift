@@ -61,6 +61,9 @@ struct BionicMetalApp: App {
         if args.contains("--model-selection-test") {
             SelfTest.modelSelectionTest()
         }
+        if args.contains("--device-policy-test") {
+            SelfTest.devicePolicyTest()
+        }
         if args.contains("--agent-ping") {
             SelfTest.agentPing()
         }
