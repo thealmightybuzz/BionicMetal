@@ -2,10 +2,6 @@
 
 **Version 0.24.0** · [Instruction guide](GUIDE.md) · [Changelog](CHANGELOG.md) · MIT License
 
-A Metal-optimized agent app for macOS. GPU-first rendering (solid black canvas
-with a CoreText transcript atlas), a native tool-calling agent loop against
-LM Studio, and workspace-local session persistence.
-
 ## Disclaimer
 
 This project is built and maintained mostly by AI agents working under human
