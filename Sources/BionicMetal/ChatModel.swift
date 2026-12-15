@@ -634,7 +634,18 @@ final class ChatModel: ObservableObject {
             var rounds = 0
             while rounds < 8 && !Task.isCancelled {
                 rounds += 1
-                let calls = await self.streamOnce(modelId: modelId, token: token)
+                self.dispatchExclusions = []
+                var calls = await self.streamOnce(modelId: modelId, token: token)
+                // If the dispatcher's pick fails before producing text (tokens
+                // exhausted, LM Studio offline, model gone), try its next
+                // candidate once instead of stranding the message on a dead
+                // model.
+                if self.lastStreamFailed, self.lastStreamEffectiveID != nil,
+                   RouterControlSettings.shared.enabled,
+                   !Task.isCancelled, token == runToken {
+                    self.dispatchExclusions.insert(self.lastStreamEffectiveID!)
+                    calls = await self.streamOnce(modelId: modelId, token: token)
+                }
                 if Task.isCancelled || calls.isEmpty { break }
                 for call in calls {
                     if Task.isCancelled { break }
@@ -718,6 +729,7 @@ final class ChatModel: ObservableObject {
         }
         for id in ids {
             if let match = catalogModel(forRouterID: id) {
+                guard !dispatchExclusions.contains(match.id) else { continue }
                 dispatchedModelLabel = match.label
                 status = "dispatcher → \(match.label)"
                 return match.id
@@ -726,7 +738,7 @@ final class ChatModel: ObservableObject {
         return fallback
     }
 
-    private func catalogModel(forRouterID id: String) -> AppModel? {
+    func catalogModel(forRouterID id: String) -> AppModel? {
         if id.hasPrefix("models/") {
             return models.first { $0.id == "gemini:" + String(id.dropFirst(7)) }
         }
@@ -734,17 +746,41 @@ final class ChatModel: ObservableObject {
             return models.first { $0.id == id }
         }
         if id.hasPrefix("local:") {
-            return models.first {
+            // Router ids embed the indexed model path (optionally behind a
+            // device segment) while the catalog keys models by modelKey, so
+            // match on both, and otherwise hand the path straight to LM
+            // Studio — the local server accepts indexed paths as model ids.
+            let rest = String(id.dropFirst("local:".count))
+            let path = rest.contains(":")
+                ? String(rest.split(separator: ":").last ?? "")
+                : rest
+            if let match = models.first(where: {
                 $0.provider == .lmstudio
-                    && (id.hasSuffix(":" + $0.name) || id.hasSuffix($0.name))
+                    && ($0.name == rest || $0.name == path
+                        || rest.hasSuffix($0.name) || path.hasSuffix($0.name))
+            }) {
+                return match
             }
+            guard !path.isEmpty else { return nil }
+            let label = path.split(separator: "/").last.map(String.init) ?? path
+            return AppModel(id: "lmstudio:" + path, provider: .lmstudio,
+                            name: path, label: label)
         }
         if id.hasPrefix("cloud:") { return nil }
         return models.first { $0.id == id || $0.name == id }
     }
 
+    /// Result flags from the last streamOnce attempt, used by the failover above.
+    private var lastStreamFailed = false
+    private var lastStreamEffectiveID: String?
+    /// Models the dispatcher already picked for this message that failed.
+    private var dispatchExclusions: Set<String> = []
+
     private func streamOnce(modelId: String, token: UUID) async -> [ToolCall] {
+        lastStreamFailed = false
+        lastStreamEffectiveID = nil
         let effectiveModelId = await dispatcherSelectedModel(fallback: modelId)
+        lastStreamEffectiveID = effectiveModelId
         let (provider, modelName) = AppModel.parse(effectiveModelId)
         guard token == runToken else { return [] }
         messages.append(Message(role: .assistant, text: ""))
@@ -812,6 +848,7 @@ final class ChatModel: ObservableObject {
             }
         } catch {
             guard token == runToken else { return [] }
+            lastStreamFailed = true
             status = "error: \(TransportHint.annotate(error, baseURL: serverURLString))"
             if let last = messages.last, last.role == .assistant, last.text.isEmpty {
                 messages.removeLast()

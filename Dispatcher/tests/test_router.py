@@ -600,8 +600,15 @@ class RouterTest(unittest.TestCase):
         self.assertIn(model.replace("models/", ""), circuits["models"])
 
     def test_private_only_policy(self):
-        p = self.run_router("dispatch", "--task", "private local analysis",
-                            "--policy", "private", "--json")
+        # Private-only dispatch needs a reachable local server; stub it so the
+        # test does not depend on LM Studio running on the test machine.
+        with _GetServer() as lms:
+            p = subprocess.run(
+                [sys.executable, self.router, "dispatch", "--task",
+                 "private local analysis", "--policy", "private", "--json"],
+                cwd=self.tmp, capture_output=True, text=True, timeout=60,
+                env=dict(os.environ,
+                         LMSTUDIO_BASE_URL="http://127.0.0.1:%d/v1" % lms.port))
         self.assertEqual(p.returncode, 0, p.stderr)
         payload = json.loads(p.stdout)
         self.assertEqual(payload["primary"]["privacy"], "local")
@@ -916,15 +923,16 @@ class TokenBudgetTest(unittest.TestCase):
 
     def test_dispatch_skips_exhausted_family(self):
         self.exhaust()
-        p = subprocess.run(
-            [sys.executable, self.router, "dispatch", "--task",
-             "summarize this paragraph", "--complexity", "low", "--json"],
-            cwd=self.tmp, capture_output=True, text=True, timeout=60)
+        with _GetServer() as lms:  # local models must look reachable
+            env = {"LMSTUDIO_BASE_URL": "http://127.0.0.1:%d/v1" % lms.port}
+            p = subprocess.run(
+                [sys.executable, self.router, "dispatch", "--task",
+                 "summarize this paragraph", "--complexity", "low", "--json"],
+                cwd=self.tmp, capture_output=True, text=True, timeout=60,
+                env=dict(os.environ, **env))
         self.assertEqual(p.returncode, 0, p.stderr)
         payload = json.loads(p.stdout)
         rejected = payload.get("rejected") or {}
-        flash_rejected = [v for k, v in rejected.items()
-                          if "gemini-3" in k or "flash" in k]
         self.assertTrue(any("daily budget exhausted" in str(v)
                             for v in rejected.values()))
         self.assertNotEqual(payload["primary"]["provider"], "gemini",
@@ -985,12 +993,26 @@ class PaidToggleTest(unittest.TestCase):
                         "paid models should be rejected with a paid-disabled reason")
 
     def test_dispatch_prefers_local_models_first(self):
-        p = self.run_router("dispatch", "--task", "summarize this paragraph",
-                            "--complexity", "low", "--json")
+        with _GetServer() as lms:
+            p = self.run_router("dispatch", "--task",
+                                "summarize this paragraph",
+                                "--complexity", "low", "--json",
+                                env={"LMSTUDIO_BASE_URL":
+                                     "http://127.0.0.1:%d/v1" % lms.port})
         self.assertEqual(p.returncode, 0, p.stderr)
         payload = json.loads(p.stdout)
         self.assertEqual(payload["primary"]["provider"], "lmstudio-local",
                          "locally available LM models must be preferred first")
+
+    def test_dispatch_excludes_offline_lmstudio(self):
+        p = self.run_router("dispatch", "--task", "summarize this paragraph",
+                            "--complexity", "low", "--json",
+                            env={"LMSTUDIO_BASE_URL": "http://127.0.0.1:1/v1"})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        payload = json.loads(p.stdout)
+        self.assertNotEqual(payload["primary"]["provider"], "lmstudio-local")
+        rejected = payload.get("rejected") or {}
+        self.assertTrue(any("offline" in str(v) for v in rejected.values()))
 
     def test_dispatch_prefers_free_over_paid_when_on(self):
         self.run_router("paid", "enable", "--json")
