@@ -42,6 +42,29 @@ routing, and stays out of the way otherwise.
 *Comparison reflects publicly documented capabilities as of December 2026 and
 may lag upstream changes. “—” means the capability is not part of that app.*
 
+### RAM usage on one machine
+
+Measured December 2026 on a single Apple Silicon Mac, with both apps pointed at
+the same locally served model (`google/gemma-4-e4b`, 6.9 GB) through the same
+OpenAI-compatible endpoint. Model weights live in shared accelerator memory and
+count toward neither app; figures are macOS physical-memory attribution (the
+metric Activity Monitor reports), cross-checked against BionicMetal's built-in
+RAM readout, which agreed within ~1 MB.
+
+| | **BionicMetal** | **LM Studio Bionic** |
+| --- | --- | --- |
+| App processes | 1 native process | 9 (main, renderer, GPU helper, background services) |
+| Idle physical memory | ~90 MB | ~290 MB main process; ~1.7 GB full app tree¹ |
+| During a streamed reply | ~133 MB peak, back to ~90 MB after | not separately measured¹ |
+
+¹ Bionic's processes were measured while an active agent session was running,
+so its totals include live-session overhead; the multi-process architecture is
+inherent to the app. Single-model spot check on one machine — representative,
+not an exhaustive benchmark.
+
+For the same local model, BionicMetal's client footprint is roughly an order of
+magnitude smaller than LM Studio Bionic's full application footprint.
+
 ## Requirements
 
 - macOS 14+ on Apple Silicon
