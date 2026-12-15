@@ -3,6 +3,32 @@
 All notable changes to BionicMetal are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.27.3 — 2026-12-15
+### Added
+- **Native dispatcher tools.** Models get the dispatcher as first-class tools
+  instead of a shell command or a skill file: `dispatcher_interact` hands work
+  off and returns an interaction id immediately, `dispatcher_result` and
+  `dispatcher_updates` read it back, `dispatcher_jobs` lists what is in flight,
+  `dispatcher_inbox` collects completions, `dispatcher_cancel` stops a job.
+  The model keeps working while the dispatcher runs the job elsewhere.
+- Completion notifications are injected at the start of the next turn, so a
+  model that dispatched work is told when it finished instead of having to
+  remember to poll. The dispatcher usage hint ships with the tool specs.
+- `--dispatcher-ping` headless check: submit → follow progress → collect result
+  → confirm inbox notification, with no model in the loop.
+### Changed
+- Dispatcher core updated to v0.4.0: the queue records observed outcomes
+  automatically and routing uses them (decayed success, empty/truncation rate,
+  p95 latency, queue load), with an exploration bonus for new models. Selection
+  stays deterministic — no model ranks other models.
+### Fixed
+- Dispatcher calls made with `--json` are now accepted by `interact`; the Swift
+  client always sent that flag, so the async broker was unreachable from the
+  app before this release.
+- Dispatcher tools are auto-approved: they are broker calls governed by the
+  dispatcher's own quota and billing gates, and a single job can be polled many
+  times, so prompting per call would make the queue unusable.
+
 ## v0.27.2 — 2026-12-15
 ### Changed
 - Dispatcher core updated to v0.3.0: async `interact` broker, universal
