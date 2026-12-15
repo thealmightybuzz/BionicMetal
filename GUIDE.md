@@ -2,8 +2,8 @@
 
 | | |
 | --- | --- |
-| App version | 0.27.0 (dispatcher 0.2.0) |
-| Guide revision | 6 |
+| App version | 0.27.1 (dispatcher 0.2.0) |
+| Guide revision | 7 |
 | Updated | 2026-12-15 |
 
 ## Welcome
@@ -165,3 +165,4 @@ what's installed and turn skills on or off.
 | 4 | 0.25.0 | 2026-12-14 | Added dual version display and HTTPS endpoint handling. |
 | 5 | 0.26.0 | 2026-12-15 | Added dispatcher policies, capability context, and the request queue dashboard. |
 | 6 | 0.27.0 | 2026-12-15 | Improved linked-device discovery and switching, model-list reliability, cloud model sections, and access to the Single / Dispatch switch. |
+| 7 | 0.27.1 | 2026-12-15 | Fixed source-build automation for the separate dispatcher-core dependency. |
