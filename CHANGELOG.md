@@ -3,6 +3,13 @@
 All notable changes to BionicMetal are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.27.0 — 2026-12-15
+### Changed
+- Dispatcher core updated to v0.3.0: async `interact` broker, universal
+  OpenAI-compatible LM Studio cloud/local execution, durable job events,
+  progress watch/update endpoints, and completion inbox notifications.
+- App rebuilt against dispatcher v0.3.0.
+
 ## v0.26.1 — 2026-12-15
 ### Changed
 - Dispatcher core updated to v0.2.1 with Commodore session fixes: dispatch
