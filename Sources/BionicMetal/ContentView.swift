@@ -697,7 +697,7 @@ private struct SettingsView: View {
                 }
                 HStack(spacing: 8) {
                     TextField("Name", text: $draft.wsName).frame(width: 110)
-                    TextField("http://host:1234", text: $draft.wsURL).frame(width: 210)
+                    TextField("host:1234 or https://host:1234", text: $draft.wsURL).frame(width: 210)
                     Button("Add remote") {
                         if let id = chat.addRemoteWorkspace(name: draft.wsName,
                                                             url: draft.wsURL) {
@@ -709,6 +709,12 @@ private struct SettingsView: View {
                         draft.wsName = ""
                         draft.wsURL = ""
                     }
+                }
+                if let preview = EndpointInput.normalizedBase(draft.wsURL),
+                   preview != draft.wsURL.trimmingCharacters(in: .whitespaces) {
+                    Text("saves as \(preview)")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
                 }
                 HStack(spacing: 6) {
                     TextField("Name", text: $draft.sshName).frame(width: 90)

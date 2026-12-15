@@ -75,3 +75,39 @@ extension URLSessionConfiguration {
         return config
     }
 }
+
+/// HTTPS milestone M2: normalizes user-entered endpoint input. Inputs without
+/// a scheme get one resolved by EndpointSchemeResolver (https for public hosts,
+/// http for loopback/private/.local) before validation.
+enum EndpointInput {
+    static func normalizedBase(_ input: String) -> String? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let candidate = trimmed.contains("://")
+            ? trimmed
+            : EndpointSchemeResolver.resolve(trimmed).scheme + "://" + trimmed
+        return WorkspaceStore.chatBase(for: candidate)
+    }
+}
+
+/// HTTPS milestone M2: turns transport failures on plaintext public endpoints
+/// into actionable messages instead of generic offline states.
+enum TransportHint {
+    // cannotFindHost, couldNotConnectToHost, networkConnectionLost,
+    // appTransportSecurityRequiresSecureConnection.
+    private static let transportCodes: Set<Int> = [-1003, -1004, -1005, -1022]
+
+    static func annotate(_ error: Error, baseURL: String?) -> String {
+        let message = error.localizedDescription
+        guard let base = baseURL?.lowercased(), base.hasPrefix("http://"),
+              let host = URL(string: base)?.host else { return message }
+        guard EndpointSchemeResolver.classify(host: host) == .publicInternet else {
+            return message
+        }
+        let ns = error as NSError
+        guard ns.domain == NSURLErrorDomain, transportCodes.contains(ns.code) else {
+            return message
+        }
+        return message + " — endpoint uses http; try https://\(host)"
+    }
+}
