@@ -195,29 +195,19 @@ enum WorkspaceStore {
         }
     }
 
-    static func discoverLinkDevices() -> [Workspace] {
-        let candidates = [
-            ProcessInfo.processInfo.environment["LMS_BIN"],
-            NSHomeDirectory() + "/.lmstudio/bin/lms",
-            "/opt/homebrew/bin/lms",
-            "/usr/local/bin/lms",
-        ].compactMap { $0 }
-        guard let lms = candidates.first(where: {
-            FileManager.default.isExecutableFile(atPath: $0)
-        }) else { return [] }
-
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: lms)
-        process.arguments = ["link", "status", "--json"]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { return [] }
-        let deadline = Date().addingTimeInterval(3)
-        while process.isRunning, Date() < deadline { usleep(50_000) }
-        if process.isRunning { process.terminate() }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        return workspaces(fromLinkStatusJSON: data)
+    /// Async discovery through the shared process runner: pipes are drained
+    /// while the CLI runs, and the timeout is generous enough for a cold
+    /// `lms` start. The previous implementation busy-waited 3 s and then
+    /// terminated the process before reading its output, which made LM Link
+    /// devices vanish whenever the CLI was slow.
+    static func discoverLinkDevices(
+        executableURL: URL? = LMSExecutable.locate()
+    ) async -> [Workspace] {
+        guard let executableURL else { return [] }
+        let runner = LMSProcessRunner(executableURL: executableURL)
+        guard let result = try? await runner.run(.linkStatus, timeout: 12),
+              result.terminationStatus == 0 else { return [] }
+        return workspaces(fromLinkStatusJSON: result.stdout)
     }
 
     // MARK: - Probing

@@ -14,6 +14,9 @@ struct AppModel: Identifiable, Hashable {
     var origin: ModelOrigin = .unknown
 
     var isCloud: Bool { provider == .gemini }
+    /// LM Studio-hosted cloud models surfaced by the local server (`cloud:`
+    /// ids). Kept distinct from Gemini so the picker can group them honestly.
+    var isLMStudioCloud: Bool { provider == .lmstudio && name.hasPrefix("cloud:") }
 
     init(id: String, provider: Provider, name: String, label: String,
          origin: ModelOrigin = .unknown) {
@@ -53,14 +56,21 @@ enum ModelCatalog {
     /// Last router-reported Gemini tiers, keyed by canonical model name.
     nonisolated(unsafe) static var geminiTiers: [String: String] = [:]
 
+    /// Last successful Gemini listing. A transient router failure (slow CLI,
+    /// locked state) must not blank the cloud section of the model picker.
+    nonisolated(unsafe) static var lastGoodGemini: [RouterClient.ModelInfo] = []
+
     static func geminiCatalog(using router: RouterClient?,
                               includeBlacklisted: Bool = false)
         async -> [RouterClient.ModelInfo] {
-        guard let router else { return [] }
-        let models = (try? await router.listGeminiModels(
-            includeBlacklisted: includeBlacklisted)) ?? []
-        geminiTiers = Dictionary(uniqueKeysWithValues: models.map { ($0.name, $0.tier) })
-        return models
+        guard let router else { return lastGoodGemini }
+        if let models = try? await router.listGeminiModels(
+            includeBlacklisted: includeBlacklisted), !models.isEmpty {
+            lastGoodGemini = models
+            geminiTiers = Dictionary(uniqueKeysWithValues: models.map { ($0.name, $0.tier) })
+            return models
+        }
+        return lastGoodGemini
     }
 
     static func geminiModels(using router: RouterClient?) async -> [AppModel] {

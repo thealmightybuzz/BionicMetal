@@ -99,6 +99,9 @@ final class PaneStore: ObservableObject {
         for pane in panes where pane.activeWorkspaceID != id {
             pane.switchWorkspace(id)
         }
+        // ContentView observes this store, not each pane's ChatModel. Forward
+        // the change so the app-bar workspace label and checkmark update.
+        objectWillChange.send()
     }
 
     func refreshAll() async {
@@ -106,5 +109,8 @@ final class PaneStore: ObservableObject {
             await pane.refreshWorkspaces()
             await pane.refreshModels()
         }
+        // Publish newly discovered devices and refreshed active-workspace data
+        // to the app shell as well as to each ChatPaneView.
+        objectWillChange.send()
     }
 }

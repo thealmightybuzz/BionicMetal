@@ -105,19 +105,27 @@ struct LMSRunningModel: Decodable, Identifiable, Equatable {
 struct LMSModelSources {
     let localDeviceIdentifier: String?
     let deviceNames: [String: String]
+    /// Currently loaded model keys per LM Link peer, from `lms link status`.
+    /// This is what makes per-device workspaces possible: a linked device
+    /// exposes exactly the models loaded on it.
+    let loadedModelsByDevice: [String: [String]]
 
     init(link: LMSLinkStatus?) {
         localDeviceIdentifier = link?.deviceIdentifier
         var names: [String: String] = [:]
+        var loaded: [String: [String]] = [:]
         for peer in link?.peers ?? [] {
             names[peer.deviceIdentifier] = peer.deviceName
+            loaded[peer.deviceIdentifier] = peer.loadedModels ?? []
         }
         deviceNames = names
+        loadedModelsByDevice = loaded
     }
 
     init(localDeviceIdentifier: String?, deviceNames: [String: String]) {
         self.localDeviceIdentifier = localDeviceIdentifier
         self.deviceNames = deviceNames
+        self.loadedModelsByDevice = [:]
     }
 
     func origin(forDeviceIdentifier identifier: String?) -> ModelOrigin {
