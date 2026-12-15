@@ -385,22 +385,30 @@ def prune_call_times(fe, max_entries=400):
                          if fam_now - datetime.fromisoformat(t["ts"]) < timedelta(minutes=5)][-max_entries:]
 
 
+def _quota_reset_text():
+    """Short human reset stamp: daily quotas reset at Pacific midnight."""
+    now = datetime.now(PACIFIC)
+    reset = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0,
+                                              microsecond=0)
+    hour = reset.hour % 12 or 12
+    ampm = "AM" if reset.hour < 12 else "PM"
+    return "%s %d, %d:%02d %s PT" % (reset.strftime("%b"), reset.day,
+                                      hour, reset.minute, ampm)
+
+
 def check_quota(state, family, limits, day=None, input_tokens=0):
-    """Check RPD hard stop, RPM window, and input-TPM budget.
+    """Check RPD hard stop, RPM window, daily input-token and TPM budgets.
 
     Caller must hold state_lock. Returns (ok, reason, retry_after_s).
-    Never sleeps.
-    """
+    Never sleeps. Reasons are kept short for the UI status strip; the exact
+    numbers live in the usage ledger."""
     fe = day_family(state, day or pacific_today(), family)
     rpd = limits.get("rpd")
     if rpd is not None:
         if rpd == 0:
-            return False, ("family '%s' has 0 requests/day on the current tier "
-                           "(billing_active/paid tier required)" % family), 0
+            return False, ("%s has 0 requests/day on this tier" % family), 0
         if fe["requests"] >= rpd:
-            return False, ("daily quota exhausted for '%s' (%d/%d). Reset at "
-                           "midnight Pacific. Fall through the waterfall."
-                           % (family, fe["requests"], rpd)), 0
+            return False, ("Requests exhausted until %s" % _quota_reset_text()), 0
     rpm = limits.get("rpm")
     if rpm:
         now = datetime.now(PACIFIC)
@@ -408,16 +416,13 @@ def check_quota(state, family, limits, day=None, input_tokens=0):
                   if now - datetime.fromisoformat(t) < timedelta(minutes=1)]
         if len(recent) >= rpm:
             oldest = datetime.fromisoformat(min(recent))
-            return False, "per-minute quota hit for '%s' (%d RPM)" % (family, rpm), \
+            return False, "Rate limit hit; retry shortly", \
                 max(1.0, 60.0 - (now - oldest).total_seconds() + 1.0)
     tpd = limits.get("tpd_input")
     if tpd:
         used_day = int(fe.get("input_tokens", 0))
         if used_day + max(0, int(input_tokens)) > tpd:
-            return False, ("daily input-token budget exhausted for '%s' "
-                           "(%d+%d > %d per day). Reset at midnight Pacific; "
-                           "route to another family or a local model."
-                           % (family, used_day, input_tokens, tpd)), 0
+            return False, ("Tokens exhausted until %s" % _quota_reset_text()), 0
     tpm = limits.get("tpm_input")
     if tpm:
         now = datetime.now(PACIFIC)
@@ -427,8 +432,7 @@ def check_quota(state, family, limits, day=None, input_tokens=0):
         if used + max(0, int(input_tokens)) > tpm:
             oldest = min(datetime.fromisoformat(e["ts"]) for e in recent_tok) \
                 if recent_tok else now
-            return False, ("input-token quota hit for '%s' (%d+%d > %d TPM)"
-                           % (family, used, input_tokens, tpm)), \
+            return False, "Token rate limit hit; retry shortly", \
                 max(1.0, 60.0 - (now - oldest).total_seconds() + 1.0)
     return True, "", 0
 
