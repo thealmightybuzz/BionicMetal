@@ -3,6 +3,14 @@
 All notable changes to BionicMetal are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.26.1 — 2026-12-15
+### Changed
+- Dispatcher core updated to v0.2.1 with Commodore session fixes: dispatch
+  execution/callable markers, `--callable-only`, high-complexity capability
+  floors and free-tier warnings, task-class-scoped feedback/quality, and
+  `log --session` usage estimation.
+- App rebuilt against the updated dispatcher package.
+
 ## v0.27.1 — 2026-12-15
 ### Fixed
 - GitHub Actions now checks out the pinned dispatcher-core dependency before
