@@ -281,7 +281,7 @@ class RouterTest(unittest.TestCase):
         p = self.run_router("call", "--model", "models/gemini-flash-lite-latest",
                             "--prompt", "x" * 1000)
         self.assertEqual(p.returncode, 2, p.stderr)
-        self.assertIn("input-token quota", p.stderr)
+        self.assertIn("Token rate limit hit", p.stderr)
 
     def test_duplicate_announce_blocks(self):
         first = self.run_router("announce", "--event", "start",
@@ -902,7 +902,7 @@ class TokenBudgetTest(unittest.TestCase):
             state, "gemini-flash",
             {"rpd": 20, "tpd_input": 1_000_000}, input_tokens=5_000)
         self.assertFalse(ok)
-        self.assertIn("daily input-token budget", reason)
+        self.assertIn("Tokens exhausted until", reason)
 
     def test_call_refuses_before_network(self):
         self.exhaust()
@@ -911,7 +911,8 @@ class TokenBudgetTest(unittest.TestCase):
              "models/gemini-flash-latest", "--prompt", "hi"],
             cwd=self.tmp, capture_output=True, text=True, timeout=30)
         self.assertNotEqual(p.returncode, 0)
-        self.assertIn("daily input-token budget", p.stderr)
+        self.assertIn("Tokens exhausted until", p.stderr)
+        self.assertLess(len(p.stderr), 220, "warning must stay short for the UI")
 
     def test_dispatch_skips_exhausted_family(self):
         self.exhaust()

@@ -536,10 +536,10 @@ struct ChatPaneView: View {
             statusBadge
             if activity != .ready {
                 Text(chat.status)
-                    .font(.system(size: 10, design: .monospaced))
+                    .font(.system(size: 12, design: .monospaced))
                     .foregroundStyle(activity.color)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                    .minimumScaleFactor(0.9)
                     .help(chat.status)
             }
             Spacer(minLength: 4)

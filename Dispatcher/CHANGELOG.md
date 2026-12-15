@@ -3,6 +3,14 @@
 All notable changes to the BionicMetal dispatcher core are documented here.
 Versioning: SemVer, maintained independently from the BionicMetal app.
 
+## v0.5.5 — 2026-12-15
+### Changed
+- Quota warnings are short and human: daily exhaustion now reads
+  "Tokens exhausted until Dec 16, 12:00 AM PT" (request-limit and rate-limit
+  messages shortened the same way). Exact usage numbers stay in the ledger;
+  the message is sized for the app's status strip. The app also renders that
+  strip at 12 pt instead of shrinking long text to ~7 pt.
+
 ## v0.5.4 — 2026-12-15
 ### Fixed
 - **Daily input-token budgets are now enforced.** Gemini's free tier also caps

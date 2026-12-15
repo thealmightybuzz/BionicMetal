@@ -4,7 +4,7 @@ import Foundation
 /// the repository `VERSION` file by `scripts/bump_version.sh` and is surfaced
 /// in the BionicMetal status strip.
 public enum DispatcherCoreInfo {
-    public static let version = "0.5.4"
+    public static let version = "0.5.5"
 }
 
 /// Thin Swift bridge to the dispatcher (`Dispatcher/router.py`).
