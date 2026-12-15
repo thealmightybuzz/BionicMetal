@@ -70,6 +70,9 @@ struct BionicMetalApp: App {
         if args.contains("--router-call") {
             SelfTest.routerCall()
         }
+        if args.contains("--router-http") {
+            SelfTest.routerHTTP()
+        }
         if args.contains("--perf") {
             SelfTest.perf()
         }
@@ -107,6 +110,10 @@ struct BionicMetalApp: App {
                     NotificationCenter.default.post(name: .showResearch, object: nil)
                 }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
+                Button("Router Dashboard…") {
+                    NotificationCenter.default.post(name: .showRouter, object: nil)
+                }
+                .keyboardShortcut("d", modifiers: [.command, .shift])
                 Button("Keyboard Shortcuts…") {
                     NotificationCenter.default.post(name: .showShortcuts, object: nil)
                 }

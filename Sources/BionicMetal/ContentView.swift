@@ -118,6 +118,7 @@ private final class UIState: ObservableObject {
     @Published var showModelServer = false
     @Published var showShortcuts = false
     @Published var showResearch = false
+    @Published var showRouter = false
 }
 
 // MARK: - App shell
@@ -156,6 +157,9 @@ struct ContentView: View {
         .sheet(isPresented: $ui.showResearch) {
             ResearchView(chat: panes.primary)
         }
+        .sheet(isPresented: $ui.showRouter) {
+            RouterDashboardView()
+        }
         .sheet(isPresented: $ui.showRemoteFiles) {
             if let config = panes.primary.activeWorkspace.sshConfig {
                 RemoteWorkspaceView(config: config)
@@ -185,6 +189,9 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .showResearch)) { _ in
             ui.showResearch = true
         }
+        .onReceive(NotificationCenter.default.publisher(for: .showRouter)) { _ in
+            ui.showRouter = true
+        }
         .onAppear {
             NSApplication.shared.setActivationPolicy(.regular)
             NSApplication.shared.activate(ignoringOtherApps: true)
@@ -193,6 +200,7 @@ struct ContentView: View {
 
     private var statusStrip: some View {
         HStack {
+            VersionStatusBadge()
             Spacer()
             MemoryStatusBadge()
         }
@@ -250,6 +258,10 @@ struct ContentView: View {
                          help: "Deep Research (⇧⌘R)") {
                 ui.showResearch = true
             }
+            AppBarAction(icon: "chart.bar.doc.horizontal",
+                         help: "Router Dashboard (⇧⌘D)") {
+                ui.showRouter = true
+            }
             toolsMenu
             AppBarAction(icon: panes.isSplit
                          ? "rectangle.split.2x1.fill" : "rectangle.split.2x1",
@@ -280,6 +292,7 @@ struct ContentView: View {
         Menu {
             Button("Markdown Viewer…") { ui.showMarkdown = true }
             Button("Skills…") { ui.showSkills = true }
+            Button("Router Dashboard…") { ui.showRouter = true }
             if panes.primary.activeWorkspace.sshConfig != nil {
                 Divider()
                 Button("Remote Workspace Files…") { ui.showRemoteFiles = true }

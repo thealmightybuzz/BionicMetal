@@ -1,3 +1,4 @@
+import BionicMetalDispatcherCore
 import Foundation
 
 // MARK: - SSE parsing (pure, unit-testable)
@@ -278,7 +279,8 @@ struct LLMClient {
     /// quota reservation, paid gate and ledger; Swift only parses SSE text.
     func streamGemini(model: String,
                       messages: [ChatMessage],
-                      maxOutputTokens: Int? = nil) -> AsyncThrowingStream<StreamEvent, Error> {
+                      maxOutputTokens: Int? = nil,
+                      approvalTopic: String? = nil) -> AsyncThrowingStream<StreamEvent, Error> {
         AsyncThrowingStream { continuation in
             guard let router = RouterClient() else {
                 continuation.finish(throwing: RouterClient.Failure(
@@ -286,9 +288,10 @@ struct LLMClient {
                     detail: "model-router skill not found; set MODEL_ROUTER_SCRIPT"))
                 return
             }
-            let body = RouterClient.geminiBody(messages: messages)
+            let body = LLMClient.geminiBody(messages: messages)
             let upstream = router.streamText(model: model, body: body,
-                                             maxOutputTokens: maxOutputTokens)
+                                             maxOutputTokens: maxOutputTokens,
+                                             approvalTopic: approvalTopic)
             let task = Task {
                 do {
                     for try await delta in upstream {
@@ -302,5 +305,27 @@ struct LLMClient {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+}
+
+extension LLMClient {
+    /// Builds a Gemini generateContent body from chat messages. Tool results are
+    /// preserved as user-visible text rather than silently dropped.
+    static func geminiBody(messages: [ChatMessage]) -> [String: Any] {
+        let system = messages.filter { $0.role == "system" }
+            .map(\.content).joined(separator: "\n")
+        let contents: [[String: Any]] = messages
+            .filter { $0.role != "system" }
+            .map { message in
+                var text = message.content
+                if message.role == "tool" { text = "Tool result:\n" + text }
+                return ["role": message.role == "assistant" ? "model" : "user",
+                        "parts": [["text": text]]]
+            }
+        var body: [String: Any] = ["contents": contents]
+        if !system.isEmpty {
+            body["systemInstruction"] = ["parts": [["text": system]]]
+        }
+        return body
     }
 }

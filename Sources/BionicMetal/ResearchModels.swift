@@ -1,3 +1,4 @@
+import BionicMetalDispatcherCore
 import Combine
 import Foundation
 
@@ -196,7 +197,7 @@ enum ResearchEngine: String, Codable, CaseIterable, Identifiable {
         guard UserDefaults.standard.bool(forKey: "BionicMetalResearchPaidEnabled") else {
             return engines
         }
-        if ModelCatalog.resolveGeminiKey() != nil { engines.append(.geminiManaged) }
+        if RouterClient.isAvailable { engines.append(.geminiManaged) }
         if let key = ProcessInfo.processInfo.environment["OPENAI_API_KEY"],
            !key.isEmpty { engines.append(.openAIManaged) }
         return engines
@@ -359,6 +360,8 @@ struct ResearchTask: Codable, Identifiable {
     var reasoning: String? = nil
     var workerCount: Int? = nil
     var paidTokenLimit: Int? = nil
+    var approvalTopic: String? = nil
+    var routerTaskID: String? = nil
     var modelCatalog: [ResearchModelCandidate]? = nil
     var leadModelID: String? = nil
     var workerModelID: String? = nil

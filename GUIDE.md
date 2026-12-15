@@ -1,13 +1,13 @@
-# BionicMetal 0.24 — Instruction Guide
+# BionicMetal 0.25 — Instruction Guide
 
-> For BionicMetal 0.24.x. This guide is updated with every application
+> For BionicMetal 0.25.x. This guide is updated with every application
 > revision. Check the revision table at the end before relying on a workflow.
 
 | | |
 | --- | --- |
-| App version | 0.24.0 |
+| App version | 0.25.0 (dispatcher 0.1.0) |
 | Platform | macOS 14+ on Apple Silicon |
-| Guide revision | 3 |
+| Guide revision | 4 |
 | Updated | 2026-12-14 |
 
 **Disclaimer.** This app is built and maintained mostly by AI agents working
@@ -52,8 +52,8 @@ BionicMetal finds `lms` in this order:
 
 ## 3. Install or update
 
-1. Download `BionicMetal-0.24.0-macOS-arm64.dmg` from the
-   [v0.24.0 release](https://github.com/thealmightybuzz/BionicMetal/releases/tag/v0.24.0).
+1. Download `BionicMetal-0.25.0-macOS-arm64.dmg` from the
+   [v0.25.0 release](https://github.com/thealmightybuzz/BionicMetal/releases/tag/v0.25.0).
 2. Open the DMG.
 3. Drag **BionicMetal** to **Applications**.
 4. Launch it from Applications.
@@ -176,7 +176,9 @@ device. Local file and shell tools operate in the local workspace folder.
 
 A custom HTTP LM Studio server, including a LAN, VPN, or tunnel address. These
 workspaces are chat-only. Add one in **Settings → Workspaces** with a name and
-base URL.
+base URL. A scheme is optional: plain hosts resolve to `https` for public
+addresses and `http` for loopback, private LAN and `.local` names, and the row
+previews the exact address that will be saved.
 
 ### SSH workspace
 
@@ -267,9 +269,18 @@ cost ledger. The app discovers Gemini models with `router.py list --json`, so th
 catalog comes from the router registry rather than a hard-coded list.
 
 Set `MODEL_ROUTER_SCRIPT` if the skill is not installed at
-`~/.lmstudio/skills/model-router/router.py`. `GEMINI_API_KEY` is only needed by
-the optional managed Deep Research adapter; normal Gemini traffic never handles
-the key in Swift.
+`~/.lmstudio/skills/model-router/router.py`. BionicMetal never reads the Gemini
+key, including the managed Deep Research adapter, which uses the router’s narrow
+`http` proxy.
+
+**Router Dashboard (⇧⌘D)** shows cross-workspace quota, open tasks, the
+blacklist, and actual/notional cost. Task text is hidden by default; research
+leases are announced privately (ids/fingerprints only).
+
+**Paid research:** with paid models enabled, the research sheet requires an
+independent two-model approval poll. The poll is run with free Gemini models and
+recorded via `decision` under a separate approval workspace. The router’s paid
+gate still requires `billing_active: true` in `registry.json`.
 
 ## 13. Keyboard shortcuts
 
@@ -367,3 +378,4 @@ finishes.
 | 1 | 0.23.0 | 2026-12-14 | Initial draft covering installation, chat, local model server, workspaces, tools, skills, Markdown, Gemini, privacy, and troubleshooting. |
 | 2 | 0.23.1 | 2026-12-14 | Docked pane controls, raw technical numbers, shared sheet chrome, server loading/error actions, compact Tools menu, focused split panes, resizable divider, explicit status badges, elevated surfaces, and shortcut reference. |
 | 3 | 0.24.0 | 2026-12-14 | Aligned to the 0.24.0 release; refreshed install link and documentation cleanup. |
+| 4 | 0.25.0 | 2026-12-14 | Status strip always shows app and dispatcher versions; HTTPS endpoint handling (scheme defaults, save preview, transport hints). |

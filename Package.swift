@@ -4,9 +4,16 @@ import PackageDescription
 let package = Package(
     name: "BionicMetal",
     platforms: [.macOS(.v14)],
+    dependencies: [
+        .package(path: "../bionicmetal-dispatcher-core"),
+    ],
     targets: [
         .executableTarget(
             name: "BionicMetal",
+            dependencies: [
+                .product(name: "BionicMetalDispatcherCore",
+                         package: "bionicmetal-dispatcher-core"),
+            ],
             path: "Sources/BionicMetal",
             swiftSettings: [
                 // Optimized release, but keep bounds/overflow checks on so a

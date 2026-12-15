@@ -87,7 +87,8 @@ struct ResearchModelGateway: @unchecked Sendable {
 
     func complete(system: String, prompt: String,
                   reasoning: String = "medium",
-                  maxOutputTokens: Int? = nil) async throws -> String {
+                  maxOutputTokens: Int? = nil,
+                  approvalTopic: String? = nil) async throws -> String {
         let client = LLMClient(baseURL: baseURL)
         let messages = [ChatMessage(role: "system", content: system),
                         ChatMessage(role: "user", content: prompt)]
@@ -99,7 +100,8 @@ struct ResearchModelGateway: @unchecked Sendable {
                                        maxOutputTokens: maxOutputTokens)
         case .gemini:
             stream = client.streamGemini(model: model.name, messages: messages,
-                                         maxOutputTokens: maxOutputTokens)
+                                         maxOutputTokens: maxOutputTokens,
+                                         approvalTopic: approvalTopic)
         }
         var output = ""
         for try await event in stream {

@@ -1,3 +1,4 @@
+import BionicMetalDispatcherCore
 import AppKit
 import SwiftUI
 

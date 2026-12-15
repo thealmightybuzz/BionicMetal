@@ -1,3 +1,4 @@
+import BionicMetalDispatcherCore
 import Foundation
 import AppKit
 import Metal
@@ -1522,6 +1523,39 @@ enum SelfTest {
             print(text)
         }
         exit(1)
+    }
+
+    static func routerHTTP() -> Never {
+        guard let router = RouterClient() else {
+            print("{\"status\":\"error\",\"error\":\"model-router skill not found\"}")
+            exit(1)
+        }
+        final class Box { var count = 0; var error: String? }
+        let box = Box()
+        let sem = DispatchSemaphore(value: 0)
+        Task {
+            do {
+                let data = try await router.http(method: "GET", path: "v1beta/models",
+                                                 timeout: 20)
+                if let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let models = object["models"] as? [[String: Any]] {
+                    box.count = models.count
+                }
+            } catch {
+                box.error = error.localizedDescription
+            }
+            sem.signal()
+        }
+        sem.wait()
+        let payload: [String: Any] = box.error == nil
+            ? ["status": "ok", "models": box.count]
+            : ["status": "error", "error": box.error!]
+        if let data = try? JSONSerialization.data(withJSONObject: payload,
+                                                  options: [.prettyPrinted, .sortedKeys]),
+           let text = String(data: data, encoding: .utf8) {
+            print(text)
+        }
+        exit(box.error == nil ? 0 : 1)
     }
 
     static func routerModels() -> Never {

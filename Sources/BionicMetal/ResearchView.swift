@@ -10,6 +10,7 @@ private final class ResearchDraft: ObservableObject {
     @Published var reasoning = "auto"
     @Published var workerCount = 4
     @Published var paidTokenLimitText = "50000"
+    @Published var approvalTopic = ""
     @Published var leadModelID = "auto"
     @Published var workerModelID = "auto"
     @Published var verifierModelID = "auto"
@@ -22,6 +23,7 @@ struct ResearchView: View {
     @StateObject private var draft: ResearchDraft
     @StateObject private var discovery: ResearchModelDiscovery
     @ObservedObject private var paid = ResearchPaidSettings.shared
+    @State private var showApproval = false
     @Environment(\.dismiss) private var dismiss
 
     init(chat: ChatModel) {
@@ -54,6 +56,14 @@ struct ResearchView: View {
                 await discovery.refresh(baseURL: chat.serverURLString,
                                         workspaces: chat.workspaces)
             }
+        }
+        .sheet(isPresented: $showApproval) {
+            RouterApprovalSheet(taskSummary: draft.question) { topic in
+                draft.approvalTopic = topic
+            }
+        }
+        .onChange(of: draft.question) { _, _ in
+            if paid.allowPaidModels { draft.approvalTopic = "" }
         }
     }
 
@@ -221,6 +231,7 @@ struct ResearchView: View {
                                 draft.leadModelID = "auto"
                                 draft.workerModelID = "auto"
                                 draft.verifierModelID = "auto"
+                                draft.approvalTopic = ""
                                 if draft.engine != .native { draft.engine = .native }
                             }
                         }
@@ -231,6 +242,10 @@ struct ResearchView: View {
                         Text("tokens for this project")
                             .font(.system(size: 9, design: .monospaced))
                             .foregroundStyle(.white.opacity(0.5))
+                        Button(draft.approvalTopic.isEmpty ? "Request approval…" : "Approval set") {
+                            showApproval = true
+                        }
+                        .disabled(draft.question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                     Spacer()
                     if ResearchEngine.available.count > 1 {
@@ -264,12 +279,15 @@ struct ResearchView: View {
                 rolePicker("Workers", selection: $draft.workerModelID)
                 rolePicker("Verifier", selection: $draft.verifierModelID)
                 if let auto = discovery.autoAssignments(paidAllowed: paid.allowPaidModels) {
-                    Text("Auto assignment: lead \(candidateName(auto.lead)) · "
+                    Text("Fallback assignment: lead \(candidateName(auto.lead)) · "
                          + "workers \(candidateName(auto.worker)) · "
                          + "verifier \(candidateName(auto.verifier))")
                         .font(.system(size: 9, design: .monospaced))
                         .foregroundStyle(.white.opacity(0.48))
                         .fixedSize(horizontal: false, vertical: true)
+                    Text("Create Plan asks the router for a quota-aware primary/fallback chain first.")
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.4))
                 }
                 if draft.engine != .native {
                     warning("Managed Deep Research uses a paid provider workflow and requires preview access. Only the approved plan is sent; local workspace files are not uploaded.",
@@ -287,7 +305,7 @@ struct ResearchView: View {
                 }
                 HStack {
                     Spacer()
-                    Button("Create Plan") { createPlan() }
+                    Button("Create Plan") { Task { await createPlan() } }
                         .keyboardShortcut(.defaultAction)
                         .disabled(!canCreate)
                 }
@@ -304,13 +322,22 @@ struct ResearchView: View {
             return false
         }
         if paid.allowPaidModels {
-            guard (Int(draft.paidTokenLimitText) ?? 0) > 0 else { return false }
+            guard (Int(draft.paidTokenLimitText) ?? 0) > 0,
+                  !draft.approvalTopic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return false
+            }
         }
         return true
     }
 
-    private func createPlan() {
-        guard let auto = discovery.autoAssignments(paidAllowed: paid.allowPaidModels) else { return }
+    private func createPlan() async {
+        var auto = discovery.autoAssignments(paidAllowed: paid.allowPaidModels)
+        if let routed = await discovery.routerAssignment(
+            question: draft.question, depth: draft.depth,
+            paidAllowed: paid.allowPaidModels) {
+            auto = routed
+        }
+        guard let auto else { return }
         let leadID = draft.leadModelID == "auto" ? auto.lead : draft.leadModelID
         let workerID = draft.workerModelID == "auto" ? auto.worker : draft.workerModelID
         let verifierID = draft.verifierModelID == "auto" ? auto.verifier : draft.verifierModelID
@@ -327,6 +354,8 @@ struct ResearchView: View {
             workerCount: draft.workerCount,
             paidTokenLimit: paid.allowPaidModels
                 ? (Int(draft.paidTokenLimitText) ?? 0) : 0,
+            approvalTopic: paid.allowPaidModels
+                ? draft.approvalTopic.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
             catalog: discovery.candidates,
             leadModelID: leadID, workerModelID: workerID,
             verifierModelID: verifierID)

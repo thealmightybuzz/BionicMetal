@@ -1,0 +1,334 @@
+import BionicMetalDispatcherCore
+import Foundation
+import SwiftUI
+
+@MainActor
+final class RouterDashboardModel: ObservableObject {
+    @Published var status: [String: Any] = [:]
+    @Published var cost: [String: Any] = [:]
+    @Published var error: String?
+    @Published var loading = false
+    @Published var lastRefresh: Date?
+
+    func refresh() async {
+        guard let router = RouterClient() else {
+            error = "model-router skill not found; set MODEL_ROUTER_SCRIPT"
+            return
+        }
+        loading = true
+        error = nil
+        do {
+            async let statusValue = router.status()
+            async let costValue = router.cost(days: 7)
+            status = try await statusValue
+            cost = try await costValue
+            lastRefresh = Date()
+        } catch {
+            self.error = error.localizedDescription
+        }
+        loading = false
+    }
+}
+
+/// Cross-workspace quota, task and cost view backed by `router.py --json`.
+/// Task text is hidden by default because the ledger is shared across projects.
+struct RouterDashboardView: View {
+    @StateObject private var model = RouterDashboardModel()
+    @State private var showTaskText = false
+    @Environment(\.dismiss) private var dismiss
+
+    private var families: [(String, [String: Any])] {
+        guard let raw = model.status["families"] as? [String: Any] else { return [] }
+        return raw.compactMap { key, value in
+            guard let dict = value as? [String: Any] else { return nil }
+            return (key, dict)
+        }.sorted { $0.0 < $1.0 }
+    }
+
+    private var workspaces: [(String, [String: Any])] {
+        guard let raw = model.status["workspaces"] as? [String: Any] else { return [] }
+        return raw.compactMap { key, value in
+            guard let dict = value as? [String: Any] else { return nil }
+            return (key, dict)
+        }.sorted { $0.0 < $1.0 }
+    }
+
+    private var tasks: [[String: Any]] {
+        model.status["open_tasks"] as? [[String: Any]] ?? []
+    }
+
+    private var costFamilies: [(String, [String: Any])] {
+        guard let raw = model.cost["families"] as? [String: Any] else { return [] }
+        return raw.compactMap { key, value in
+            guard let dict = value as? [String: Any] else { return nil }
+            return (key, dict)
+        }.sorted { $0.0 < $1.0 }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider().overlay(AppTheme.separator)
+            if model.loading && model.status.isEmpty {
+                ProgressView("Loading router state…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        if let error = model.error { warning(error) }
+                        quotaSection
+                        workspaceSection
+                        taskSection
+                        blacklistSection
+                        costSection
+                        privacyNote
+                    }
+                    .padding(18)
+                }
+            }
+        }
+        .frame(minWidth: 760, minHeight: 580)
+        .background(AppTheme.surface)
+        .foregroundStyle(.white)
+        .preferredColorScheme(.dark)
+        .tint(.cyan)
+        .task { await model.refresh() }
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            SheetTitle(systemImage: "chart.bar.doc.horizontal", title: "Router Dashboard")
+            if let date = model.status["date"] as? String {
+                Text(date).font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.5))
+            }
+            if let key = model.status["gemini_key_present"] as? Bool {
+                Text(key ? "Gemini key: present" : "Gemini key: missing")
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundStyle(key ? .green : .orange)
+            }
+            if let billing = model.status["billing_active"] as? Bool {
+                Text(billing ? "billing: active" : "billing: inactive")
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundStyle(billing ? .green : .white.opacity(0.45))
+            }
+            if let pro = model.status["gemini_pro_disabled"] as? Bool, pro {
+                Text("pro: disabled")
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundStyle(.red)
+            }
+            Spacer()
+            Toggle("Show task text", isOn: $showTaskText)
+                .toggleStyle(.checkbox)
+                .font(.system(size: 9, design: .monospaced))
+            Button(model.loading ? "Refreshing…" : "Refresh") {
+                Task { await model.refresh() }
+            }
+            .disabled(model.loading)
+            Button("Close") { dismiss() }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+    }
+
+    private var quotaSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("QUOTA — TODAY (PACIFIC)").sectionHeader()
+            if families.isEmpty {
+                Text("No quota data yet.").muted()
+            } else {
+                ForEach(families, id: \.0) { name, info in
+                    HStack(spacing: 12) {
+                        Text(name).font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .frame(width: 170, alignment: .leading)
+                        let requests = info["requests"] as? Int ?? 0
+                        let rpd = info["rpd"] as? Int
+                        let percent = info["percent"] as? Int
+                        Text("\(requests) req").font(.system(size: 10, design: .monospaced))
+                            .frame(width: 70, alignment: .leading)
+                        if let rpd {
+                            Text("/ \(rpd)").font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.55))
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(.white.opacity(0.1))
+                                    Capsule().fill(percentColor(percent ?? 0))
+                                        .frame(width: geo.size.width * CGFloat(min(100, percent ?? 0)) / 100)
+                                }
+                            }
+                            .frame(height: 5)
+                            .frame(maxWidth: 180)
+                            Text("\(percent ?? 0)%").font(.system(size: 9, design: .monospaced))
+                                .foregroundStyle(percentColor(percent ?? 0))
+                                .frame(width: 35, alignment: .trailing)
+                        } else {
+                            Text("credit-based").font(.system(size: 9, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.45))
+                        }
+                        Spacer()
+                        let inTok = info["input_tokens"] as? Int ?? 0
+                        let outTok = info["output_tokens"] as? Int ?? 0
+                        Text("tok \(inTok)/\(outTok)").font(.system(size: 9, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.55))
+                        if let hits = info["cache_hits"] as? Int, hits > 0 {
+                            Text("cache \(hits)").font(.system(size: 9, design: .monospaced))
+                                .foregroundStyle(.cyan)
+                        }
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 7)
+                    .background(AppTheme.elevated, in: RoundedRectangle(cornerRadius: 6))
+                }
+            }
+        }
+    }
+
+    private var workspaceSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("WORKSPACES ACTIVE TODAY").sectionHeader()
+            if workspaces.isEmpty {
+                Text("No workspace usage recorded today.").muted()
+            } else {
+                ForEach(workspaces, id: \.0) { name, info in
+                    HStack {
+                        Text(name).font(.system(size: 10, design: .monospaced))
+                            .frame(width: 220, alignment: .leading)
+                        Text("req \(info["requests"] as? Int ?? 0)")
+                        Text("tok \(info["in"] as? Int ?? 0)/\(info["out"] as? Int ?? 0)")
+                        Spacer()
+                    }
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.75))
+                }
+            }
+        }
+    }
+
+    private var taskSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("OPEN TASKS").sectionHeader()
+            if tasks.isEmpty {
+                Text("No open tasks.").muted()
+            } else {
+                ForEach(Array(tasks.enumerated()), id: \.offset) { _, task in
+                    HStack(spacing: 10) {
+                        Text(task["ws"] as? String ?? "?")
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .frame(width: 140, alignment: .leading)
+                        Text(showTaskText
+                             ? String((task["task"] as? String ?? "").prefix(120))
+                             : "#\(task["id"] as? String ?? "?")")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.white.opacity(0.8))
+                            .lineLimit(1)
+                        Spacer()
+                        Text(task["model"] as? String ?? "-")
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.5))
+                        Text("since \(String((task["started"] as? String ?? "").prefix(19)))")
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.45))
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 7)
+                    .background(AppTheme.elevated, in: RoundedRectangle(cornerRadius: 6))
+                }
+            }
+            if let reservations = model.status["reservations"] as? [String: Any] {
+                Text("Reservations: \(reservations["pending"] as? Int ?? 0) pending · "
+                     + "\(reservations["unknown"] as? Int ?? 0) unknown")
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.45))
+            }
+        }
+    }
+
+    private var blacklistSection: some View {
+        let rows = model.status["blacklist"] as? [[String: Any]] ?? []
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("BLACKLIST (HIDDEN FROM DISPATCH)").sectionHeader()
+            if rows.isEmpty {
+                Text("No blacklisted models.").muted()
+            } else {
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                    HStack(spacing: 10) {
+                        Text(row["model"] as? String ?? "?")
+                            .font(.system(size: 10, design: .monospaced))
+                            .lineLimit(1)
+                        Text(row["workspace"] as? String ?? "")
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.45))
+                        Text(row["reason"] as? String ?? "")
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.45))
+                        Spacer()
+                        Button("Unblock") {
+                            Task {
+                                guard let router = RouterClient(),
+                                      let name = row["model"] as? String else { return }
+                                try? await router.blacklistRemove(model: name)
+                                await model.refresh()
+                            }
+                        }
+                        .font(.system(size: 9, design: .monospaced))
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(AppTheme.elevated, in: RoundedRectangle(cornerRadius: 6))
+                }
+            }
+        }
+    }
+
+    private var costSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("COST — LAST 7 ACTIVE DAYS").sectionHeader()
+            if let totals = model.cost["totals"] as? [String: Any] {
+                let actual = totals["actual_usd"] as? Double ?? 0
+                let notional = totals["notional_usd"] as? Double ?? 0
+                Text(String(format: "actual $%.4f · notional $%.4f", actual, notional))
+                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
+            }
+            ForEach(costFamilies, id: \.0) { name, info in
+                HStack {
+                    Text(name).font(.system(size: 10, design: .monospaced))
+                        .frame(width: 170, alignment: .leading)
+                    Text("req \(info["requests"] as? Int ?? 0)")
+                    Text("tok \(info["in"] as? Int ?? 0)/\(info["out"] as? Int ?? 0)")
+                    Spacer()
+                    Text(String(format: "actual $%.4f", info["cost"] as? Double ?? 0))
+                    Text(String(format: "notional $%.4f", info["notional"] as? Double ?? 0))
+                        .foregroundStyle(.white.opacity(0.55))
+                }
+                .font(.system(size: 10, design: .monospaced))
+            }
+        }
+    }
+
+    private var privacyNote: some View {
+        Text("Task text is hidden by default because the router ledger is shared across projects. Research tasks are announced privately; only ids and fingerprints cross workspace boundaries.")
+            .font(.system(size: 9, design: .monospaced))
+            .foregroundStyle(.white.opacity(0.4))
+    }
+
+    private func warning(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 10, design: .monospaced))
+            .foregroundStyle(.orange)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func percentColor(_ percent: Int) -> Color {
+        if percent >= 90 { return .red }
+        if percent >= 70 { return .orange }
+        return .green
+    }
+}
+
+private extension Text {
+    func sectionHeader() -> some View {
+        self.font(.system(size: 10, weight: .bold, design: .monospaced))
+            .foregroundStyle(.cyan)
+    }
+
+    func muted() -> some View {
+        self.font(.system(size: 10, design: .monospaced))
+            .foregroundStyle(.white.opacity(0.45))
+    }
+}

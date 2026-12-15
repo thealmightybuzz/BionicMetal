@@ -3,6 +3,21 @@
 All notable changes to BionicMetal are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.25.0 — 2026-12-14
+### Added
+- Bottom status strip always shows both version numbers: the app version and
+  the linked dispatcher core version (`DispatcherCoreInfo`).
+- HTTPS milestone M1: `EndpointSchemeResolver` (host-class-aware scheme
+  resolution, RFC1918/IPv6/`.local` support) with self-test coverage; TLS 1.2
+  floor for outbound sessions.
+- HTTPS milestone M2: scheme-less endpoints resolve before saving (https for
+  public hosts, http for loopback/private), live "saves as" preview in
+  Settings → Workspaces, and actionable https hints on transport failures
+  against plaintext public endpoints.
+### Changed
+- Dispatcher core split into its own repository and consumed as a local Swift
+  package; versioned independently (dispatcher v0.1.0).
+
 ## v0.24.0 — 2026-12-14
 ### Added
 - Per-pane tool execution control: Automatic, Ask every time, or Model check.
@@ -23,17 +38,33 @@ Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 - Optional managed Gemini and OpenAI Deep Research adapters behind both the
   in-app paid toggle and an environment opt-in.
 - A 24-case research benchmark dataset and structural quality evaluator.
+- Router Dashboard (⇧⌘D): cross-workspace quota, open tasks, blacklist management,
+  and actual/notional cost from the router's JSON contract.
+- Independent two-model paid-approval poll in the research sheet; approved topics
+  are recorded through the router's `decision` gate.
+- Dispatch-driven research role selection: Create Plan asks the router for a
+  primary/fallback chain before falling back to the local ability score.
+- Private research leases mirrored to the router (`announce --private`), giving
+  cross-workspace visibility without sharing task text.
+- Router diagnostics: `--router-models`, `--router-call`, and `--router-http`.
 ### Changed
 - Gemini chat and research now run through the `model-router` skill via a new
   `RouterClient`: quota reservations, the paid gate, idempotency, cost
   accounting, and the shared cross-workspace ledger apply to the app. Swift no
   longer handles the Gemini key on those paths.
+- `RouterClient` now lives in the linked **BionicMetalDispatcherCore** local
+  Swift package (`../bionicmetal-dispatcher-core`), keeping the dispatcher and
+  app code in separate workspaces.
 - Gemini model discovery comes from `router.py list --json`; the hard-coded
   free/paid lists and the JSON config-key read were removed from the chat path.
 - LM Studio streams request a final usage chunk and log real input/output tokens
   to the router ledger instead of relying only on local estimates.
 - Gemini tool-result turns are preserved as text instead of being silently
   dropped from the request body.
+- Managed Gemini Deep Research now uses the router's narrow `http` proxy; Swift no
+  longer reads the Gemini key anywhere.
+- Streamed Gemini requests settle as `unknown` when the app cancels the stream,
+  instead of leaving a pending reservation.
 - Model execution defaults to Ask every time when no prior preference exists.
 - Tool approval cards show the model-check denial or failure reason.
 - Research tasks use explicit reasoning-depth and research-depth controls;

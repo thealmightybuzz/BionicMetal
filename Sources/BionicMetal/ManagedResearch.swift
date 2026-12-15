@@ -1,3 +1,4 @@
+import BionicMetalDispatcherCore
 import CryptoKit
 import Foundation
 
@@ -28,6 +29,11 @@ struct ManagedResearchOutput {
     let report: String
     let sources: [ResearchSource]
     let providerID: String
+}
+
+private enum ManagedTransport {
+    case gemini(RouterClient, String)
+    case openAI(URL, [String: String])
 }
 
 enum ManagedResearchService {
@@ -83,8 +89,9 @@ enum ManagedResearchService {
         async throws -> ManagedResearchOutput {
         // Enforce the paid budget before spending on a managed job.
         try await budgetGuard()
-        guard let key = ModelCatalog.resolveGeminiKey() else {
-            throw ManagedResearchError.missingCredential
+        guard let router = RouterClient() else {
+            throw ManagedResearchError.provider(
+                "model-router skill not found; set MODEL_ROUTER_SCRIPT")
         }
         let body: [String: Any] = [
             "input": prompt,
@@ -96,15 +103,9 @@ enum ManagedResearchService {
                 "collaborative_planning": false,
             ],
         ]
-        var request = URLRequest(
-            url: URL(string: "https://generativelanguage.googleapis.com/v1beta/interactions")!)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 60
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, response) = try await URLSession.shared.data(for: request)
-        try validateHTTP(response, data: data)
+        let data = try await router.http(method: "POST",
+                                         path: "v1beta/interactions",
+                                         body: body)
         guard let created = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let id = created["id"] as? String else {
             throw ManagedResearchError.provider("Gemini did not return an interaction ID.")
@@ -113,9 +114,7 @@ enum ManagedResearchService {
             id: id,
             task: task,
             progress: progress,
-            requestURL: URL(string:
-                "https://generativelanguage.googleapis.com/v1beta/interactions/\(id)")!,
-            headers: ["x-goog-api-key": key],
+            transport: .gemini(router, id),
             provider: "Gemini Deep Research",
             budgetGuard: budgetGuard)
     }
@@ -156,15 +155,15 @@ enum ManagedResearchService {
             id: id,
             task: task,
             progress: progress,
-            requestURL: URL(string: "https://api.openai.com/v1/responses/\(id)")!,
-            headers: ["Authorization": "Bearer \(key)"],
+            transport: .openAI(URL(string: "https://api.openai.com/v1/responses/\(id)")!,
+                               ["Authorization": "Bearer \(key)"]),
             provider: "OpenAI Deep Research",
             budgetGuard: budgetGuard)
     }
 
     private static func poll(id: String, task: ResearchTask,
                              progress: @escaping (String) async -> Void,
-                             requestURL: URL, headers: [String: String],
+                             transport: ManagedTransport,
                              provider: String,
                              budgetGuard: BudgetGuard) async throws -> ManagedResearchOutput {
         let deadline = Date().addingTimeInterval(min(task.budget.duration, 3_600))
@@ -173,13 +172,23 @@ enum ManagedResearchService {
             // Stop the job as soon as the paid budget or wall-clock limit is hit.
             try Task.checkCancellation()
             try await budgetGuard()
-            var request = URLRequest(url: requestURL)
-            request.timeoutInterval = 30
-            for (name, value) in headers {
-                request.setValue(value, forHTTPHeaderField: name)
+            let data: Data
+            switch transport {
+            case .gemini(let router, let interactionID):
+                data = try await router.http(
+                    method: "GET",
+                    path: "v1beta/interactions/\(interactionID)",
+                    timeout: 30)
+            case .openAI(let requestURL, let headers):
+                var request = URLRequest(url: requestURL)
+                request.timeoutInterval = 30
+                for (name, value) in headers {
+                    request.setValue(value, forHTTPHeaderField: name)
+                }
+                let (body, response) = try await URLSession.shared.data(for: request)
+                try validateHTTP(response, data: body)
+                data = body
             }
-            let (data, response) = try await URLSession.shared.data(for: request)
-            try validateHTTP(response, data: data)
             guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 throw ManagedResearchError.provider("\(provider) returned invalid JSON.")
             }
