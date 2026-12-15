@@ -6,6 +6,33 @@ A Metal-optimized agent app for macOS. GPU-first rendering (solid black canvas
 with a CoreText transcript atlas), a native tool-calling agent loop against
 LM Studio, and workspace-local session persistence.
 
+## How it compares
+
+BionicMetal is a lightweight alternative that sits alongside the LM Studio
+ecosystem rather than replacing it: it drives the LM Studio runtime you
+already have, adds its own agent tools, deep research, and multi-source model
+routing, and stays out of the way otherwise.
+
+| | **BionicMetal** | **LM Studio Bionic** | **LM Studio** |
+| --- | --- | --- | --- |
+| Focus | Lightweight agent workspace: chat, tools, research | Full agentic suite: code, documents, productivity | Model runtime, downloads and chat |
+| Platforms | macOS 14+, Apple Silicon | macOS, Windows | macOS, Windows, Linux |
+| Local models (LM Studio runtime) | ✓ | ✓ | ✓ |
+| In-app model download | — | ✓ | ✓ |
+| Remote models via LM Link | ✓ | ✓ | ✓ |
+| Custom endpoints & SSH workspaces | ✓ | — | — |
+| Cloud models | Gemini free/paid with quota ledger and cost tracking | Secure Cloud frontier open models (ZDR) | — |
+| Agent tool calls | ✓ file/shell tools with Automatic, Ask, or Model-check approval | ✓ full agent with code and document editing | — |
+| Deep Research (multi-agent, cited reports) | ✓ | — | — |
+| Document / slide / spreadsheet creation | — | ✓ | Chat with documents (RAG) |
+| Voice input transcription | — | ✓ (local) | — |
+| MCP servers | — | ✓ | ✓ |
+| Bionic skills | ✓ manager included | ✓ | — |
+| Local server control panel | ✓ start/stop, load/unload | — | It is the server |
+
+*Comparison reflects publicly documented capabilities as of December 2026 and
+may lag upstream changes. “—” means the capability is not part of that app.*
+
 ## Requirements
 
 - macOS 14+ on Apple Silicon
