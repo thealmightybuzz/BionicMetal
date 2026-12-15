@@ -148,6 +148,21 @@ class RouterTest(unittest.TestCase):
         self.registry = os.path.join(self.tmp, "registry.json")
         shutil.copy(os.path.join(ROOT, "router.py"), self.router)
         shutil.copy(os.path.join(ROOT, "registry.json"), self.registry)
+        # Fixture cloud model so these tests never depend on the live catalog
+        # (stale cloud IDs are retired by design when the local server rejects
+        # them; the openai-adapter/queue tests still need one selectable model).
+        with open(self.registry) as f:
+            reg = json.load(f)
+        cloud = reg.setdefault("lmstudio-cloud", {}).setdefault("models", [])
+        if not any(m.get("id") == "cloud:test/fixture-model" for m in cloud):
+            cloud.append({"id": "cloud:test/fixture-model",
+                          "api_model": "test/fixture-model",
+                          "tier": "paid", "family": "lmstudio-cloud",
+                          "capabilities": {"text": True, "stream": True},
+                          "privacy": "hosted", "max_concurrency": 2,
+                          "capability_class": "strong"})
+        with open(self.registry, "w") as f:
+            json.dump(reg, f)
         with open(os.path.join(self.tmp, "config.json"), "w") as f:
             json.dump({"api_key": "dummy"}, f)
 
@@ -424,7 +439,7 @@ class RouterTest(unittest.TestCase):
         with StubServer(mode="openai") as server:
             p = self.run_router(
                 "interact", "--task", "async cloud task",
-                "--model", "cloud:deepseek-ai/DeepSeek-V4-Flash-0731",
+                "--model", "cloud:test/fixture-model",
                 "--no-start", "--workspace", "AsyncCloud",
                 env={"LMSTUDIO_BASE_URL": "http://127.0.0.1:%d/v1" % server.port})
             self.assertEqual(p.returncode, 0, p.stderr)
@@ -445,7 +460,7 @@ class RouterTest(unittest.TestCase):
         with StubServer(mode="openai_truncated_then_ok") as server:
             env = {"LMSTUDIO_BASE_URL": "http://127.0.0.1:%d/v1" % server.port}
             p = self.run_router("openai-call", "--model",
-                                "cloud:deepseek-ai/DeepSeek-V4-Flash-0731",
+                                "cloud:test/fixture-model",
                                 "--prompt", "hi", "--max-output-tokens", "40",
                                 "--json", env=env)
             self.assertEqual(p.returncode, 0, p.stderr)
@@ -460,7 +475,7 @@ class RouterTest(unittest.TestCase):
         with StubServer(mode="openai_empty") as server:
             env = {"LMSTUDIO_BASE_URL": "http://127.0.0.1:%d/v1" % server.port}
             p = self.run_router("openai-call", "--model",
-                                "cloud:deepseek-ai/DeepSeek-V4-Flash-0731",
+                                "cloud:test/fixture-model",
                                 "--prompt", "hi", "--json", env=env)
             self.assertEqual(p.returncode, 1, p.stderr)
             self.assertEqual(json.loads(p.stderr)["error"], "empty_reply")
@@ -472,7 +487,7 @@ class RouterTest(unittest.TestCase):
             env = {"LMSTUDIO_BASE_URL": "http://127.0.0.1:%d/v1" % server.port}
             p = self.run_router(
                 "interact", "--task", "async cloud task",
-                "--model", "cloud:deepseek-ai/DeepSeek-V4-Flash-0731",
+                "--model", "cloud:test/fixture-model",
                 "--max-attempts", "1", "--no-start",
                 "--workspace", "AsyncEmpty", env=env)
             self.assertEqual(p.returncode, 0, p.stderr)
@@ -502,7 +517,7 @@ class RouterTest(unittest.TestCase):
             env = {"LMSTUDIO_BASE_URL": "http://127.0.0.1:%d/v1" % server.port}
             p = self.run_router("interact", "--task", "summarize this text",
                                 "--prompt", "summarize this text",
-                                "--model", "cloud:deepseek-ai/DeepSeek-V4-Flash-0731",
+                                "--model", "cloud:test/fixture-model",
                                 "--max-attempts", "1", "--no-start",
                                 "--workspace", "FitWS", env=env)
             self.assertEqual(p.returncode, 0, p.stderr)
@@ -512,7 +527,7 @@ class RouterTest(unittest.TestCase):
             self.assertTrue(os.path.exists(path), "queue wrote no fitness record")
             with open(path) as f:
                 data = json.load(f)
-            entry = data["models"]["cloud:deepseek-ai/DeepSeek-V4-Flash-0731"]
+            entry = data["models"]["cloud:test/fixture-model"]
             agg = entry["classes"]["summarization"]
             self.assertEqual(agg["n"], 1, entry)
             self.assertEqual(agg["ok"], 1, entry)
@@ -524,7 +539,7 @@ class RouterTest(unittest.TestCase):
         with StubServer(mode="openai_empty") as server:
             env = {"LMSTUDIO_BASE_URL": "http://127.0.0.1:%d/v1" % server.port}
             p = self.run_router("interact", "--task", "write a Swift function",
-                                "--model", "cloud:deepseek-ai/DeepSeek-V4-Flash-0731",
+                                "--model", "cloud:test/fixture-model",
                                 "--max-attempts", "1", "--no-start",
                                 "--workspace", "FitFail", env=env)
             self.assertEqual(p.returncode, 0, p.stderr)
@@ -532,7 +547,7 @@ class RouterTest(unittest.TestCase):
                             timeout=90, env=env)
             with open(os.path.join(self.tmp, "state", "fitness.json")) as f:
                 data = json.load(f)
-            agg = data["models"]["cloud:deepseek-ai/DeepSeek-V4-Flash-0731"]["classes"]["code"]
+            agg = data["models"]["cloud:test/fixture-model"]["classes"]["code"]
             self.assertEqual(agg["n"], 1, agg)
             self.assertEqual(agg["ok"], 0, agg)
 
