@@ -2,8 +2,8 @@
 
 | | |
 | --- | --- |
-| App version | 0.28.1 (dispatcher 0.4.0) |
-| Guide revision | 8 |
+| App version | 0.28.2 (dispatcher 0.4.1) |
+| Guide revision | 9 |
 | Updated | 2026-12-15 |
 
 ## Welcome
@@ -50,6 +50,11 @@ The model list refreshes automatically when you start the server or load a model
   model: **Single** uses the model you selected; **Dispatch** lets the
   dispatcher choose a model per message (routing policy lives in the
   dispatcher dashboard).
+- The dispatcher's model list can be refreshed on request: ask the assistant
+  to update its models (it uses the registry-refresh tool), or run
+  `refresh --probe --update-registry` in the dispatcher folder. It adds new
+  models, retires ones Google no longer serves, and asks a working free model
+  to categorise the additions. Use it occasionally, not every turn.
 - The **thinking-level** menu sets how much the model reasons before answering
   (Auto, Off, Low, Medium, or High).
 - **Send** submits your message; **Stop** ends a reply that's still streaming;
@@ -167,3 +172,4 @@ what's installed and turn skills on or off.
 | 6 | 0.27.0 | 2026-12-15 | Improved linked-device discovery and switching, model-list reliability, cloud model sections, and access to the Single / Dispatch switch. |
 | 7 | 0.27.1 | 2026-12-15 | Fixed source-build automation for the separate dispatcher-core dependency. |
 | 8 | 0.28.1 | 2026-12-15 | The dispatcher now ships inside the app; setup no longer needs a separate skill folder or checkout, and dispatcher state lives in Application Support. |
+| 9 | 0.28.2 | 2026-12-15 | Added the on-request model-registry refresh (tool and CLI) with live probing and model-assisted classification. |

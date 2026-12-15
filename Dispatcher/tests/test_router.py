@@ -198,7 +198,7 @@ class RouterTest(unittest.TestCase):
         with StubServer() as server:
             self.set_api_base(server.port)
             base = [sys.executable, self.router, "call", "--model",
-                    "models/gemini-2.5-flash", "--prompt", "same",
+                    "models/gemini-3.5-flash", "--prompt", "same",
                     "--idempotency-key", "K"]
             a = subprocess.Popen(base, cwd=self.tmp, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, text=True)
@@ -216,12 +216,12 @@ class RouterTest(unittest.TestCase):
             self.set_api_base(server.port)
             first = subprocess.Popen(
                 [sys.executable, self.router, "call", "--model",
-                 "models/gemini-2.5-flash", "--prompt", "same",
+                 "models/gemini-3.5-flash", "--prompt", "same",
                  "--idempotency-key", "W", "--json"],
                 cwd=self.tmp, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True)
             time.sleep(0.15)
-            second = self.run_router("call", "--model", "models/gemini-2.5-flash",
+            second = self.run_router("call", "--model", "models/gemini-3.5-flash",
                                      "--prompt", "same", "--idempotency-key", "W",
                                      "--wait", "--json")
             first.communicate(timeout=30)
@@ -289,7 +289,7 @@ class RouterTest(unittest.TestCase):
             self.set_api_base(server.port)
             p = self.run_router("queue", "submit", "--model",
                                 "models/gemini-flash-lite-latest",
-                                "--fallback-models", "models/gemini-2.5-flash",
+                                "--fallback-models", "models/gemini-3.5-flash",
                                 "--prompt", "fallback test", "--no-start",
                                 "--retry-backoff", "0.2", "--max-attempts", "3",
                                 "--json")
@@ -301,7 +301,7 @@ class RouterTest(unittest.TestCase):
             got = self.run_router("queue", "get", "--id", job_id, "--json")
             payload = json.loads(got.stdout)
             self.assertEqual(payload["status"], "succeeded", payload.get("error"))
-            self.assertEqual(payload["model"], "models/gemini-2.5-flash")
+            self.assertEqual(payload["model"], "models/gemini-3.5-flash")
             self.assertEqual(server.count, 2)
 
     def test_queue_submit_run_two_workers(self):
@@ -604,7 +604,7 @@ class RouterTest(unittest.TestCase):
     def test_stream_reconciles_alias(self):
         with StubServer(mode="stream") as server:
             self.set_api_base(server.port)
-            p = self.run_router("stream", "--model", "models/gemini-2.5-flash",
+            p = self.run_router("stream", "--model", "models/gemini-3.5-flash",
                                 "--prompt", "hi")
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertIn("Hello", p.stdout)
@@ -715,6 +715,135 @@ class DevicePolicyTest(unittest.TestCase):
                 offenders.append(rel)
         self.assertEqual(offenders, [],
                          "tracked files still hardcode device names: %s" % offenders)
+
+
+class RegistrySyncTest(unittest.TestCase):
+    """Live-catalog reconciliation: eligibility filters, family heuristics,
+    deterministic merge, and probe-driven retirement. No network access."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="router-sync-test-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.router = os.path.join(self.tmp, "router.py")
+        shutil.copy(os.path.join(ROOT, "router.py"), self.router)
+        self.registry = os.path.join(self.tmp, "registry.json")
+        with open(self.registry, "w") as f:
+            json.dump({"updated": "2026-01-01",
+                       "gemini": {"models": [
+                           {"name": "models/keep-flash", "tier": "free",
+                            "family": "gemini-flash"},
+                           {"name": "models/old-flash", "tier": "free",
+                            "family": "gemini-flash"},
+                           {"name": "models/gone-lite", "tier": "free",
+                            "family": "gemini-flash-lite"}],
+                           "note": "fixture"}},
+                      f)
+        with open(os.path.join(self.tmp, "config.json"), "w") as f:
+            json.dump({"api_key": "dummy"}, f)
+        spec = importlib.util.spec_from_file_location(
+            "router_sync_under_test", self.router)
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+
+    @staticmethod
+    def live(name, methods=("generateContent",), ctx=1048576):
+        return {"name": name, "inputTokenLimit": ctx,
+                "outputTokenLimit": 65536,
+                "supportedGenerationMethods": list(methods)}
+
+    def read_registry(self):
+        with open(self.registry) as f:
+            return json.load(f)
+
+    def test_eligibility_filters_non_chat_models(self):
+        ok = self.mod._registry_eligible
+        self.assertTrue(ok("models/gemini-3.5-flash"))
+        self.assertTrue(ok("models/gemma-4-26b-a4b-it"))
+        for bad in ("models/gemini-3.8-flash-tts", "models/gemini-4-live",
+                    "models/nano-banana-pro-preview", "models/lyria-4",
+                    "models/gemini-omni-flash-preview"):
+            self.assertFalse(ok(bad), bad)
+
+    def test_generate_url_accepts_both_prefixes(self):
+        url = self.mod._generate_content_url
+        self.assertEqual(url("models/gemini-3.5-flash"),
+                         self.mod.API_BASE + "/gemini-3.5-flash:generateContent")
+        self.assertEqual(url("gemini-3.5-flash"),
+                         self.mod.API_BASE + "/gemini-3.5-flash:generateContent")
+
+    def test_family_heuristics(self):
+        guess = self.mod._guess_family
+        self.assertEqual(guess("models/gemini-3.5-flash-lite"), "gemini-flash-lite")
+        self.assertEqual(guess("models/gemini-3.5-flash"), "gemini-flash")
+        self.assertEqual(guess("models/gemini-3.1-pro-preview"), "gemini-pro")
+        self.assertEqual(guess("models/gemma-4-31b-it"), "gemma4-api")
+
+    def test_merge_adds_removes_and_retires(self):
+        live = [self.live("models/keep-flash"),
+                self.live("models/new-flash"),
+                self.live("models/x-tts")]  # never eligible
+        result = self.mod._merge_registry(live, {}, None, None)
+        self.assertIn("models/new-flash", result["added"])
+        self.assertNotIn("models/x-tts", result["added"])
+        self.assertIn("models/old-flash", result["removed"])
+        self.assertIn("models/gone-lite", result["removed"])
+        reg = self.read_registry()
+        names = [m["name"] for m in reg["gemini"]["models"]]
+        self.assertIn("models/new-flash", names)
+        self.assertIn("models/keep-flash", names)
+        self.assertNotIn("models/old-flash", names)
+        retired = [r["name"] for r in reg["gemini"]["retired"]]
+        self.assertIn("models/old-flash", retired)
+        self.assertEqual(reg["updated"], self.mod.pacific_today())
+        new = next(m for m in reg["gemini"]["models"]
+                   if m["name"] == "models/new-flash")
+        self.assertEqual(new["family"], "gemini-flash")
+        self.assertEqual(new["tier"], "free")
+        self.assertEqual(new["context"], 1048576)
+
+    def test_merge_honors_probe_not_found_and_quota(self):
+        live = [self.live("models/keep-flash"),
+                self.live("models/gemini-9.9-pro-test")]
+        probes = {"models/keep-flash": {"status": 404, "kind": "not_found"},
+                  "models/gemini-9.9-pro-test": {"status": 429, "kind": "quota"}}
+        result = self.mod._merge_registry(live, probes, None, None)
+        self.assertIn("models/keep-flash", result["removed"])
+        self.assertIn("models/gemini-9.9-pro-test", result["added"])
+        reg = self.read_registry()
+        new = next(m for m in reg["gemini"]["models"]
+                   if m["name"] == "models/gemini-9.9-pro-test")
+        self.assertEqual(new["tier"], "gated")
+        self.assertEqual(new["capability_class"], "strong")
+
+    def test_merge_dry_run_writes_nothing(self):
+        live = [self.live("models/new-flash")]
+        result = self.mod._merge_registry(live, {}, None, None, dry_run=True)
+        self.assertIn("models/new-flash", result["added"])
+        self.assertTrue(result["dry_run"])
+        reg = self.read_registry()
+        self.assertEqual([m["name"] for m in reg["gemini"]["models"]],
+                         ["models/keep-flash", "models/old-flash",
+                          "models/gone-lite"])
+        self.assertEqual(reg["updated"], "2026-01-01")
+
+    def test_assist_model_selection(self):
+        reg = {"gemini": {"models": [
+            {"name": "models/gemini-3.5-flash", "tier": "free"},
+            {"name": "models/gemini-3.6-flash", "tier": "free"},
+            {"name": "models/gemini-3.5-flash-lite", "tier": "free"},
+            {"name": "models/gemini-3.1-pro-preview", "tier": "gated"}]}}
+        probes = {"models/gemini-3.6-flash": {"status": 429, "kind": "quota"}}
+        self.assertEqual(self.mod._pick_assist_model(reg, probes, "auto"),
+                         "models/gemini-3.5-flash")
+        self.assertEqual(self.mod._pick_assist_model(reg, {}, "gemini-3.6-flash"),
+                         "models/gemini-3.6-flash")
+        # Newly discovered working flash models are valid candidates even when
+        # the current registry has none usable (busy/gated).
+        extra = [{"name": "models/gemini-3.6-flash"}]
+        ok_probes = {"models/gemini-3.6-flash": {"status": 200, "kind": "ok"}}
+        self.assertEqual(
+            self.mod._pick_assist_model(reg, ok_probes, "auto", extra),
+            "models/gemini-3.6-flash")
 
 
 if __name__ == "__main__":

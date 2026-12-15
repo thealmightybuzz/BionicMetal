@@ -3,6 +3,21 @@
 All notable changes to the BionicMetal dispatcher core are documented here.
 Versioning: SemVer, maintained independently from the BionicMetal app.
 
+## v0.4.1 — 2026-12-15
+### Added
+- `refresh --update-registry` reconciles `registry.json` with the live Gemini
+  catalog: adds newly served chat models (family/tier/capability inferred, or
+  supplied by `--assist-model auto`), retires models the API no longer serves
+  into a `retired` list, and records the change date. `refresh --probe` makes
+  one minimal live call per eligible model and classifies access
+  (ok/quota/not_found/busy/modality); probes are cached in state. `--dry-run`
+  reports the diff without writing.
+- Model assistance for new entries: the chosen active model returns strict
+  JSON that is validated field-by-field against a whitelist; invalid or
+  hallucinated entries are ignored and deterministic defaults remain.
+- Tests: registry-sync suite (eligibility filters, family heuristics,
+  merge/retire, probe-driven retirement, dry-run, assist-model selection).
+
 ## v0.4.0 — 2026-12-15
 ### Added
 - **Automatic fitness telemetry.** The queue worker records every outcome —

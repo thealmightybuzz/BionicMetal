@@ -3,6 +3,25 @@
 All notable changes to BionicMetal are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.28.2 — 2026-12-15
+### Added
+- Model-registry refresh for the dispatcher, available to the active model as
+  the `dispatcher_refresh_registry` tool and from the CLI
+  (`refresh --update-registry`). It reconciles `Dispatcher/registry.json` with
+  the live Gemini catalog: newly served models are added with sensible
+  defaults, models the API no longer serves are retired into a `retired` list,
+  and `--probe` confirms access with one minimal live call per model. With
+  `--assist-model auto` a working free model classifies new entries; its reply
+  is strictly validated and only fills whitelisted fields, so a bad model
+  response can never corrupt the registry. The tool is meant for occasional,
+  user-prompted use ("refresh your models"), not every turn.
+### Changed
+- Registry synced with the live catalog: removed `gemini-2.5-flash`,
+  `gemini-2.5-pro` (retired upstream) and `gemini-3.8-flash-lite` (no longer
+  served); added the current flash family (`gemini-3-flash-preview`,
+  `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.6-flash`) and
+  dispatcher version 0.4.1.
+
 ## v0.28.1 — 2026-12-15
 ### Changed
 - Cleanup after vendoring: removed four unused `DispatcherClient` wrappers
