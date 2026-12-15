@@ -73,10 +73,6 @@ Versioning: SemVer, maintained independently from the BionicMetal app.
 - Documented Bionic session introspection: `wait_for_session` timeout,
   `read_session` truncation, and `read_message --offset/--project`.
 ### Changed
-- Regression suite expanded to 26 tests.
-
-## v0.2.1 — 2026-12-15
-### Changed
 - Device exclusions are now machine-local configuration: the dispatcher merges
   `registry.policy.excluded_devices` with the shared BionicMetal device policy
   file (`~/Library/Application Support/BionicMetal/device-policy.json`) used by
@@ -85,6 +81,7 @@ Versioning: SemVer, maintained independently from the BionicMetal app.
   fall back to registry defaults without crashing.
 - Registry no longer hardcodes deployment-specific device names; local model
   entries identify their source device only through the ID segment.
+- Regression suite expanded to 26 tests.
 
 ## v0.2.0 — 2026-12-15
 ### Added
