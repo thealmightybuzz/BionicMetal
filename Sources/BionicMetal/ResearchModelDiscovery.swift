@@ -47,7 +47,7 @@ enum ResearchLANScanner {
         }
         let hosts = scanHosts()
         guard !hosts.isEmpty else { return [] }
-        let config = URLSessionConfiguration.ephemeral
+        var config = URLSessionConfiguration.bionicSecure()
         config.timeoutIntervalForRequest = 0.8
         config.timeoutIntervalForResource = 0.8
         let session = URLSession(configuration: config)
