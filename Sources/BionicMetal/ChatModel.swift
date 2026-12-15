@@ -1,4 +1,3 @@
-import BionicMetalDispatcherCore
 import AppKit
 import SwiftUI
 
@@ -635,19 +634,26 @@ final class ChatModel: ObservableObject {
                 if Task.isCancelled || calls.isEmpty { break }
                 for call in calls {
                     if Task.isCancelled { break }
-                    let policy = ToolPreferences.shared.executionPolicy
-                    var review: ToolCheckReview?
-                    if policy == .modelCheck {
-                        self.status = "checking \(call.name)…"
-                        review = await self.modelCheck(call, token: token)
-                    }
-                    if Task.isCancelled { break }
                     var approved = false
-                    switch ToolPolicyDecision.decide(policy: policy, review: review) {
-                    case .execute:
+                    if DispatcherTools.handles(call.name) {
+                        // Broker calls are governed by the dispatcher's own
+                        // policy, quota and billing gates, and a single job can
+                        // be polled many times: never prompt per call.
                         approved = true
-                    case .ask(let reason):
-                        approved = await self.requestApproval(call, reason: reason)
+                    } else {
+                        let policy = ToolPreferences.shared.executionPolicy
+                        var review: ToolCheckReview?
+                        if policy == .modelCheck {
+                            self.status = "checking \(call.name)…"
+                            review = await self.modelCheck(call, token: token)
+                        }
+                        if Task.isCancelled { break }
+                        switch ToolPolicyDecision.decide(policy: policy, review: review) {
+                        case .execute:
+                            approved = true
+                        case .ask(let reason):
+                            approved = await self.requestApproval(call, reason: reason)
+                        }
                     }
                     if Task.isCancelled { break }
                     let result: ToolResult
@@ -657,8 +663,8 @@ final class ChatModel: ObservableObject {
                         // and must never freeze the MTKView or the Stop button.
                         let registry = self.tools
                         result = await Task.detached(priority: .userInitiated) {
-                            registry.execute(name: call.name,
-                                             argumentsJSON: call.arguments)
+                            await registry.executeAny(name: call.name,
+                                                      argumentsJSON: call.arguments)
                         }.value
                     } else {
                         result = .error("User denied permission for \(call.name).")
@@ -741,14 +747,24 @@ final class ChatModel: ObservableObject {
         var calls: [ToolCall] = []
         do {
             var history = messages.dropLast().map { chatMessage($0) }
+            var prefixes: [String] = []
             if RouterControlSettings.shared.enabled {
                 let capabilities = await RouterCapabilityContext.shared.prompt()
                 if !capabilities.isEmpty {
-                    history.insert(ChatMessage(
-                        role: "system",
-                        content: capabilities + "\nCurrently routed to: \(effectiveModelId)"),
-                        at: 0)
+                    prefixes.append(capabilities
+                                    + "\nCurrently routed to: \(effectiveModelId)")
                 }
+            }
+            if toolsEnabled, DispatcherTools.isAvailable {
+                // Deliver completions the model would otherwise have to
+                // remember to poll for, then tell it how to use the broker.
+                if let pending = await DispatcherTools.pendingNotifications() {
+                    prefixes.append(pending)
+                }
+                prefixes.append(DispatcherTools.usageHint)
+            }
+            for prefix in prefixes.reversed() {
+                history.insert(ChatMessage(role: "system", content: prefix), at: 0)
             }
             let stream: AsyncThrowingStream<StreamEvent, Error>
             switch provider {

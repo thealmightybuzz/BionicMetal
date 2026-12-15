@@ -1,8 +1,12 @@
-import BionicMetalDispatcherCore
 import Combine
 import Foundation
 import AppKit
 import Metal
+
+/// Carries an async result across the self-test's synchronous boundary.
+final class SelfTestBox<T>: @unchecked Sendable {
+    var value: T?
+}
 
 /// Headless verification modes:
 ///   --selftest     render + chat core + tools checks (offline)
@@ -10,6 +14,18 @@ import Metal
 ///   --chat-ping    live SSE text round-trip against LM Studio
 ///   --agent-ping   live tool-calling agent loop against LM Studio
 enum SelfTest {
+    /// Block on one async call from the synchronous self-test body.
+    private static func blocking<T>(_ work: @escaping @Sendable () async -> T) -> T {
+        let sem = DispatchSemaphore(value: 0)
+        let box = SelfTestBox<T>()
+        Task {
+            box.value = await work()
+            sem.signal()
+        }
+        sem.wait()
+        return box.value!
+    }
+
     static func run() -> Never {
         let t0 = CFAbsoluteTimeGetCurrent()
 
@@ -221,6 +237,65 @@ enum SelfTest {
         try? FileManager.default.removeItem(at: outside)
         try? FileManager.default.removeItem(at: sandbox)
 
+        // Dispatcher tools: registered in the model-facing spec set, scoped out
+        // on request, and their failures must arrive as tool errors (never a
+        // crash or a silent success) when the broker rejects the call.
+        let specNames = ToolRegistry.specs(includeDispatcher: true)
+            .compactMap { ($0["function"] as? [String: Any])?["name"] as? String }
+        let dispatcherRegistered =
+            Set(specNames.filter { $0.hasPrefix("dispatcher_") })
+                == DispatcherTools.toolNames
+        let dispatcherIsolated = !ToolRegistry.specs(includeDispatcher: false)
+            .contains { spec in
+                ((spec["function"] as? [String: Any])?["name"] as? String)?
+                    .hasPrefix("dispatcher_") == true
+            }
+        let unknownArguments = SelfTest.blocking {
+            await DispatcherTools.execute(name: "dispatcher_result",
+                                          argumentsJSON: "not json")
+        }
+        let argumentsRejected: Bool
+        if case .error = unknownArguments { argumentsRejected = true }
+        else { argumentsRejected = false }
+        // The dispatcher now ships inside the app: its version constant and the
+        // bundled VERSION file must agree, and a bundled app must resolve the
+        // script from its own Resources rather than a skill folder.
+        var bundledVersionMatches: Bool? = nil
+        var resolvesFromBundle: Bool? = nil
+        if let resources = Bundle.main.resourceURL {
+            let versionFile = resources.appendingPathComponent("Dispatcher/VERSION")
+            if let text = try? String(contentsOf: versionFile, encoding: .utf8) {
+                bundledVersionMatches = text.trimmingCharacters(
+                    in: .whitespacesAndNewlines) == DispatcherCoreInfo.version
+                let resolved = RouterClient.locateScript()?.path ?? ""
+                resolvesFromBundle = resolved.hasPrefix(resources.path)
+            }
+        }
+        var missingJobRejected = false
+        var unknownModelRejected = false
+        var dispatcherLive = false
+        if DispatcherTools.isAvailable {
+            let missing = SelfTest.blocking {
+                await DispatcherTools.execute(
+                    name: "dispatcher_result",
+                    argumentsJSON: "{\"id\":\"qselftestmissing\"}")
+            }
+            if case .error(let text) = missing {
+                missingJobRejected = text.contains("queue_not_found")
+            }
+            let badModel = SelfTest.blocking {
+                await DispatcherTools.execute(
+                    name: "dispatcher_interact",
+                    argumentsJSON: "{\"task\":\"selftest\","
+                        + "\"model\":\"models/does-not-exist-9x\"}")
+            }
+            if case .error(let text) = badModel {
+                unknownModelRejected = text.contains("unknown_model")
+                    || text.contains("policy")
+            }
+            dispatcherLive = true
+        }
+
         // ---- GPU checks ----
         var report: [String: Any] = ["status": "error"]
         var transcriptTextOK = false
@@ -363,6 +438,14 @@ enum SelfTest {
                               "run_shell": shellOK, "shell_pipe_overflow": shellPipeOK,
                               "bounded_read": boundedReadOK,
                               "symlink_escape_blocked": symlinkBlocked],
+                    "dispatcher": ["tools_registered": dispatcherRegistered,
+                                   "bundled_version_matches": bundledVersionMatches as Any,
+                                   "resolves_from_bundle": resolvesFromBundle as Any,
+                                   "workspace_only_scope": dispatcherIsolated,
+                                   "arguments_rejected": argumentsRejected,
+                                   "missing_job_rejected": missingJobRejected,
+                                   "unknown_model_rejected": unknownModelRejected,
+                                   "router_available": dispatcherLive],
                     "render_checks": ["scroll_anchor": scrollAnchorOK,
                                       "ink_inside_margins": inkOK,
                                       "orientation": orientationOK,
@@ -1785,6 +1868,123 @@ enum SelfTest {
             print(text)
         }
         exit(box.error == nil ? 0 : 1)
+    }
+
+    /// Live end-to-end check of the native dispatcher tools, without a model in
+    /// the loop: submit work, follow progress, collect the result, read the
+    /// inbox — the exact call sequence a routed model performs.
+    /// Usage: BionicMetal --dispatcher-ping [--model local:...] [--prompt TEXT]
+    static func dispatcherPing() -> Never {
+        let args = ProcessInfo.processInfo.arguments
+        func value(_ flag: String) -> String? {
+            guard let i = args.firstIndex(of: flag), i + 1 < args.count else { return nil }
+            return args[i + 1]
+        }
+        guard DispatcherTools.isAvailable else {
+            print("{\"status\":\"error\",\"error\":\"dispatcher unavailable\"}")
+            exit(1)
+        }
+        let model = value("--model") ?? "local:lmstudio-community/Qwen3-14B-MLX-4bit"
+        let prompt = value("--prompt") ?? "Reply with exactly: DISPATCHER OK"
+
+        let submitted = blocking {
+            await DispatcherTools.execute(
+                name: "dispatcher_interact",
+                argumentsJSON: """
+                {"task": "native tool ping", "prompt": \(jsonString(prompt)),
+                 "model": \(jsonString(model)), "complexity": "low",
+                 "max_output_tokens": 400, "max_attempts": 1}
+                """)
+        }
+        var id = ""
+        if case .ok(let text) = submitted,
+           let object = (try? JSONSerialization.jsonObject(with: Data(text.utf8)))
+                            as? [String: Any],
+           let job = object["interaction_id"] as? String {
+            id = job
+        } else {
+            emitDispatcherReport(["status": "error", "stage": "interact", "detail": submitted.text])
+        }
+
+        let started = Date()
+        var status = "unknown"
+        var resultText = ""
+        var updateCount = 0
+        var eventsSeen = 0
+        while Date().timeIntervalSince(started) < 180 {
+            let update = blocking {
+                await DispatcherTools.execute(
+                    name: "dispatcher_updates",
+                    argumentsJSON: "{\"id\": \(jsonString(id)), \"since\": \(eventsSeen)}")
+            }
+            if case .ok(let text) = update,
+               let object = (try? JSONSerialization.jsonObject(with: Data(text.utf8)))
+                    as? [String: Any],
+               let events = object["events"] as? [[String: Any]] {
+                eventsSeen += events.count
+                updateCount += 1
+            }
+            let fetched = blocking {
+                await DispatcherTools.execute(
+                    name: "dispatcher_result",
+                    argumentsJSON: "{\"id\": \(jsonString(id))}")
+            }
+            if case .ok(let text) = fetched {
+                resultText = text
+                if let object = (try? JSONSerialization.jsonObject(with: Data(text.utf8)))
+                        as? [String: Any],
+                   let state = object["status"] as? String {
+                    status = state
+                }
+            }
+            if ["succeeded", "failed", "cancelled"].contains(status) { break }
+            Thread.sleep(forTimeInterval: 2)
+        }
+
+        let inbox = blocking {
+            await DispatcherTools.execute(name: "dispatcher_inbox",
+                                          argumentsJSON: "{\"mark_read\": false}")
+        }
+        var inboxHasJob = false
+        if case .ok(let text) = inbox,
+           let object = (try? JSONSerialization.jsonObject(with: Data(text.utf8)))
+                as? [String: Any],
+           let rows = object["notifications"] as? [[String: Any]] {
+            inboxHasJob = rows.contains { ($0["job_id"] as? String) == id }
+        }
+        var replyLength = 0
+        if let object = (try? JSONSerialization.jsonObject(with: Data(resultText.utf8)))
+                as? [String: Any],
+           let result = object["result"] as? [String: Any],
+           let reply = result["reply"] as? String {
+            replyLength = reply.count
+        }
+        _ = blocking {
+            await DispatcherTools.execute(name: "dispatcher_cancel",
+                                          argumentsJSON: "{\"id\": \(jsonString(id))}")
+        }
+        let elapsed = Int(Date().timeIntervalSince(started))
+        let ok = status == "succeeded" && replyLength > 0 && inboxHasJob
+        emitDispatcherReport(["status": ok ? "ok" : "error",
+              "job": id, "job_state": status, "reply_chars": replyLength,
+              "updates_polls": updateCount, "events_seen": eventsSeen,
+              "inbox_notified": inboxHasJob, "elapsed_s": elapsed,
+              "model": model])
+    }
+
+    private static func jsonString(_ value: String) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: [value]),
+              let text = String(data: data, encoding: .utf8) else { return "\"\"" }
+        return String(text.dropFirst().dropLast())
+    }
+
+    private static func emitDispatcherReport(_ payload: [String: Any]) -> Never {
+        if let data = try? JSONSerialization.data(withJSONObject: payload,
+                                                  options: [.prettyPrinted, .sortedKeys]),
+           let text = String(data: data, encoding: .utf8) {
+            print(text)
+        }
+        exit((payload["status"] as? String) == "ok" ? 0 : 1)
     }
 
     static func routerHTTP() -> Never {

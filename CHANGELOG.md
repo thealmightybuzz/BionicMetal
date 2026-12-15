@@ -3,6 +3,36 @@
 All notable changes to BionicMetal are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.28.0 — 2026-12-15
+### Changed
+- **The dispatcher is now part of this repository.** `Dispatcher/` holds the
+  Python core (`router.py`, `registry.json`, `SKILL.md`, docs, tests) and
+  `Sources/BionicMetal/DispatcherClient.swift` is the Swift bridge compiled
+  straight into the app. The `BionicMetalDispatcherCore` SwiftPM package, the
+  sibling `../bionicmetal-dispatcher-core` checkout and its GitHub repo are gone.
+- `scripts/make_app.sh` copies the dispatcher into
+  `BionicMetal.app/Contents/Resources/Dispatcher/`, and script resolution prefers
+  the bundle, so a shipped app is self-contained: it keeps working with no skill
+  folder installed and no source checkout on disk. Verified by hiding
+  `~/.lmstudio/skills/model-router` and re-running the suite and a live dispatch.
+- Runtime state and the API key moved out of the bundle to
+  `~/Library/Application Support/BionicMetal/dispatcher/` (`config.json` mode
+  600, `state/`), because bundle contents are replaced on upgrade and must never
+  hold a secret. `MODEL_ROUTER_HOME` overrides the location; state and keys are
+  adopted automatically from a legacy skill copy or the old checkout on first
+  run. A checkout keeps state beside the script as before.
+- CI no longer clones the dispatcher from another repository; it runs the
+  bundled Python suite (`Dispatcher/tests`, 35 tests) and builds from one tree.
+- `docs/API.md`, `Dispatcher/README.md`, and the in-app provider hint updated to
+  the new layout.
+### Fixed
+- The first-run state migrator used helpers defined later in `router.py` and
+  crashed on launch from a bundle; it is now stdlib-only and runs at import.
+### Added
+- Self-test now asserts the bundled `Dispatcher/VERSION` matches
+  `DispatcherCoreInfo.version` and that a bundled app resolves `router.py` from
+  its own Resources, so the two cannot silently drift.
+
 ## v0.27.3 — 2026-12-15
 ### Added
 - **Native dispatcher tools.** Models get the dispatcher as first-class tools

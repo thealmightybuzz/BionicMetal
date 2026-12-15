@@ -10,3 +10,9 @@ default.metallib
 *.dmg
 config.json
 scripts/prepare_public_copy.sh
+
+# Dispatcher runtime state (regenerated; may contain learned routing history)
+Dispatcher/state/
+__pycache__/
+*.pyc
+Dispatcher/config.json

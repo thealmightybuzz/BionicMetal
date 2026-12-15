@@ -1,0 +1,130 @@
+# Changelog
+
+All notable changes to the BionicMetal dispatcher core are documented here.
+Versioning: SemVer, maintained independently from the BionicMetal app.
+
+## v0.4.0 — 2026-12-15
+### Added
+- **Automatic fitness telemetry.** The queue worker records every outcome —
+  success/failure, latency, empty and truncated completions, retries, cost —
+  per (model, task class) in `state/fitness.json`, exponentially decayed with a
+  7-day half-life. Routing no longer depends on someone remembering to call
+  `feedback`; the queue itself is the sensor.
+- **Observed-outcome selection terms.** Dispatch now penalises models that
+  fail, return empty content, or truncate on that kind of work, weights p95
+  latency, and adds a UCB-style exploration bonus for under-sampled models so a
+  new model is tried rather than starved.
+- **Load-aware selection.** Candidates carry live `queue_load`; models at their
+  concurrency ceiling are pushed down the ranking instead of being handed work
+  they cannot start.
+- Dispatch candidates expose `observed` and `queue_load` so every choice is
+  explainable from the response alone.
+- `docs/DESIGN-model-intelligence.md` — capability/limitation model, discovery
+  and reconciliation, deterministic selection, and the LAN coordination plan.
+### Changed
+- Selection remains deterministic: no model ranks other models.
+- Regression suite expanded to 35 tests.
+
+## v0.3.1 — 2026-12-15
+### Fixed
+- `openai-call` no longer reports a zero-length completion as success. A model
+  that stops at `max_output_tokens` during reasoning emits no content, which the
+  queue previously recorded as `succeeded` with an empty reply — indistinguishable
+  from a real answer to the issuing model. Empty content now fails with a
+  retryable `empty_reply`/`truncated` error so fallback rotation engages.
+### Added
+- Bounded budget recovery: when a completion is truncated before producing any
+  content, the adapter re-issues once or twice with a wider `max_tokens`
+  (doubling, capped at 8192) before failing. Verified live against LM Studio:
+  a 40-token cap that previously returned `""` now returns real content.
+- `openai-call` success envelopes include `finish_reason`.
+- `interact` responses include `status` alongside `state`, so callers use one
+  lifecycle vocabulary across interact and queue commands.
+- Regression suite expanded to 31 tests.
+
+## v0.3.0 — 2026-12-15
+### Added
+- Async interaction broker: `interact` dispatches and enqueues external-model
+  work and returns an interaction id immediately.
+- OpenAI-compatible LM Studio cloud/local adapter (`openai-call`); queue jobs now
+  execute both Gemini and LM Studio models.
+- Durable job `events`, `queue updates`, `queue watch`, and per-workspace
+  completion notifications in `queue inbox`.
+- Dispatcher capability prompt now documents the async interaction protocol.
+### Changed
+- Queue submit accepts all registry providers and rotates provider/family when
+  fallback models cross provider boundaries.
+- Regression suite expanded to 28 tests.
+
+## v0.2.1 — 2026-12-15
+### Fixed
+- Dispatch candidates now declare `execution`, `router_callable`, and
+  `capability_class`; `--callable-only` excludes session-managed models and
+  session-managed primaries produce explicit warnings. `call` explains that
+  cloud/local ids require a Bionic session.
+- High-complexity code/research/vision tasks enforce a `standard` capability
+  floor; lite models require `--allow-lite-high`. Free-tier high-complexity
+  primary choices emit a quality warning.
+- Feedback and quality aggregation are task-class aware (`feedback
+  --task-class`), so a model's code-review failures no longer hide behind its
+  global average.
+- `log --session <project>/<session>` estimates input/output token deltas from
+  the Bionic session store, with explicit token overrides.
+- Documented Bionic session introspection: `wait_for_session` timeout,
+  `read_session` truncation, and `read_message --offset/--project`.
+### Changed
+- Regression suite expanded to 26 tests.
+
+## v0.2.1 — 2026-12-15
+### Changed
+- Device exclusions are now machine-local configuration: the dispatcher merges
+  `registry.policy.excluded_devices` with the shared BionicMetal device policy
+  file (`~/Library/Application Support/BionicMetal/device-policy.json`) used by
+  the app. Exclusion rules carry an `identifier` (matched against local model
+  IDs) and a case-insensitive `name_pattern`; missing or corrupt policy files
+  fall back to registry defaults without crashing.
+- Registry no longer hardcodes deployment-specific device names; local model
+  entries identify their source device only through the ID segment.
+
+## v0.2.0 — 2026-12-15
+### Added
+- Durable multi-worker request queue: `queue submit/list/get/wait/status/
+  cancel/retry/purge/run`, priorities, idempotency keys, per-job attempts and
+  timeouts, retry/backoff, heartbeats, and restart recovery.
+- Fixed the double-claim runner bug so claimed jobs are executed by the worker
+  that claimed them.
+- Capability/policy dispatch: task profiling, capability filters, six policy
+  modes, Bayesian quality/success priors, circuit breakers, diverse fallbacks,
+  and richer decision logs.
+- Queue fallback-model rotation and configurable retry backoff.
+- `capabilities` manifest and prompt form, injected into BionicMetal chat and
+  Deep Research context when the dispatcher protocol is active.
+- Dispatcher control mode for BionicMetal: chat model override, Deep Research
+  role override, and queue visibility in the Router Dashboard.
+- `docs/API.md`: full CLI, JSON, queue, capability, state, and Swift API reference.
+### Changed
+- Regression suite expanded to 19 tests covering queue concurrency, fallback
+  rotation, policy profiles, capability filters, circuit breakers, idempotency,
+  quota, gates, streaming, and JSON contracts.
+- Proton/Lumo provider support was evaluated and removed; no Proton/Lumo code,
+  registry entries, or documentation remain.
+
+## v0.1.0 — 2026-12-14
+### Added
+- Standalone repository for the dispatcher layer, extracted from the app tree:
+  `router.py` (dispatch, quota reservations, cost ledger, task leases, Gemini
+  HTTP proxy), `SKILL.md`, `registry.json`, and the `BionicMetalDispatcherCore`
+  Swift package (`RouterClient` bridge, `DispatcherCoreInfo.version`).
+- Local Swift-package linkage: BionicMetal declares
+  `.package(path: "../bionicmetal-dispatcher-core")`.
+- Stdlib regression suite (`tests/test_router.py`, 11 tests) covering quota
+  admission, gate enforcement, dispatch selection, and the HTTP proxy.
+- Multi-model review evidence and redaction report under `review/`.
+- `config.json` sanitized and git-ignored; the live key stays only in the
+  installed skill at `~/.lmstudio/skills/model-router/`.
+### Changed
+- Paid gate is registry-driven: `policy.ungated_families` in `registry.json`
+  can bypass the billing/approval-poll gate per family.
+- `gemini-pro` disabled per user directive: all three pro models blacklisted,
+  zero local quota, fail-closed gate restored; best available = `gemini-flash`
+  then LM Studio cloud.

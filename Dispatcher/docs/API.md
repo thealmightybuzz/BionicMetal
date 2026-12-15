@@ -1,0 +1,380 @@
+# BionicMetal Dispatcher Core — API Reference
+
+**Version:** 0.4.0  
+**Protocol:** `dispatcher`  
+**Status:** local-first, stdlib Python core + Swift package
+
+The dispatcher is the model-selection, quota, accounting, queueing, and task-dispatch layer used by BionicMetal. It exposes two protocols:
+
+- **single model** — the caller chooses a model directly.
+- **dispatcher** — the dispatcher selects, ranks, filters, queues, and tracks work.
+
+---
+
+## 1. Installation and layout
+
+| Item | Path |
+|---|---|
+| Python CLI | `router.py` |
+| Skill instructions | `SKILL.md` |
+| Model/policy registry | `registry.json` |
+| Runtime state | `state/` |
+| Swift bridge | `Sources/BionicMetal/DispatcherClient.swift` |
+| App bundle copy | `BionicMetal.app/Contents/Resources/Dispatcher/` |
+| Runtime home (app) | `~/Library/Application Support/BionicMetal/dispatcher/` |
+| Runtime home (checkout) | this directory (`MODEL_ROUTER_HOME` overrides) |
+
+The Python core is stdlib-only and requires Python 3.9+.
+
+### Environment
+
+| Variable | Purpose |
+|---|---|
+| `GEMINI_API_KEY` | Gemini key override |
+| `MODEL_ROUTER_WORKSPACE` | Stable workspace attribution |
+| `MODEL_ROUTER_SCRIPT` | Explicit `router.py` path for the Swift bridge |
+| `MODEL_ROUTER_PYTHON` | Explicit Python interpreter |
+
+`config.json` may contain `api_key` for Gemini. The repository copy is intentionally sanitized; the live installed copy can hold the key.
+
+---
+
+## 2. CLI commands
+
+```text
+router.py list status blacklist note-running call stream http log cost
+          optimize dispatch announce decision feedback quality compact
+          refresh capabilities openai-call interact queue
+```
+
+### Read / discovery
+
+| Command | Purpose |
+|---|---|
+| `list [--provider P] [--tier T] [--name S] [--all] [--json]` | Unified model catalog and quota headroom |
+| `status [--workspace W] [--json]` | Quota, workspaces, tasks, reservations, queue, circuits |
+| `capabilities [--json|--prompt] [--model M]` | Dispatcher capability manifest |
+| `refresh` | Refresh Gemini model cache |
+| `cost [--days N] [--json]` | Actual vs notional spend |
+| `optimize [--json]` | Quota/latency/cache/reservation/circuit recommendations |
+| `quality [--json]` | Aggregate model quality/success feedback |
+
+### Model execution
+
+| Command | Purpose |
+|---|---|
+| `call --model M [...]` | Non-streaming Gemini call with quota reservation |
+| `stream --model M [...]` | Gemini SSE passthrough |
+| `openai-call --model M [...]` | OpenAI-compatible LM Studio cloud/local call |
+| `http --method GET\|POST --path v1beta/...` | Narrow Gemini API proxy |
+| `log --model M --tokens-in N --tokens-out N [...]` | Record session-managed LM Studio usage |
+
+`call`/`stream` accept `--prompt`, `--prompt-file`, or `--body-file`. `body-file` accepts a full Gemini request object.
+
+`observed` is what the dispatcher has measured itself (see *Fitness* below);
+`samples`/`avg_quality`/`success_rate` are human `feedback` only. Both feed the
+score, and both are reported so a routing decision never has to be taken on
+faith. `queue_load` is the number of queued or running jobs on that model.
+
+`openai-call` returns `finish_reason` and treats empty content as a failure:
+reasoning models can exhaust `max_tokens` while thinking and emit no message.
+The adapter re-issues with a wider budget (doubling, capped at 8192) before
+failing with exit `1` and error `truncated` (hit the cap) or `empty_reply`. The
+queue treats both as retryable, so it rotates to the next fallback model rather
+than reporting a silent success.
+
+### Dispatch and coordination
+
+| Command | Purpose |
+|---|---|
+| `dispatch --task "..." [...]` | Recommend primary + fallbacks |
+| `announce --event start\|heartbeat\|finish\|fail\|note` | Task lifecycle/lease |
+| `decision --topic T --approves N --denies M` | Record paid-model approval poll |
+| `feedback --model M --success true\|false --quality 1..5` | Record outcome telemetry |
+| `blacklist --add\|--remove --model M` | Hide models from dispatch |
+| `note-running --model M [--device D]` | Record observed running model |
+| `interact --task "..." [...]` | Dispatch + enqueue an async external-model interaction |
+| `compact [--dry-run]` | Expire/prune state |
+
+---
+
+## 3. Exit codes
+
+| Code | Meaning |
+|---:|---|
+| 0 | Success |
+| 1 | Request/IO/provider failure |
+| 2 | Quota refused |
+| 3 | Task conflict (missing/closed/duplicate/not-owner) |
+| 4 | Gated model but billing unverified |
+| 5 | Gated model but no approving poll |
+| 6 | Policy/registry/state unreadable |
+| 7 | Idempotency conflict (same key in flight) |
+
+Errors are emitted as one JSON object on stderr:
+
+```json
+{"error":"kind","code":6,"detail":"...","warnings":[]}
+```
+
+---
+
+## 4. Dispatch API
+
+```bash
+router.py dispatch --task "write a Swift parser and tests" \
+  --complexity high --priority normal \
+  --policy best_quality --needs tools --risk high --json
+```
+
+### Policy modes
+
+`balanced`, `fastest`, `cheapest`, `best_quality`, `private`, `high_stakes`.
+
+### Task profile
+
+The dispatcher classifies the task as `chat`, `code`, `vision`, `extraction`, `summarization`, or `research`, estimates tokens, and applies requirements:
+
+- `--needs vision,tools,json,long-context`
+- `--private-only`
+- `--risk low|normal|high`
+- `--latency-sensitive`
+
+### Response shape
+
+```json
+{
+  "schema": 1,
+  "protocol": "dispatcher",
+  "policy": "best_quality",
+  "profile": {
+    "task_class": "code",
+    "needs": ["tools"],
+    "estimated_tokens": 12,
+    "private_only": false,
+    "risk": "high"
+  },
+  "primary": {
+    "model": "cloud:deepseek-ai/DeepSeek-V4-Flash-0731",
+    "provider": "lmstudio-cloud",
+    "family": "lmstudio-cloud",
+    "tier": "paid",
+    "score": -8.2,
+    "speed": "balanced",
+    "context": 131072,
+    "privacy": "cloud",
+    "strengths": ["code", "reasoning", "research", "tools"],
+    "avg_quality": 3.1,
+    "success_rate": 0.67,
+    "samples": 4,
+    "observed": {"n": 12, "success": 0.91, "empty_rate": 0.0,
+                 "truncation_rate": 0.08, "p50_latency": 6.4, "p95_latency": 18.2},
+    "queue_load": 1,
+    "rationale": "policy best_quality; code fit; quality 3.1 success 67% n=4; observed 91% ok n=12 p95 18s"
+  },
+  "fallbacks": [],
+  "candidates_considered": 7,
+  "circuit_open": [],
+  "rejected": {}
+}
+```
+
+Hard filters run before scoring: capabilities, context, privacy, blacklist, excluded devices, quota, circuit state.
+
+### Learned priors and circuits
+
+- Quality and success are Bayesian-shrunk toward neutral priors.
+- Repeated recent failures open a per-model circuit for 5 minutes.
+- Open circuits are excluded from dispatch and surfaced by `status`/`optimize`.
+
+---
+
+## 5. Capabilities API
+
+```bash
+router.py capabilities --json
+router.py capabilities --prompt [--model M]
+```
+
+The JSON manifest contains:
+
+- protocol/version
+- policy modes and weights
+- task classes and requirement names
+- gateway execution paths
+- operational limits
+- queue state
+- per-model capabilities, context, strengths, privacy, pricing, quota, circuit state, availability, and blocking reasons
+
+`--prompt` returns compact Markdown suitable for model context. BionicMetal injects this into chat system context and Deep Research role prompts when the dispatcher protocol is selected.
+
+---
+
+## 6. Queue API
+
+```bash
+router.py queue submit --model M [--prompt P|--prompt-file F|--body-file B] \
+  [--fallback-models M1,M2] [--priority normal|high] \
+  [--max-attempts 3] [--timeout 600] [--retry-backoff 10] \
+  [--idempotency-key K] [--no-start] [--json]
+router.py queue list [--limit N] [--json]
+router.py queue get --id JOB [--json]
+router.py queue wait --id JOB [--timeout S] [--json]
+router.py queue status [--json]
+router.py queue updates --id JOB [--since N] [--wait S] [--json]
+router.py queue watch --id JOB [--since N]
+router.py queue inbox [--workspace W] [--mark-read] [--json]
+router.py queue cancel --id JOB
+router.py queue retry --id JOB [--no-start]
+router.py queue purge [--days N]
+router.py queue run [--workers 4] [--idle-timeout 120]
+```
+
+### Job lifecycle
+
+```text
+queued → running → succeeded
+                  ↘ failed
+queued/running → cancelled
+failed/cancelled → retry → queued
+```
+
+Jobs are durable JSON files. The runner is single-owner with a thread pool; interrupted jobs are requeued after restart or failed after `max_attempts`.
+
+Retryable failures use backoff. `--fallback-models` rotates to the next model on retry. Queue submission is idempotent when the same `--idempotency-key` matches a queued/running/succeeded job.
+
+**Execution scope:** Gemini jobs run through `call`; LM Studio cloud/local jobs
+run through the OpenAI-compatible `openai-call` adapter (default base
+`http://127.0.0.1:1234/v1`, override with `LMSTUDIO_BASE_URL`).
+
+### Async interaction protocol
+
+```bash
+router.py interact --task "review this design" --policy best_quality --json
+```
+
+Returns `interaction_id`/`job_id` and the current `status` (mirrored as `state`
+for backward compatibility) immediately. The issuing model continues other work
+and later calls:
+
+- `queue updates --id JOB --since N --wait S`
+- `queue watch --id JOB`
+- `queue inbox --workspace W`
+- `queue wait --id JOB`
+
+Completion notifications are written to `state/queue/inbox.json`. Every job
+carries durable `events` with state transitions and errors.
+
+A job reaches `succeeded` only when the provider returned non-empty content (or
+tool calls). `failed` jobs carry the adapter error kind in `error`, e.g.
+`empty_reply`, `truncated`, `network`, `http_429`.
+
+---
+
+### Fitness (observed outcomes)
+
+The queue worker writes one record per finished job to `state/fitness.json`,
+keyed by model and task class: success, latency, `empty`, `truncated`,
+`retries`, `cost_usd`. Reads are exponentially decayed (7-day half-life), so a
+model that worked last month but truncates today loses to one that works today.
+Sparse models shrink toward neutral priors and receive an exploration bonus.
+
+Inspect it with `python3 router.py dispatch --task ... --json` (the `observed`
+block) or read the file directly. No model participates in scoring.
+
+## 7. State
+
+| Path | Contents |
+|---|---|
+| `state/usage.json` | Daily quota/cost ledger |
+| `state/reservations.json` | Quota reservation journal |
+| `state/idempotency.json` | Idempotency journal |
+| `state/fitness.json` | Observed per-(model, task class) outcomes |
+| `state/circuits.json` | Circuit breakers for failing models |
+| `state/tasks.json` | Task leases |
+| `state/activity.json` | Cross-workspace feed |
+| `state/dispatch_log.json` | Dispatch decisions |
+| `state/evals.json` | Quality feedback |
+| `state/circuits.json` | Failure circuits |
+| `state/cache/` | Response/idempotency cache |
+| `state/queue/` | Queue index, jobs, bodies, runner log |
+| `state/gemini_models.json` | Refreshed Gemini catalog |
+
+Writes are serialized with `flock`; files use temp-file + `fsync` + atomic rename and mode `0600`.
+
+---
+
+## 8. Swift API
+
+Package: `BionicMetalDispatcherCore`
+
+```swift
+RouterClient()
+RouterClient.isAvailable
+RouterClient.locateScript()
+RouterClient.locatePython()
+RouterClient.workspaceID
+
+listGeminiModels(includeBlacklisted:)
+hasGeminiKey()
+capabilities()
+capabilitiesPrompt(model:)
+dispatch(task:complexity:priority:latencySensitive:policy:needs:privateOnly:risk:)
+call(model:body:maxOutputTokens:approvalTopic:)
+streamText(model:body:maxOutputTokens:approvalTopic:)
+http(method:path:body:timeout:)
+logUsage(...)
+logUsageSync(...)
+announce(...)
+decision(...)
+blacklistRemove(model:)
+status()
+cost(days:)
+interact(task:prompt:model:policy:complexity:workspace:noStart:)
+queueSubmit(...)
+queueUpdates(id:since:wait:)
+queueInbox(workspace:markRead:)
+queueWait(id:timeout:)
+queueStatus()
+queueList(limit:)
+queueGet(id:)
+queueCancel(id:)
+queueRetry(id:)
+```
+
+Errors decode to `RouterClient.Failure` with `code`, `kind`, and `detail`.
+
+---
+
+## 9. BionicMetal integration
+
+- **Single model** protocol uses the selected model.
+- **Dispatcher** protocol overrides model choice in chat and research.
+- Capability manifest is injected into model context when dispatcher mode is active.
+- Router Dashboard shows quota, models, tasks, queue, circuits, cost, and policy selection.
+- Deep Research uses dispatcher role assignment and private task leases.
+- Gemini chat/research and managed Gemini research route through the dispatcher; Swift never handles the Gemini key.
+
+---
+
+## 10. Bionic session usage logging
+
+`log --session <project>/<session>` reads the Bionic session store, estimates
+input/output tokens from the user/assistant/tool text, and records only the
+delta since the previous `--session` log. Explicit `--tokens-in` / `--tokens-out`
+override the estimate. Supply `--model`/`--family` for accurate pricing.
+
+Session introspection ergonomics: `wait_for_session` requires
+`--timeout-seconds`; `read_session` truncates long messages; use
+`read_message --project <id> --offset <n>` to page, not `--session`.
+
+## 11. Security and limits
+
+- API keys remain in Python/config or the environment.
+- State and cache files are private (`0600`).
+- Paid Gemini requires billing verification and an approval poll.
+- `gemini-pro` is currently disabled by registry directive.
+- Proton/Lumo is not supported.
+- Dispatcher capability manifests contain no credentials.
+- Queue and calls are local to the machine sharing `state/`.
+

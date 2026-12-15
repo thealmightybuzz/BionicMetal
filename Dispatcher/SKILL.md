@@ -1,0 +1,272 @@
+---
+name: model-router
+display-name: Model Router & Quota Hub
+description: Route work to free/paid models (Gemini API + LM Studio cloud/local)
+  with one shared cross-workspace quota, cost and task ledger.
+---
+
+# Model Router & Quota Hub
+
+Single source of truth for choosing and budgeting LLM calls across **all workspaces**. Replaces the `google-gemini-connector` functions (list/filter/call Gemini) and adds LM Studio cloud + local models, atomic quota reservations, cost accounting, latency telemetry, a cross-workspace task store with duplicate-work leases, quality feedback, caching, and compaction. Stdlib-only Python:
+
+```bash
+python3 <this-skill-folder>/router.py <command> [options]
+```
+
+All state lives inside this skill folder (`state/`), so every session on every project shares one ledger. Writes are serialized by an advisory `flock` on `state/.lock`; files are written via unique per-PID temp files, `fsync`, then atomic rename. Corrupt state files are quarantined (`*.corrupt-<ts>`) with a loud warning instead of being silently overwritten.
+
+## Cost policy (user directives)
+
+1. **FREE first** for bulk/routine work and polling votes: `gemini-flash-lite-*`, `gemma4-api`, LM Studio **local** models.
+2. **LM Studio cloud** (DeepSeek V4.x, GLM-5.x, Kimi K3.x, Muse Spark, Beam): credit-based but **use freely at any level — no gating**. Invoke via Bionic sessions, then record: `router.py log --model cloud:... --tokens-in N --tokens-out N --duration-s S`.
+3. **Gemini paid/pro**: high-priority issues only. Fail-closed gate: requires `billing_active: true` in `registry.json` (verify at https://aistudio.google.com/rate-limit) **and** `--approval-topic T` naming a poll recorded today via `decision` with `approves >= 2`, `denies >= 0`, and a majority. Paid-tier limits (`paid_rpm`/`paid_rpd`) switch on automatically with billing.
+
+## Command reference
+
+```bash
+router.py dispatch --task "DESC" [--complexity low|medium|high] [--priority normal|high]
+                   [--policy balanced|fastest|cheapest|best_quality|private|high_stakes]
+                   [--needs vision,tools,json,long-context] [--private-only]
+                   [--risk low|normal|high] [--latency-sensitive]
+                   [--allow-duplicate] [--workspace W] [--json]
+router.py call --model M [--prompt P|--prompt-file F|--body-file B] [--system S]
+               [--max-output-tokens N] [--thinking-budget 0] [--wait] [--timeout S]
+               [--retries N] [--max-backoff S] [--cache-ttl S] [--idempotency-key K]
+               [--approval-topic T] [--allow-self-approval] [--allow-corrupt-reset] [--json]
+router.py stream --model M [--prompt P|--prompt-file F|--body-file B] [--system S]
+                 [--max-output-tokens N] [--thinking-budget 0] [--wait] [--timeout S]
+                 [--approval-topic T] [--allow-self-approval] [--allow-corrupt-reset]
+                 # Gemini SSE to stdout; key/quota/gate stay in Python
+router.py openai-call --model M [--prompt P|--prompt-file F|--body-file B]
+router.py interact --task "DESC" [--model M] [--policy ...] [--needs ...]
+                  [--workspace W] [--no-start] [--json]
+router.py http --method GET|POST --path v1beta/... [--body-file B] [--timeout S]
+                 # narrow Gemini API proxy for the optional managed-research adapter
+router.py log --model M [--family F] [--tokens-in N --tokens-out N --requests N]
+              [--duration-s S] [--workspace W] [--json]
+router.py list [--provider …] [--tier free|paid|gated] [--name S] [--all] [--json]
+router.py status [--workspace W] [--json]  # usage, totals, feed, open tasks, reservations
+router.py cost [--days N] [--json]         # actual vs notional spend, cache hits, unpriced markers
+router.py optimize [--json]                # quota/latency/cache/reservation/dispatch recommendations
+router.py announce --event start --task "…" [--model M] [--private] [--json]
+router.py announce --event heartbeat --id T [--json]                # extend 4h lease
+router.py announce --event finish|fail --id T [--force] [--note N] [--json]
+                 # --private stores no task text in shared views
+router.py blacklist [--add|--remove] --model ID [--workspace W]
+router.py note-running --model ID [--device D] [--state running|loaded|idle]
+router.py decision --topic T --approves N --denies M [--used] [--note N] [--json]
+router.py feedback --model M|--task-id T [--success true|false] [--quality 1..5] [--note N]
+router.py quality [--json]              # aggregate per-model score/success
+router.py compact [--dry-run] [--task-days 30] [--keep-days 7]
+router.py refresh                       # re-cache live Gemini model list
+router.py capabilities [--json|--prompt] [--model M]
+                                        # dispatcher protocol manifest
+router.py queue submit --model M [--prompt P|--prompt-file F|--body-file B]
+                  [--fallback-models M1,M2] [--priority normal|high]
+                  [--max-attempts 3] [--timeout 600] [--retry-backoff S]
+                  [--idempotency-key K] [--workspace W] [--no-start] [--json]
+router.py queue list [--limit N] [--json]
+router.py queue get --id JOB [--json]
+router.py queue wait --id JOB [--timeout S] [--json]
+router.py queue status [--json]
+router.py queue updates --id JOB [--since N] [--wait S] [--json]
+router.py queue watch --id JOB [--since N]
+router.py queue inbox [--workspace W] [--mark-read] [--json]
+router.py queue cancel --id JOB
+router.py queue retry --id JOB [--no-start]
+router.py queue purge [--days N]
+router.py queue run [--workers 4] [--idle-timeout 120]
+```
+
+**Exit codes:** 0 ok · 1 request/IO failure · 2 quota refused · 3 task conflict (missing/closed/duplicate-work/not-owner) · 4 gated but billing unverified · 5 gated but no approving poll · 6 policy/registry/state unreadable · 7 idempotency conflict (same key in flight).
+
+**Machine contract:** read commands accept `--json`; success payloads go to stdout (with `"schema": 1` where applicable), and every failure is one JSON object on stderr: `{"error": KIND, "code": N, "detail": "…"}`. Use `stream` when a client needs SSE but must not hold the Gemini key.
+
+## Standard dispatch workflow
+
+1. `status` → see other workspaces' usage/activity/open tasks.
+2. `dispatch` → primary + fallbacks with rationale. Exhausted families and (unless `--priority high` + billing) paid Gemini are **excluded**, not merely penalized. Exact-fingerprint duplicate work in another workspace **blocks with exit 3**; override with `--allow-duplicate`.
+3. `announce --event start` → task id; keep it alive for long jobs with `--event heartbeat`.
+4. Execute: Gemini via `call`; LM Studio via Bionic sessions + `log`.
+5. `feedback --model … --quality 1..5 --success true|false` → quality telemetry (≥3 samples adjusts dispatch scoring).
+6. `announce --event finish --id T` (owner only; `--force` to override another workspace's task).
+7. Periodically: `optimize`, `cost`, `compact`.
+
+## Durable reservations & retries
+
+`call` builds and validates the request **before** admission, then reserves the quota slot atomically under the lock (`state/reservations.json`, pinned to the Pacific day, status `pending`). Outcomes:
+- **succeeded** — tokens/cost/latency/workspace finalized against the reserved day (midnight-safe).
+- **failed** — definite rejection (HTTP 4xx, daily-quota 429, provable pre-delivery connection failure) → slot reclaimed.
+- **unknown** — ambiguous (timeout, reset mid-send, malformed 200, interrupt): the slot stays counted because the provider may have billed it. `compact` reconciles stale `pending` entries to `unknown`.
+
+`--retries N` retries only transient failures (per-minute 429, 5xx, pre-delivery connection errors) with exponential backoff + jitter, honoring `Retry-After`. Never retries daily-quota 429 or ambiguous timeouts. The 429 classifier parses daily (`per_day`/`daily`/`rpd`) vs minute (`per_minute`/`tpm`/`rpm`/`Retry-After`) signals; an unrecognized 429 fails closed.
+
+**State integrity:** `usage.json`, `reservations.json`, and `idempotency.json` are fail-closed for admission. If any was corrupt and quarantined, `call`/`stream` exit 6 until the operator inspects `state/` and explicitly passes `--allow-corrupt-reset`. Registry corruption is always exit 6. State and cache files are written mode 0600.
+
+**TPM:** when a family defines `tpm_input`, admission checks the rolling one-minute input-token total (estimated from the request body) in addition to RPM/RPD.
+
+## Cache & idempotency
+
+- `--cache-ttl S` caches identical (model+prompt+system+generation config) successful responses under `state/cache/`; hits cost $0, consume no quota, and are tallied as `cache_hits`. Cache hits still pass the paid gate before replaying.
+- `--idempotency-key K` returns the first successful result for that key (default TTL 86400s) and is **workspace-scoped**. The key is registered as `pending` in `state/idempotency.json` under the state lock *before* provider I/O. A concurrent caller gets exit 7 (`idempotency` conflict) unless it passes `--wait`, in which case it waits for the in-flight result and replays the cache. Ambiguous outcomes remain pending for 900s to prevent double billing.
+
+## Inter-workspace interconnect
+
+1. **Identity** — cwd basename or `--workspace` / `MODEL_ROUTER_WORKSPACE`. Ledger entries carry `by_ws` attribution.
+2. **Task store** (`state/tasks.json`) — lifecycle with unique ids, `fingerprint` (SHA-256 of normalized text), `heartbeat`, `lease_expires` (4h). Expired leases drop out of `open_tasks`; `compact` marks them `expired`. Legacy activity-feed tasks are migrated automatically.
+3. **Duplicate-work gate** — exact fingerprints of open tasks from other workspaces block dispatch (exit 3) until `--allow-duplicate`. `announce --event start` also refuses a duplicate unless `--force` is passed, so the gate cannot be bypassed by skipping `dispatch`.
+4. **Status monitoring** — per-family quota, per-workspace totals, activity feed, open tasks with ids, and reservation health (pending/unknown).
+
+## Runtime awareness (user directives)
+
+- **Note running models:** record any model observed running/loaded at request time: `note-running --model ID [--device D]`. Shows in `status`.
+- **Blacklist the workspace-self model:** `blacklist --add --model ID --workspace W`; `list`/`dispatch` hide it automatically (`list --all` to inspect).
+
+## Quota facts (reported free-tier readings; verify in AI Studio)
+
+| Family | RPM | RPD | Notes |
+|---|---|---|---|
+| gemini-flash | 5 | 20 | hard tasks within free quota |
+| gemini-flash-lite | 15 | 500 | default workhorse |
+| gemma4-api | 30 | 14,400 | near-unlimited; good for polls |
+| gemini-pro | 0 (free) | 0 (free) | paid ~1000 RPM / 10k RPD once billing_active |
+
+Limits are per project (extra keys don't help), reset midnight Pacific. On daily-quota 429 never retry-loop — switch provider/tier.
+
+## Pricing (registry `pricing`, checked 2026-12-13)
+
+Gemini flash-lite $0.30/$2.50, flash $0.75/$3.75 per Mtok — **both double 2027-01-01**. LM Studio cloud: DeepSeek V4 Flash $0.13/$0.26 (cheapest), GLM-5.3 $1.40/$4.40, Kimi K3 $3/$15 (priciest). `billing_active: false` → Gemini actual = $0 (free tier); LM Studio cloud credits are ALWAYS real spend. Unpriced models are flagged (`notional incomplete`) and receive a conservative dispatch penalty. Update `registry.json pricing.models` as rates are confirmed.
+
+## Capability & policy routing
+
+Dispatch now profiles the task (`code`, `vision`, `extraction`, `summarization`,
+`research`, `chat`), applies hard capability filters, then ranks the remaining
+models under a policy:
+
+- `balanced` — quality/success/cost/latency balance
+- `fastest` — latency-weighted
+- `cheapest` — cost-weighted
+- `best_quality` — quality/success-weighted
+- `private` — local-only privacy filter
+- `high_stakes` — quality/success plus provider/family diversity
+
+Filter flags: `--needs vision,tools,json,long-context`, `--private-only`,
+`--risk low|normal|high`. The result includes the task profile, primary,
+diverse fallbacks, rejected models, and open-circuit models.
+
+Learned priors are Bayesian-shrunk per model from `feedback` quality/success
+samples. A per-model circuit breaker opens for 5 minutes after repeated recent
+failures and removes that model from dispatch. Queue submit can carry
+`--fallback-models`; retryable failures rotate to the next model.
+
+
+## Durable request queue
+
+The queue is a file-backed, multi-worker request broker under `state/queue/`:
+
+- `queue submit` snapshots the prompt/body and returns a job id. With
+  `--no-start`, the caller starts `queue run` itself; otherwise a detached
+  runner is started automatically.
+- `queue run --workers N` owns a single runner (advisory lock) and executes up
+  to N jobs concurrently. Each job runs in its own `router.py call` subprocess,
+  so quota admission, paid gate, idempotency, cache, and cost settlement still
+  apply.
+- Jobs track `queued`, `running`, `succeeded`, `failed`, and `cancelled`,
+  attempts, heartbeat, priority, run-after, and result/error.
+- Definite failures (gate/policy) are terminal. Quota/transport/unknown errors
+  retry with backoff until `--max-attempts`, then fail.
+- Runner crashes are recoverable: a restart requeues running jobs (or fails
+  them after the attempt limit).
+- `queue get` returns the full job/result; `queue wait` waits for completion;
+  `queue list/status` show counts and recent jobs; `queue retry` requeues
+  failed/cancelled jobs; `queue purge` removes old terminal jobs.
+- Queue submission is idempotent when `--idempotency-key` matches a
+  queued/running/succeeded job.
+
+The queue executes **both** Gemini `call` jobs and LM Studio cloud/local jobs
+through the OpenAI-compatible `openai-call` adapter. Set `LMSTUDIO_BASE_URL` if
+the local LM Studio server is not at `http://127.0.0.1:1234/v1`.
+
+For async model work use `interact`: it dispatches, enqueues, and returns an
+interaction id and current `status` immediately. The issuing model can continue
+other tasks, then poll `queue updates`, stream `queue watch`, or read completion
+notifications from `queue inbox`.
+
+A job is only `succeeded` when the provider returned content. Empty completions
+fail loudly with `empty_reply` or `truncated` (a reasoning model that hit
+`max_tokens` before answering) so you never receive a silent empty "success";
+the adapter first retries with a wider token budget, then rotates to a fallback
+model. Read the job's `error` field to see why.
+
+## BionicMetal dispatcher control
+
+BionicMetal exposes a persisted **Dispatcher controls routing** switch in the
+Router Dashboard. When enabled:
+
+- Chat asks `dispatch` for a primary/fallback model under the persisted policy
+  (`balanced`, `fastest`, `cheapest`, `best_quality`, `private`,
+  `high_stakes`) and overrides the selected model for that turn.
+- Deep Research ignores the per-role pickers and uses the dispatcher’s
+  primary/fallback assignment for Lead, Workers, and Verifier.
+- Research tasks continue to mirror into private router leases.
+- The dashboard shows live queue counts, jobs, attempts, and cancel/retry
+  controls.
+
+
+## Capability manifest
+
+`capabilities` is the model-facing contract of the dispatcher protocol. It
+returns:
+
+- protocol and dispatcher version
+- policy modes and weights
+- task classes and requirement names
+- gateway execution paths (direct, queue, session-managed, managed HTTP)
+- operational limits (billing, disabled Pro, excluded devices, blacklist)
+- queue state
+- per-model capability records: context, vision/tools/JSON/streaming, speed,
+  strengths, privacy, pricing, quota, circuit availability
+
+`capabilities --prompt` returns a compact Markdown context. BionicMetal injects
+this context into chat system messages and all Deep Research lead/worker/
+verifier calls whenever **Dispatcher controls routing** is enabled. The model is
+told that model selection is automatic and must state missing capabilities
+instead of assuming it can switch models mid-task.
+
+
+## Bionic session introspection
+
+When checking session-driven work (LM Studio cloud/local):
+
+- `introspection.wait_for_session` requires `--project`, `--session`, and
+  `--timeout-seconds`.
+- `introspection.read_session` truncates long messages in the middle
+  (`<...N char skipped>`).
+- Page within a message using
+  `introspection.read_message --project P --message ID --offset N --limit M`.
+  `read_message` takes `--project` (and `--device` if remote), **not**
+  `--session`.
+- Session IDs accept unique prefixes; ambiguous prefixes must be re-resolved.
+- Use `introspection.list_projects` / `list_sessions` to resolve identifiers
+  before reading.
+
+
+## BionicMetal integration
+
+BionicMetal must use `RouterClient.swift`, which launches this CLI with `MODEL_ROUTER_WORKSPACE` set to the project id:
+
+- model discovery → `list --provider gemini --json`
+- chat streaming → `stream --model M --body-file B` (SSE passthrough; Swift never sees the key)
+- research calls → `call --model M --body-file B --json`
+- dispatch → `dispatch --json`
+- LM Studio usage → `log --model … --tokens-in … --tokens-out …`
+- research leases → `announce … --json`
+
+`status --json` exposes `gemini_key_present`, `billing_active`, per-family quota, workspaces, open tasks, blacklist, and reservation health for the app dashboard. BionicMetal also uses this for its Router Dashboard, dispatch-driven research roles, paid-approval poll, private research leases, and the managed-research `http` proxy.
+
+## Notes
+
+- **Device exclusions:** machine-local configuration. The dispatcher merges `registry.policy.excluded_devices` (keep empty) with the shared BionicMetal device policy file at `~/Library/Application Support/BionicMetal/device-policy.json`; `list`, `dispatch`, and `capabilities` honor both. Exclusion rules carry an `identifier` (matched against local model IDs, which embed their source-device segment) and a case-insensitive `name_pattern`. Nothing deployment-specific is hardcoded in this repo.
+- API key: `GEMINI_API_KEY` env var, else `config.json` in this folder (`{"api_key": "..."}`). Only Python reads it; Swift calls `stream`/`call`.
+- Re-run `refresh` weekly; re-scan LM Studio via `models.list --type cloud/local` (self only) and update `registry.json` when the catalog changes.
+- Thinking caveat: `--thinking-budget 0` is rejected by flash-lite models (HTTP 400); fine on flash.

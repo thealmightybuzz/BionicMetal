@@ -25,6 +25,15 @@ cp .build/release/BionicMetal "$APP/Contents/MacOS/BionicMetal"
 strip -x "$APP/Contents/MacOS/BionicMetal" 2>/dev/null || true
 lipo -info "$APP/Contents/MacOS/BionicMetal" 2>/dev/null || true
 
+# Dispatcher core ships inside the bundle: the app must not depend on a
+# sibling checkout or on a copy installed in a skill folder.
+DISPATCHER_DST="$APP/Contents/Resources/Dispatcher"
+mkdir -p "$DISPATCHER_DST"
+cp Dispatcher/router.py Dispatcher/registry.json Dispatcher/VERSION \
+   Dispatcher/SKILL.md Dispatcher/config.example.json "$DISPATCHER_DST/"
+mkdir -p "$DISPATCHER_DST/docs"
+cp Dispatcher/docs/*.md "$DISPATCHER_DST/docs/" 2>/dev/null || true
+
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 .build/release/BionicMetal --export-icon "$TMP/icon-1024.png"

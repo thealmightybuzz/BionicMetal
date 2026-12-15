@@ -1,0 +1,877 @@
+{
+  "updated": "2026-12-15",
+  "billing_active": false,
+  "_billing_note": "Set true ONLY after verifying paid tier at https://aistudio.google.com/rate-limit (pro models returned free-tier 429 on 2026-12-13). While false, actual cost = $0 and notional tracks what paid rates would be.",
+  "policy": {
+    "_exclusion_note": "Device exclusions are machine-local configuration: the BionicMetal app and this dispatcher both read ~/Library/Application Support/BionicMetal/device-policy.json. Keep this list empty; nothing deployment-specific is hardcoded here.",
+    "excluded_devices": [],
+    "waterfall": [
+      "1. FREE first for speed/volume: gemini-flash-lite, gemma4-api, lmstudio-local",
+      "2. LM Studio cloud (paid credits): use freely at any level, no gating",
+      "3. Gemini pro: DISABLED per 2026-12-15 directive (provider 429 without billing; blacklisted). Best available for complex work: gemini-flash, then lmstudio-cloud."
+    ],
+    "gemini_paid_gate": "Before calling a gemini-pro model: send the issue summary to >=2 other models (free/local/cloud), record verdicts via 'router.py decision', proceed only on majority approve. NOTE: as of 2026-12-13 the bundled key's project returns free-tier quota errors for pro models - verify billing at aistudio.google.com/rate-limit.",
+    "ungated_families": [],
+    "_directive_2026_12_15": "User directives 2026-12-15: (a) lowest three Gemini tiers granted equivalent access; superseded same day by (b): DISABLE all gemini-pro calls - provider returns 429 without project billing. Best available models for heavy work: gemini-flash and lmstudio-cloud. Pro stays gated + zero-quota + blacklisted until the user re-enables it."
+  },
+  "pricing": {
+    "_source": "Google AI pricing page + lmstudio.ai model pages, checked 2026-12-13. USD per 1M tokens (in/out). Verify quarterly; Gemini flash prices DOUBLE on 2027-01-01.",
+    "families": {
+      "gemini-flash": {
+        "free_tier": true,
+        "in_per_mtok": 0.75,
+        "out_per_mtok": 3.75,
+        "note": "paid rates through 2026-12-31; double to 1.50/7.50 on 2027-01-01"
+      },
+      "gemini-flash-lite": {
+        "free_tier": true,
+        "in_per_mtok": 0.3,
+        "out_per_mtok": 2.5,
+        "note": "gemini-3.5-flash-lite paid rates"
+      },
+      "gemma4-api": {
+        "free_tier": true,
+        "in_per_mtok": null,
+        "out_per_mtok": null,
+        "note": "open model via API; free tier confirmed, paid rate unverified"
+      },
+      "gemini-pro": {
+        "free_tier": false,
+        "in_per_mtok": null,
+        "out_per_mtok": null,
+        "note": "paid-only in practice (free RPD=0); rates unverified - check ai.google.dev/gemini-api/docs/pricing"
+      },
+      "lmstudio-cloud": {
+        "free_tier": false,
+        "in_per_mtok": null,
+        "out_per_mtok": null,
+        "note": "credit-based; per-model rates below where known"
+      },
+      "lmstudio-local": {
+        "free_tier": true,
+        "in_per_mtok": 0.0,
+        "out_per_mtok": 0.0
+      }
+    },
+    "models": [
+      {
+        "name": "cloud:deepseek-ai/DeepSeek-V4-Flash-0731",
+        "in_per_mtok": 0.13,
+        "out_per_mtok": 0.26,
+        "note": "lmstudio.ai published rate; cheapest cloud coder"
+      },
+      {
+        "name": "cloud:deepseek-ai/DeepSeek-V4.1-Flash",
+        "in_per_mtok": 0.13,
+        "out_per_mtok": 0.26,
+        "note": "assumed same as V4 Flash - verify on model page"
+      },
+      {
+        "name": "cloud:zai-org/GLM-5.3",
+        "in_per_mtok": 1.4,
+        "out_per_mtok": 4.4,
+        "note": "lmstudio.ai published rate"
+      },
+      {
+        "name": "cloud:moonshotai/Kimi-K3",
+        "in_per_mtok": 3.0,
+        "out_per_mtok": 15.0,
+        "note": "lmstudio.ai published rate; priciest - use sparingly"
+      }
+    ]
+  },
+  "quota_limits": {
+    "_source": "Reported free-tier readings (Sept-Oct 2026); per-project, reset midnight Pacific. Verify yours: https://aistudio.google.com/rate-limit",
+    "gemini-flash": {
+      "rpm": 5,
+      "rpd": 20,
+      "tpm_input": 250000
+    },
+    "gemini-flash-lite": {
+      "rpm": 15,
+      "rpd": 500,
+      "tpm_input": 250000
+    },
+    "gemma4-api": {
+      "rpm": 30,
+      "rpd": 14400
+    },
+    "gemini-pro": {
+      "rpm": 0,
+      "rpd": 0,
+      "paid_rpm": 1000,
+      "paid_rpd": 10000,
+      "note": "DISABLED per user directive 2026-12-15: provider returns free-tier 429 without project billing. paid_rpm/paid_rpd retained; re-enable by restoring limits and removing the blacklist entries.",
+      "tpm_input": 250000
+    },
+    "lmstudio-cloud": {
+      "note": "credit-based; no published per-day limit - track usage only"
+    },
+    "lmstudio-local": {
+      "note": "free, unlimited"
+    }
+  },
+  "gemini": {
+    "models": [
+      {
+        "name": "models/gemini-flash-lite-latest",
+        "tier": "free",
+        "family": "gemini-flash-lite",
+        "in": 1048576,
+        "out": 65536,
+        "note": "default workhorse: bulk tasks, polling votes",
+        "context": 1048576,
+        "capabilities": {
+          "text": true,
+          "vision": true,
+          "tools": false,
+          "json": true,
+          "stream": true
+        },
+        "speed": "fast",
+        "strengths": [
+          "chat",
+          "summarization",
+          "extraction",
+          "polling"
+        ],
+        "privacy": "hosted",
+        "max_concurrency": 2,
+        "capability_class": "lite"
+      },
+      {
+        "name": "models/gemini-3.8-flash-lite",
+        "tier": "free",
+        "family": "gemini-flash-lite",
+        "in": 1048576,
+        "out": 65536,
+        "context": 1048576,
+        "capabilities": {
+          "text": true,
+          "vision": true,
+          "tools": false,
+          "json": true,
+          "stream": true
+        },
+        "speed": "fast",
+        "strengths": [
+          "chat",
+          "summarization",
+          "extraction",
+          "polling"
+        ],
+        "privacy": "hosted",
+        "max_concurrency": 2,
+        "capability_class": "lite"
+      },
+      {
+        "name": "models/gemini-3.1-flash-lite",
+        "tier": "free",
+        "family": "gemini-flash-lite",
+        "in": 1048576,
+        "out": 65536,
+        "context": 1048576,
+        "capabilities": {
+          "text": true,
+          "vision": true,
+          "tools": false,
+          "json": true,
+          "stream": true
+        },
+        "speed": "fast",
+        "strengths": [
+          "chat",
+          "summarization",
+          "extraction",
+          "polling"
+        ],
+        "privacy": "hosted",
+        "max_concurrency": 2,
+        "capability_class": "lite"
+      },
+      {
+        "name": "models/gemini-flash-latest",
+        "tier": "free",
+        "family": "gemini-flash",
+        "in": 1048576,
+        "out": 65536,
+        "note": "= gemini-3.8-flash; hard tasks within free quota",
+        "context": 1048576,
+        "capabilities": {
+          "text": true,
+          "vision": true,
+          "tools": false,
+          "json": true,
+          "stream": true
+        },
+        "speed": "balanced",
+        "strengths": [
+          "chat",
+          "research",
+          "code",
+          "summarization"
+        ],
+        "privacy": "hosted",
+        "max_concurrency": 2,
+        "capability_class": "standard"
+      },
+      {
+        "name": "models/gemini-3.8-flash",
+        "tier": "free",
+        "family": "gemini-flash",
+        "in": 1048576,
+        "out": 65536,
+        "context": 1048576,
+        "capabilities": {
+          "text": true,
+          "vision": true,
+          "tools": false,
+          "json": true,
+          "stream": true
+        },
+        "speed": "balanced",
+        "strengths": [
+          "chat",
+          "research",
+          "code",
+          "summarization"
+        ],
+        "privacy": "hosted",
+        "max_concurrency": 2,
+        "capability_class": "standard"
+      },
+      {
+        "name": "models/gemini-2.5-flash",
+        "tier": "free",
+        "family": "gemini-flash",
+        "in": 1048576,
+        "out": 65536,
+        "context": 1048576,
+        "capabilities": {
+          "text": true,
+          "vision": true,
+          "tools": false,
+          "json": true,
+          "stream": true
+        },
+        "speed": "balanced",
+        "strengths": [
+          "chat",
+          "research",
+          "code",
+          "summarization"
+        ],
+        "privacy": "hosted",
+        "max_concurrency": 2,
+        "capability_class": "standard"
+      },
+      {
+        "name": "models/gemma-4-31b-it",
+        "tier": "free",
+        "family": "gemma4-api",
+        "in": 262144,
+        "out": 32768,
+        "note": "huge daily quota; good for polling votes",
+        "context": 1048576,
+        "capabilities": {
+          "text": true,
+          "vision": true,
+          "tools": false,
+          "json": true,
+          "stream": true
+        },
+        "speed": "fast",
+        "strengths": [
+          "chat",
+          "summarization",
+          "extraction",
+          "polling"
+        ],
+        "privacy": "hosted",
+        "max_concurrency": 2,
+        "capability_class": "lite"
+      },
+      {
+        "name": "models/gemma-4-26b-a4b-it",
+        "tier": "free",
+        "family": "gemma4-api",
+        "in": 262144,
+        "out": 32768,
+        "context": 1048576,
+        "capabilities": {
+          "text": true,
+          "vision": true,
+          "tools": false,
+          "json": true,
+          "stream": true
+        },
+        "speed": "fast",
+        "strengths": [
+          "chat",
+          "summarization",
+          "extraction",
+          "polling"
+        ],
+        "privacy": "hosted",
+        "max_concurrency": 2,
+        "capability_class": "lite"
+      },
+      {
+        "name": "models/gemini-pro-latest",
+        "tier": "gated",
+        "family": "gemini-pro",
+        "in": 1048576,
+        "out": 65536,
+        "note": "PAID: approval poll required; billing unverified on bundled key",
+        "context": 1048576,
+        "capabilities": {
+          "text": true,
+          "vision": true,
+          "tools": false,
+          "json": true,
+          "stream": true
+        },
+        "speed": "slow",
+        "strengths": [
+          "reasoning",
+          "code",
+          "research"
+        ],
+        "privacy": "hosted",
+        "max_concurrency": 2,
+        "capability_class": "strong"
+      },
+      {
+        "name": "models/gemini-2.5-pro",
+        "tier": "gated",
+        "family": "gemini-pro",
+        "in": 1048576,
+        "out": 65536,
+        "note": "PAID: approval poll required",
+        "context": 1048576,
+        "capabilities": {
+          "text": true,
+          "vision": true,
+          "tools": false,
+          "json": true,
+          "stream": true
+        },
+        "speed": "slow",
+        "strengths": [
+          "reasoning",
+          "code",
+          "research"
+        ],
+        "privacy": "hosted",
+        "max_concurrency": 2,
+        "capability_class": "strong"
+      },
+      {
+        "name": "models/gemini-3.1-pro-preview",
+        "tier": "gated",
+        "family": "gemini-pro",
+        "in": 1048576,
+        "out": 65536,
+        "note": "PAID: approval poll required",
+        "context": 1048576,
+        "capabilities": {
+          "text": true,
+          "vision": true,
+          "tools": false,
+          "json": true,
+          "stream": true
+        },
+        "speed": "slow",
+        "strengths": [
+          "reasoning",
+          "code",
+          "research"
+        ],
+        "privacy": "hosted",
+        "max_concurrency": 2,
+        "capability_class": "strong"
+      }
+    ]
+  },
+  "lmstudio-cloud": {
+    "models": [
+      {
+        "id": "cloud:deepseek-ai/DeepSeek-V4.1-Flash",
+        "tier": "paid",
+        "family": "lmstudio-cloud",
+        "note": "use freely; reasoning off/high/xhigh",
+        "context": 131072,
+        "capabilities": {
+          "text": true,
+          "vision": false,
+          "tools": true,
+          "json": false,
+          "stream": true
+        },
+        "speed": "balanced",
+        "strengths": [
+          "code",
+          "reasoning",
+          "research",
+          "tools"
+        ],
+        "privacy": "cloud",
+        "max_concurrency": 2,
+        "capability_class": "strong",
+        "api_model": "deepseek-ai/DeepSeek-V4.1-Flash"
+      },
+      {
+        "id": "cloud:deepseek-ai/DeepSeek-V4-Flash-0731",
+        "tier": "paid",
+        "family": "lmstudio-cloud",
+        "context": 131072,
+        "capabilities": {
+          "text": true,
+          "vision": false,
+          "tools": true,
+          "json": false,
+          "stream": true
+        },
+        "speed": "balanced",
+        "strengths": [
+          "code",
+          "reasoning",
+          "research",
+          "tools"
+        ],
+        "privacy": "cloud",
+        "max_concurrency": 2,
+        "capability_class": "strong",
+        "api_model": "deepseek-ai/DeepSeek-V4-Flash-0731"
+      },
+      {
+        "id": "cloud:deepseek-ai/DeepSeek-V4-Pro",
+        "tier": "paid",
+        "family": "lmstudio-cloud",
+        "note": "use freely per directive",
+        "context": 131072,
+        "capabilities": {
+          "text": true,
+          "vision": false,
+          "tools": true,
+          "json": false,
+          "stream": true
+        },
+        "speed": "balanced",
+        "strengths": [
+          "code",
+          "reasoning",
+          "research",
+          "tools"
+        ],
+        "privacy": "cloud",
+        "max_concurrency": 2,
+        "capability_class": "strong",
+        "api_model": "deepseek-ai/DeepSeek-V4-Pro"
+      },
+      {
+        "id": "cloud:zai-org/GLM-5.2",
+        "tier": "paid",
+        "family": "lmstudio-cloud",
+        "context": 131072,
+        "capabilities": {
+          "text": true,
+          "vision": false,
+          "tools": true,
+          "json": false,
+          "stream": true
+        },
+        "speed": "balanced",
+        "strengths": [
+          "code",
+          "reasoning",
+          "research",
+          "tools"
+        ],
+        "privacy": "cloud",
+        "max_concurrency": 2,
+        "capability_class": "strong",
+        "api_model": "zai-org/GLM-5.2"
+      },
+      {
+        "id": "cloud:zai-org/GLM-5.3",
+        "tier": "paid",
+        "family": "lmstudio-cloud",
+        "context": 131072,
+        "capabilities": {
+          "text": true,
+          "vision": false,
+          "tools": true,
+          "json": false,
+          "stream": true
+        },
+        "speed": "balanced",
+        "strengths": [
+          "code",
+          "reasoning",
+          "research",
+          "tools"
+        ],
+        "privacy": "cloud",
+        "max_concurrency": 2,
+        "capability_class": "strong",
+        "api_model": "zai-org/GLM-5.3"
+      },
+      {
+        "id": "cloud:zai-org/GLM-5.3-Flash",
+        "tier": "paid",
+        "family": "lmstudio-cloud",
+        "note": "fast cloud option",
+        "context": 131072,
+        "capabilities": {
+          "text": true,
+          "vision": false,
+          "tools": true,
+          "json": false,
+          "stream": true
+        },
+        "speed": "balanced",
+        "strengths": [
+          "code",
+          "reasoning",
+          "research",
+          "tools"
+        ],
+        "privacy": "cloud",
+        "max_concurrency": 2,
+        "capability_class": "strong",
+        "api_model": "zai-org/GLM-5.3-Flash"
+      },
+      {
+        "id": "cloud:zai-org/GLM-5.4",
+        "tier": "paid",
+        "family": "lmstudio-cloud",
+        "context": 131072,
+        "capabilities": {
+          "text": true,
+          "vision": false,
+          "tools": true,
+          "json": false,
+          "stream": true
+        },
+        "speed": "balanced",
+        "strengths": [
+          "code",
+          "reasoning",
+          "research",
+          "tools"
+        ],
+        "privacy": "cloud",
+        "max_concurrency": 2,
+        "capability_class": "strong",
+        "api_model": "zai-org/GLM-5.4"
+      },
+      {
+        "id": "cloud:moonshotai/Kimi-K3",
+        "tier": "paid",
+        "family": "lmstudio-cloud",
+        "context": 131072,
+        "capabilities": {
+          "text": true,
+          "vision": false,
+          "tools": true,
+          "json": false,
+          "stream": true
+        },
+        "speed": "balanced",
+        "strengths": [
+          "code",
+          "reasoning",
+          "research",
+          "tools"
+        ],
+        "privacy": "cloud",
+        "max_concurrency": 2,
+        "capability_class": "strong",
+        "api_model": "moonshotai/Kimi-K3"
+      },
+      {
+        "id": "cloud:moonshotai/Kimi-K3.1-Pro",
+        "tier": "paid",
+        "family": "lmstudio-cloud",
+        "note": "use freely per directive",
+        "context": 131072,
+        "capabilities": {
+          "text": true,
+          "vision": false,
+          "tools": true,
+          "json": false,
+          "stream": true
+        },
+        "speed": "balanced",
+        "strengths": [
+          "code",
+          "reasoning",
+          "research",
+          "tools"
+        ],
+        "privacy": "cloud",
+        "max_concurrency": 2,
+        "capability_class": "strong",
+        "api_model": "moonshotai/Kimi-K3.1-Pro"
+      },
+      {
+        "id": "cloud:meta-models/muse-spark-open",
+        "tier": "paid",
+        "family": "lmstudio-cloud",
+        "context": 131072,
+        "capabilities": {
+          "text": true,
+          "vision": false,
+          "tools": true,
+          "json": false,
+          "stream": true
+        },
+        "speed": "balanced",
+        "strengths": [
+          "code",
+          "reasoning",
+          "research",
+          "tools"
+        ],
+        "privacy": "cloud",
+        "max_concurrency": 2,
+        "capability_class": "strong",
+        "api_model": "meta-models/muse-spark-open"
+      },
+      {
+        "id": "cloud:reflection/Beam-1.0",
+        "tier": "paid",
+        "family": "lmstudio-cloud",
+        "context": 131072,
+        "capabilities": {
+          "text": true,
+          "vision": false,
+          "tools": true,
+          "json": false,
+          "stream": true
+        },
+        "speed": "balanced",
+        "strengths": [
+          "code",
+          "reasoning",
+          "research",
+          "tools"
+        ],
+        "privacy": "cloud",
+        "max_concurrency": 2,
+        "capability_class": "strong",
+        "api_model": "reflection/Beam-1.0"
+      }
+    ],
+    "note": "Available on self and linked LAN devices per scan. Invoke via Bionic sessions (session-control skill), then record with 'router.py log'."
+  },
+  "lmstudio-local": {
+    "models": [
+      {
+        "id": "local:lmstudio-community/Qwen3-14B-MLX-4bit",
+        "tier": "free",
+        "family": "lmstudio-local",
+        "context": 32768,
+        "capabilities": {
+          "text": true,
+          "vision": false,
+          "tools": true,
+          "json": false,
+          "stream": true
+        },
+        "speed": "fast",
+        "strengths": [
+          "chat",
+          "code",
+          "reasoning",
+          "private"
+        ],
+        "privacy": "local",
+        "max_concurrency": 1,
+        "capability_class": "standard",
+        "api_model": "qwen3-14b-mlx"
+      },
+      {
+        "id": "local:6e76b3361d901501a2491677b6261368:nvidia/nemotron-3.5-super-vl",
+        "tier": "free",
+        "family": "lmstudio-local",
+        "context": 131072,
+        "capabilities": {
+          "text": true,
+          "vision": false,
+          "tools": true,
+          "json": false,
+          "stream": true
+        },
+        "speed": "balanced",
+        "strengths": [
+          "chat",
+          "code",
+          "reasoning",
+          "private"
+        ],
+        "privacy": "remote",
+        "max_concurrency": 1,
+        "capability_class": "strong",
+        "api_model": "nemotron-3.5-super-vl"
+      },
+      {
+        "id": "local:6e76b3361d901501a2491677b6261368:unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+        "tier": "free",
+        "family": "lmstudio-local",
+        "context": 131072,
+        "capabilities": {
+          "text": true,
+          "vision": false,
+          "tools": true,
+          "json": false,
+          "stream": true
+        },
+        "speed": "balanced",
+        "strengths": [
+          "chat",
+          "code",
+          "reasoning",
+          "private"
+        ],
+        "privacy": "remote",
+        "max_concurrency": 1,
+        "capability_class": "strong",
+        "api_model": "qwen4-35b-a3b@q4_k_m"
+      },
+      {
+        "id": "local:6e76b3361d901501a2491677b6261368:unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q6_K-00001-of-00002.gguf",
+        "tier": "free",
+        "family": "lmstudio-local",
+        "context": 131072,
+        "capabilities": {
+          "text": true,
+          "vision": false,
+          "tools": true,
+          "json": false,
+          "stream": true
+        },
+        "speed": "balanced",
+        "strengths": [
+          "chat",
+          "code",
+          "reasoning",
+          "private"
+        ],
+        "privacy": "remote",
+        "max_concurrency": 1,
+        "capability_class": "strong",
+        "api_model": "qwen4-35b-a3b@q6_k"
+      },
+      {
+        "id": "local:6e76b3361d901501a2491677b6261368:Qwara/Qwen4-35B-A3B-Unsloth-abliterated-GGUF/Qwen4-35B-A3B-UD-Q4_K_M-abliterated-00001-of-00002.gguf",
+        "tier": "free",
+        "family": "lmstudio-local",
+        "context": 131072,
+        "capabilities": {
+          "text": true,
+          "vision": false,
+          "tools": true,
+          "json": false,
+          "stream": true
+        },
+        "speed": "balanced",
+        "strengths": [
+          "chat",
+          "code",
+          "reasoning",
+          "private"
+        ],
+        "privacy": "remote",
+        "max_concurrency": 1,
+        "capability_class": "strong",
+        "api_model": "qwen4-35b-a3b-unsloth-abliterated"
+      },
+      {
+        "id": "local:d5b07d4716ea3c332797992d76623d88:google/gemma-4-e4b",
+        "tier": "free",
+        "family": "lmstudio-local",
+        "context": 131072,
+        "capabilities": {
+          "text": true,
+          "vision": false,
+          "tools": true,
+          "json": false,
+          "stream": true
+        },
+        "speed": "fast",
+        "strengths": [
+          "chat",
+          "code",
+          "reasoning",
+          "private"
+        ],
+        "privacy": "remote",
+        "max_concurrency": 1,
+        "capability_class": "lite",
+        "api_model": "gemma-4-e4b"
+      }
+    ],
+    "note": "Zero quota cost. Local model IDs embed their source-device identifier segment (local:<identifier>:<model>); hide a whole device by adding its identifier to the machine-local device policy file."
+  },
+  "policy_modes": {
+    "balanced": {
+      "quality": 1.0,
+      "success": 1.0,
+      "latency": 0.6,
+      "cost": 1.0,
+      "privacy": 0.4,
+      "diversity": 0.5
+    },
+    "fastest": {
+      "quality": 0.5,
+      "success": 1.0,
+      "latency": 3.0,
+      "cost": 0.5,
+      "privacy": 0.2,
+      "diversity": 0.3
+    },
+    "cheapest": {
+      "quality": 0.6,
+      "success": 1.0,
+      "latency": 0.4,
+      "cost": 3.0,
+      "privacy": 0.2,
+      "diversity": 0.3
+    },
+    "best_quality": {
+      "quality": 3.0,
+      "success": 2.0,
+      "latency": 0.3,
+      "cost": 0.4,
+      "privacy": 0.3,
+      "diversity": 0.5
+    },
+    "private": {
+      "quality": 1.0,
+      "success": 1.0,
+      "latency": 0.5,
+      "cost": 0.5,
+      "privacy": 5.0,
+      "diversity": 0.5
+    },
+    "high_stakes": {
+      "quality": 3.0,
+      "success": 3.0,
+      "latency": 0.2,
+      "cost": 0.2,
+      "privacy": 0.5,
+      "diversity": 2.0
+    }
+  },
+  "task_minimums": {
+    "code": "standard",
+    "research": "standard",
+    "vision": "standard",
+    "extraction": "lite",
+    "summarization": "lite",
+    "chat": "lite",
+    "_high_complexity": "standard"
+  }
+}
