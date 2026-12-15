@@ -52,6 +52,22 @@ enum SelfTest {
         TokenEstimator.prewarm()
         let tokenizerLoaded = TokenEstimator.isTokenizerLoaded
         let sampleTokens = TokenEstimator.estimate("hello world, this is a tokenizer check.")
+        // HTTPS milestone M1: endpoint scheme resolution.
+        let schemeCases: [(String, String)] = [
+            ("127.0.0.1:1234/v1", "http"),
+            ("localhost", "http"),
+            ("my-mac.local", "http"),
+            ("192.168.1.5:1234", "http"),
+            ("172.16.0.9:1234", "http"),
+            ("172.32.0.9", "https"),
+            ("10.0.0.4", "http"),
+            ("[::1]:1234", "http"),
+            ("api.openai.com/v1", "https"),
+            ("example.com", "https"),
+            ("https://my.server:8443/v1", "https"),
+        ]
+        let schemeOK = schemeCases.allSatisfy { EndpointSchemeResolver.resolve($0.0).scheme == $0.1 }
+
         // Works on machines without a local tokenizer file (heuristic fallback).
         let tokenizerOK = sampleTokens > 2 && sampleTokens < 40
         let tokenOK = TokenEstimator.estimate("hello world!") >= 2
@@ -295,7 +311,7 @@ enum SelfTest {
                     && shellOK && shellPipeOK && symlinkBlocked && geminiOK
                     && workspacesOK && urlOK && tokenOK && windowingOK && tokenizerOK
                     && charBudgetOK && sseEventOK && boundedReadOK
-                    && markdownViewerOK && memoryOK
+                    && markdownViewerOK && memoryOK && schemeOK
                 report = [
                     "status": ok ? "ok" : "error",
                     "gpu": device.name,
@@ -326,7 +342,8 @@ enum SelfTest {
                     "ink_bbox": ["top": inkTop, "bottom": inkBottom,
                                  "canvas": frame.height],
                     "workspaces": ["link_parse": workspacesOK,
-                                   "url_normalize": urlOK],
+                                   "url_normalize": urlOK,
+                                   "https_scheme_resolution": schemeOK],
                     "token_budget": ["estimator": tokenOK,
                                      "windowing": windowingOK,
                                      "character_budget": charBudgetOK,
