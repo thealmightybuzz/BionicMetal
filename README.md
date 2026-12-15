@@ -12,7 +12,9 @@ approvals carefully, keep backups of important work, and cross-check outputs
 before acting on them.
 
 RESTRICTED SECTION (human notes)
+
 I mostly code 8-bit machines these days and haven't compiled a C program in 20 years. I do make some changes as I see mistakes or optimizations, but generally rely on model-cross checking and careful, modular design choices when building to avoid serious issues. Like any software, it relies on competent, vigilant users. Do not trust this software and watch what it does!
+
 END RESTRICTED SECTION
 
 ## How it compares
