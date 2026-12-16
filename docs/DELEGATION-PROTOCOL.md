@@ -97,7 +97,7 @@ dispatcher is itself the tool being optimized:
 | --- | --- | --- | --- |
 | 1 | gemini-3.1-flash-lite | drop event logs from polls, batch the poll, avoid re-sending finished states | yes (batch poll, events opt-in) |
 | 1 | Qwen3-14B-MLX | batch submit, pre-truncate long prompts, let the dispatcher choose the model | yes (tasks[], 6k prompt cap) |
-| 2 | Qwen4-35B-A3B-abliterated (TestDeviceA) | "ship v2 now"; default batch polls to non-terminal ids; collapse state vocabulary | yes (finished jobs omitted unless asked) |
+| 2 | Qwen4-35B-A3B-abliterated (a policy-excluded device) | "ship v2 now"; default batch polls to non-terminal ids; collapse state vocabulary | yes (finished jobs omitted unless asked) |
 
 Rejected, with reasons: binary/Protobuf transport (breaks debuggability, saves
 little on short JSON), websocket push and callbacks (new moving parts for a

@@ -43,6 +43,9 @@ jobs:
       - name: Verify shell timeout kills background grandchildren
         run: .build/debug/CowcatAI --shelltimeout
 
+      - name: Verify web search tool wiring
+        run: .build/debug/CowcatAI --web-search-test
+
       - name: Verify workspace switching and folder changes
         run: .build/debug/CowcatAI --ws-switch-test
 

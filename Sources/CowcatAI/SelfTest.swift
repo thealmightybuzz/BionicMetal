@@ -1304,6 +1304,71 @@ enum SelfTest {
         exit(box.done && status == "ok" ? 0 : 1)
     }
 
+    /// `--web-search-test`: offline checks for the agent's web_search tool -
+    /// spec registration, argument validation and result formatting. No network.
+    static func webSearchToolTest() -> Never {
+        final class Box: @unchecked Sendable {
+            var done = false
+            var payload: [String: Any] = [:]
+        }
+        let box = Box()
+        Task { @MainActor in
+            var checks: [String: Bool] = [:]
+            let isWebSearch = { (spec: [String: Any]) -> Bool in
+                (spec["function"] as? [String: Any])?["name"] as? String == WebSearchTool.name
+            }
+            let specs = ToolRegistry.specs(includeWorkspace: true, includeDispatcher: false)
+            checks["web_search_registered"] = specs.contains(where: isWebSearch)
+            checks["web_search_requires_query"] = specs.contains {
+                guard isWebSearch($0),
+                      let fn = $0["function"] as? [String: Any],
+                      let params = fn["parameters"] as? [String: Any],
+                      let required = params["required"] as? [String] else { return false }
+                return required.contains("query")
+            }
+            checks["web_search_absent_without_workspace"] =
+                !ToolRegistry.specs(includeWorkspace: false, includeDispatcher: false)
+                    .contains(where: isWebSearch)
+
+            let temp = FileManager.default.temporaryDirectory
+                .appendingPathComponent("mb-web-search-\(UUID().uuidString.prefix(6))")
+            try? FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+            let registry = ToolRegistry(workspace: temp)
+            let missing = await registry.executeAny(name: WebSearchTool.name,
+                                                    argumentsJSON: "{}")
+            checks["web_search_missing_query_errors"] =
+                missing.text.contains("missing query")
+            let blank = await registry.executeAny(name: WebSearchTool.name,
+                                                  argumentsJSON: "{\"query\": \"   \"}")
+            checks["web_search_blank_query_errors"] =
+                blank.text.contains("missing query")
+
+            let formatted = WebSearchTool.format([
+                WebSearchResult(title: "Swift.org - About",
+                                url: "https://swift.org/about/",
+                                snippet: "Swift is a general-purpose language."),
+                WebSearchResult(title: "Second", url: "https://example.com/two", snippet: ""),
+            ])
+            checks["web_search_format_numbered_urls"] =
+                formatted.contains("1. Swift.org - About")
+                && formatted.contains("   https://swift.org/about/")
+                && formatted.contains("Swift is a general-purpose language.")
+                && formatted.hasSuffix("   https://example.com/two")
+
+            try? FileManager.default.removeItem(at: temp)
+            box.payload["checks"] = checks
+            box.payload["status"] = checks.values.allSatisfy { $0 } ? "ok" : "error"
+            box.done = true
+        }
+        let deadline = Date().addingTimeInterval(20)
+        while !box.done, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        let status = box.payload["status"] as? String ?? "timeout"
+        emit(box.payload.merging(["status": box.done ? status : "timeout"]) { $1 })
+        exit(box.done && status == "ok" ? 0 : 1)
+    }
+
     /// `--model-selection-test`: manually choosing a model must make that
     /// selection authoritative by disabling dispatcher control for the pane.
     static func modelSelectionTest() -> Never {

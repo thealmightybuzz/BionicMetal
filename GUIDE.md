@@ -2,8 +2,8 @@
 
 | | |
 | --- | --- |
-| App version | 0.47.7 (dispatcher 0.6.10) |
-| Guide revision | 23 |
+| App version | 0.48.0 (dispatcher 0.6.10) |
+| Guide revision | 24 |
 | Updated | 2026-12-16 |
 
 ## Welcome
@@ -123,6 +123,11 @@ to keep the machine from starting a server on its own.
 When you give the agent a task, it can read your files, write changes, and run
 commands. Reading is allowed automatically; anything that writes or runs a
 command asks for your approval first.
+
+The agent can also **search the web** (`web_search`): it queries the public
+web and reads back ranked results with title, URL and snippet. The search is
+read-only — the agent cannot open pages or post anything — and results are
+treated as untrusted evidence, so verify links before relying on them.
 
 The **shield menu** lets you choose how careful it is:
 
@@ -286,3 +291,4 @@ agent produced without leaving cowcat.ai.
 | 21 | 0.47.5 | 2026-12-16 | New amber cat app icon. |
 | 22 | 0.47.6 | 2026-12-16 | Dispatcher 0.6.9: local and LM Link models indexed automatically. |
 | 23 | 0.47.7 | 2026-12-16 | Readable registry errors; scrollable thinking pane; tighter chrome; self-explaining errors; compact dispatcher protocol (−40 tokens/request). |
+| 24 | 0.48.0 | 2026-12-16 | New `web_search` agent tool: public web results (title, URL, snippet), read-only, governed by the tool policy. |

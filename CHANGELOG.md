@@ -4,6 +4,17 @@ All notable changes to cowcat.ai are documented here. Releases before
 v0.40.0 shipped as "BionicMetal"; entries below use the current name.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.48.0 — 2026-12-16
+### Added
+- **`web_search` tool for the chat agent.** The agent can now search the public
+  web (DuckDuckGo) from a chat pane and cite titles, URLs and snippets - the
+  single most requested capability. It reuses the deep-research search path
+  (same parser, same request plumbing), is read-only, and follows the normal
+  tool policy (Ask every time / model check / always-allow).
+- **Privacy scrub completed.** Two tracked files still named a policy-excluded
+  LAN device in release notes (root and dispatcher CHANGELOG entries from the
+  local-inventory work); both are reworded to describe the device generically.
+
 ## v0.47.7 — 2026-12-16
 ### Fixed
 - **Dispatcher registry reads fail with a precise message.** A missing or
@@ -52,8 +63,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
 ### Verified
 - 6 new tests (entry shape incl. privacy/class, exclusions, overlay merge,
-  idempotency, retirement, CLI → list end-to-end); live sync indexed the Mac
-  mini's model and skipped the policy-excluded TestDeviceA.
+  idempotency, retirement, CLI → list end-to-end); live sync indexed a linked
+  desktop's model and skipped a policy-excluded device.
 
 ## v0.47.5 — 2026-12-16
 ### Changed

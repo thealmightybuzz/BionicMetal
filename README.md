@@ -60,7 +60,8 @@ telemetry, no vendor cloud required.
 - **Sandboxed agent tools.** File and shell operations resolve symlinks, reject
   escapes from the workspace root, and default-deny approval (Deny is Esc;
   Approve has no keyboard shortcut). "Always allow" persists per tool and can
-  be revoked in Settings.
+  be revoked in Settings. A read-only `web_search` tool brings public web
+  results (title, URL, snippet) into the chat.
 
 More detail: [docs/DEVELOPING.md](docs/DEVELOPING.md) (build, tests, layout)
 and [docs/DELEGATION-PROTOCOL.md](docs/DELEGATION-PROTOCOL.md) (agent →

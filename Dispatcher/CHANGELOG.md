@@ -29,8 +29,8 @@ Versioning: SemVer, maintained independently from the cowcat.ai app.
 
 ### Verified
 - Five inventory tests plus a CLI-to-`list` end-to-end test; live run indexed
-  the local Qwen3-14B and the Mac mini's Qwen3.5-4B over LM Link, skipping the
-  excluded TestDeviceA.
+  the local Qwen3-14B and a peer's Qwen3.5-4B over LM Link, skipping a
+  policy-excluded device.
 
 ## v0.6.8 — 2026-12-16
 ### Added
