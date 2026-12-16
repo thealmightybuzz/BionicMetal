@@ -12,7 +12,7 @@ typed by an agent or a person, so success and latency that the queue already
 observes are thrown away. Model capability metadata is hand-written and only
 as complete as the last person who edited `registry.json`. Discovery is
 Gemini-only and caches to a side file without reconciling the registry. Nothing
-knows what another BionicMetal instance on the LAN has loaded or is running.
+knows what another cowcat.ai instance on the LAN has loaded or is running.
 
 ## 2. Capability and limitation model
 
@@ -74,12 +74,12 @@ success/failure, wall-clock latency, tokens, cost, and whether the completion
 was empty or truncated, keyed by (model, task class). Manual `feedback` remains
 and is weighted above automatic signal.
 
-## 6. LAN coordination between BionicMetal instances
+## 6. LAN coordination between cowcat.ai instances
 
 Goal: use the whole desk, not one machine — and never double-spend an API key.
 
 - **Transport** — `dispatcher serve` exposes a small JSON HTTP API on a fixed
-  port, advertised over Bonjour (`_bionicmetal-dispatch._tcp`), with the LM Link
+  port, advertised over Bonjour (`_cowcat-ai-dispatch._tcp`), with the LM Link
   device list as a bootstrap seed. No filesystem sharing: file sync cannot be
   locked safely across machines.
 - **Endpoints** — `/v1/peer/hello`, `/inventory` (models + envelope),

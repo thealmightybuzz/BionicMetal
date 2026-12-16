@@ -2,15 +2,15 @@
 import PackageDescription
 
 let package = Package(
-    name: "BionicMetal",
+    name: "CowcatAI",
     platforms: [.macOS(.v14)],
     targets: [
         .executableTarget(
-            name: "BionicMetal",
+            name: "CowcatAI",
             // The dispatcher's Python core is copied into the app bundle by
             // scripts/make_app.sh (SwiftPM cannot reference resources outside
             // the target directory), so the shipped app is self-contained.
-            path: "Sources/BionicMetal",
+            path: "Sources/CowcatAI",
             swiftSettings: [
                 // Optimized release, but keep bounds/overflow checks on so a
                 // latent index or overflow bug fails loudly rather than corrupting

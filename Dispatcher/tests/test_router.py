@@ -697,7 +697,7 @@ class RouterTest(unittest.TestCase):
 
 
 class DevicePolicyTest(unittest.TestCase):
-    """Local device policy merge: the machine-local BionicMetal policy file
+    """Local device policy merge: the machine-local cowcat.ai policy file
     (shared with the app) adds exclusion rules on top of registry defaults,
     and no tracked file may hardcode a deployment's device names."""
 
@@ -713,10 +713,10 @@ class DevicePolicyTest(unittest.TestCase):
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
-        os.environ.pop("BIONICMETAL_DEVICE_POLICY", None)
+        os.environ.pop("COWCAT_AI_DEVICE_POLICY", None)
 
     def use_policy(self, data=None, raw=None):
-        os.environ["BIONICMETAL_DEVICE_POLICY"] = self.policy
+        os.environ["COWCAT_AI_DEVICE_POLICY"] = self.policy
         if raw is not None:
             with open(self.policy, "w") as f:
                 f.write(raw)

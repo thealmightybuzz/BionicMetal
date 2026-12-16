@@ -1,10 +1,10 @@
-# BionicMetal Dispatcher Core — API Reference
+# cowcat.ai Dispatcher Core — API Reference
 
 **Version:** 0.4.0  
 **Protocol:** `dispatcher`  
 **Status:** local-first, stdlib Python core + Swift package
 
-The dispatcher is the model-selection, quota, accounting, queueing, and task-dispatch layer used by BionicMetal. It exposes two protocols:
+The dispatcher is the model-selection, quota, accounting, queueing, and task-dispatch layer used by the cowcat.ai app. It exposes two protocols:
 
 - **single model** — the caller chooses a model directly.
 - **dispatcher** — the dispatcher selects, ranks, filters, queues, and tracks work.
@@ -19,7 +19,7 @@ The dispatcher is the model-selection, quota, accounting, queueing, and task-dis
 | Skill instructions | `SKILL.md` |
 | Model/policy registry | `registry.json` |
 | Runtime state | `state/` |
-| Swift bridge | `Sources/BionicMetal/DispatcherClient.swift` |
+| Swift bridge | `Sources/CowcatAI/DispatcherClient.swift` |
 | App bundle copy | `cowcat.ai.app/Contents/Resources/Dispatcher/` |
 | Runtime home (app) | `~/Library/Application Support/cowcat.ai/dispatcher/` |
 | Runtime home (checkout) | this directory (`MODEL_ROUTER_HOME` overrides) |
@@ -210,7 +210,7 @@ The JSON manifest contains:
 - queue state
 - per-model capabilities, context, strengths, privacy, pricing, quota, circuit state, availability, and blocking reasons
 
-`--prompt` returns compact Markdown suitable for model context. BionicMetal injects this into chat system context and Deep Research role prompts when the dispatcher protocol is selected.
+`--prompt` returns compact Markdown suitable for model context. cowcat.ai injects this into chat system context and Deep Research role prompts when the dispatcher protocol is selected.
 
 ---
 
@@ -319,7 +319,7 @@ Writes are serialized with `flock`; files use temp-file + `fsync` + atomic renam
 
 ## 8. Swift API
 
-Package: `BionicMetalDispatcherCore`
+Package: the in-repo dispatcher core (Swift bridge target `cowcat.ai`)
 
 ```swift
 RouterClient()
@@ -359,7 +359,7 @@ Errors decode to `RouterClient.Failure` with `code`, `kind`, and `detail`.
 
 ---
 
-## 9. BionicMetal integration
+## 9. cowcat.ai integration
 
 - **Single model** protocol uses the selected model.
 - **Dispatcher** protocol overrides model choice in chat and research.
