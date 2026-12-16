@@ -1449,6 +1449,36 @@ enum SelfTest {
             c["roundtrip"] = paneA.activeWorkspaceID == "local"
                 && !paneA.currentSessionId.isEmpty
 
+            // App-bar folder switching: name and URL follow the chosen folder
+            // (regression: the chip kept the previous name because the pane
+            // store never republished). Restore the test workspace afterwards.
+            let previousStoredPath = WorkspaceLocation.persistedPath()
+            let folderA = FileManager.default.temporaryDirectory
+                .appendingPathComponent("mb-folder-a-\(UUID().uuidString.prefix(4))")
+            let folderB = FileManager.default.temporaryDirectory
+                .appendingPathComponent("mb-folder-b-\(UUID().uuidString.prefix(4))")
+            try? FileManager.default.createDirectory(at: folderA,
+                                                    withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(at: folderB,
+                                                    withIntermediateDirectories: true)
+            paneA.changeWorkspaceFolder(folderA)
+            c["folder_switch_a"] =
+                paneA.workspaceURL.standardizedFileURL == folderA.standardizedFileURL
+                && paneA.workspaceName == folderA.lastPathComponent
+            paneA.changeWorkspaceFolder(folderB)
+            c["folder_switch_b"] =
+                paneA.workspaceURL.standardizedFileURL == folderB.standardizedFileURL
+                && paneA.workspaceName == folderB.lastPathComponent
+                && !paneA.currentSessionId.isEmpty
+            paneA.changeWorkspaceFolder(temp)
+            c["folder_switch_restore"] =
+                paneA.workspaceURL.standardizedFileURL == temp.standardizedFileURL
+            if let previousStoredPath {
+                WorkspaceLocation.setPath(URL(fileURLWithPath: previousStoredPath))
+            }
+            try? FileManager.default.removeItem(at: folderA)
+            try? FileManager.default.removeItem(at: folderB)
+
             // A single pane must survive repeated remote -> This Mac round trips.
             var repeats = true
             for _ in 0..<3 {
@@ -2102,7 +2132,9 @@ enum SelfTest {
 
     static func agentPing() -> Never {
         let model = argValue(after: "--agent-ping") ?? "qwen3-14b-mlx"
-        let client = LLMClient(baseURL: URL(string: "http://127.0.0.1:1234/v1")!)
+        let client = LLMClient(baseURL: URL(string:
+            ProcessInfo.processInfo.environment["BIONIC_METAL_BASE_URL"]
+                ?? "http://127.0.0.1:1234/v1")!)
         let sandbox = FileManager.default.temporaryDirectory
             .appendingPathComponent("mb-agent-\(UUID().uuidString.prefix(6))")
         try? FileManager.default.createDirectory(at: sandbox, withIntermediateDirectories: true)
@@ -2194,5 +2226,57 @@ enum SelfTest {
         } else {
             print("{\"status\":\"error\",\"stage\":\"report_serialization\"}")
         }
+    }
+}
+
+
+extension SelfTest {
+    /// `--dispatch-catalog-test`: dispatcher ids must resolve to usable models.
+    /// Router `local:` ids embed the indexed model path while the catalog keys
+    /// models by modelKey, so matching has to cover both forms.
+    static func dispatchCatalogTest() -> Never {
+        final class Box: @unchecked Sendable {
+            var done = false
+            var payload: [String: Any] = [:]
+        }
+        let box = Box()
+        Task { @MainActor in
+            let model = ChatModel()
+            model.models = [
+                AppModel(id: "lmstudio:qwen3-14b-mlx", provider: .lmstudio,
+                         name: "qwen3-14b-mlx", label: "Qwen3 14B"),
+                AppModel(id: "gemini:gemini-3.1-flash-lite", provider: .gemini,
+                         name: "gemini-3.1-flash-lite", label: "3.1 Flash Lite"),
+            ]
+            var checks: [String: Bool] = [:]
+            checks["local_path_resolves_to_lmstudio"] =
+                model.catalogModel(forRouterID:
+                    "local:lmstudio-community/Qwen3-14B-MLX-4bit")?.provider == .lmstudio
+            checks["local_path_is_usable_model_id"] =
+                model.catalogModel(forRouterID:
+                    "local:lmstudio-community/Qwen3-14B-MLX-4bit")?.name
+                == "lmstudio-community/Qwen3-14B-MLX-4bit"
+            checks["local_device_prefix_stripped"] =
+                model.catalogModel(forRouterID:
+                    "local:6e76b3361d901501a2491677b6261368:nvidia/nemotron-3.5-super-vl")?.name
+                == "nvidia/nemotron-3.5-super-vl"
+            checks["local_modelkey_still_matches"] =
+                model.catalogModel(forRouterID: "local:qwen3-14b-mlx")?.id
+                == "lmstudio:qwen3-14b-mlx"
+            checks["gemini_models_prefix_maps"] =
+                model.catalogModel(forRouterID: "models/gemini-3.1-flash-lite")?.id
+                == "gemini:gemini-3.1-flash-lite"
+            box.payload["checks"] = checks
+            box.payload["status"] = checks.values.allSatisfy { $0 } ? "ok" : "error"
+            box.done = true
+        }
+        let deadline = Date().addingTimeInterval(20)
+        while !box.done, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        emit(box.payload.merging(["status": box.done
+                                  ? box.payload["status"] as? String ?? "error"
+                                  : "timeout"]) { $1 })
+        exit((box.payload["status"] as? String) == "ok" && box.done ? 0 : 1)
     }
 }

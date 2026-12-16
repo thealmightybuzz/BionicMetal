@@ -67,7 +67,8 @@ enum MarkdownRenderer {
     }
 
     static func attributed(from markdown: String, baseSize: CGFloat = baseSize,
-                           theme: MarkdownTheme = .highContrast) -> NSAttributedString {
+                           theme: MarkdownTheme = .highContrast,
+                           indent: CGFloat = 0) -> NSAttributedString {
         let out = NSMutableAttributedString()
         var inCode = false
 
@@ -80,7 +81,8 @@ enum MarkdownRenderer {
             }
             if inCode {
                 out.append(attributedLine(raw, font: mono(max(11, baseSize - 2)),
-                                          color: theme.code, indent: 14, spacing: 1))
+                                          color: theme.code, indent: 14 + indent,
+                                          spacing: 1))
                 continue
             }
             if trimmed.isEmpty {
@@ -90,24 +92,24 @@ enum MarkdownRenderer {
             }
             if trimmed.hasPrefix("### ") {
                 out.append(heading(String(trimmed.dropFirst(4)), size: baseSize + 2,
-                                   weight: .semibold, theme: theme))
+                                   weight: .semibold, theme: theme, indent: indent))
             } else if trimmed.hasPrefix("## ") {
                 out.append(heading(String(trimmed.dropFirst(3)), size: baseSize + 5,
-                                   weight: .bold, theme: theme))
+                                   weight: .bold, theme: theme, indent: indent))
             } else if trimmed.hasPrefix("# ") {
                 out.append(heading(String(trimmed.dropFirst(2)), size: baseSize + 9,
-                                   weight: .bold, theme: theme))
+                                   weight: .bold, theme: theme, indent: indent))
             } else if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
                 out.append(attributedLine("-  " + trimmed.dropFirst(2),
                                           font: mono(baseSize), color: theme.body,
-                                          indent: 16, spacing: 3))
+                                          indent: 16 + indent, spacing: 3))
             } else if trimmed.hasPrefix("> ") {
                 out.append(attributedLine(String(trimmed.dropFirst(2)),
                                           font: italic(mono(baseSize)), color: theme.dim,
-                                          indent: 16, spacing: 3))
+                                          indent: 16 + indent, spacing: 3))
             } else {
                 out.append(attributedLine(trimmed, font: mono(baseSize),
-                                          color: theme.body, indent: 0, spacing: 3))
+                                          color: theme.body, indent: indent, spacing: 3))
             }
         }
         return out
@@ -115,15 +117,20 @@ enum MarkdownRenderer {
 
     private static func heading(_ text: String, size: CGFloat,
                                 weight: NSFont.Weight,
-                                theme: MarkdownTheme) -> NSAttributedString {
+                                theme: MarkdownTheme,
+                                indent: CGFloat = 0) -> NSAttributedString {
         attributedLine(text, font: mono(size, weight: weight),
-                       color: theme.body, indent: 0, spacing: 8)
+                       color: theme.body, indent: indent, spacing: 8)
     }
 
     private static func attributedLine(_ text: String, font: NSFont, color: NSColor,
                                        indent: CGFloat, spacing: CGFloat) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
         style.alignment = .left          // responses are always left-justified
+        // 1.45x line box: 20 pt text on black needs air between rows for
+        // comfortable scanning while streaming.
+        style.minimumLineHeight = font.pointSize * 1.45
+        style.maximumLineHeight = font.pointSize * 1.45
         style.lineSpacing = spacing
         style.firstLineHeadIndent = indent
         style.headIndent = indent

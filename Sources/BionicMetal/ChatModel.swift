@@ -169,13 +169,15 @@ final class ChatModel: ObservableObject {
             estimates: visible.map(\.estimate))
         let cache = NSMutableAttributedString()
         if dropped > 0 { cache.append(TranscriptBuilder.marker()) }
+        let ordinals = TranscriptBuilder.toolOrdinals(messages)
         var lastRange = NSRange(location: 0, length: 0)
         for message in window {
             let start = cache.length
             cache.append(TranscriptBuilder.block(for: message,
                                                  theme: Self.conversationTheme,
                                                  size: Self.panelTextSize,
-                                                 panel: .conversation))
+                                                 panel: .conversation,
+                                                 toolOrdinal: ordinals[message.id]))
             lastRange = NSRange(location: start, length: cache.length - start)
         }
         transcriptCache = cache
@@ -212,11 +214,13 @@ final class ChatModel: ObservableObject {
             chars += message.text.count
         }
         if kept.count < tools.count { out.append(TranscriptBuilder.marker()) }
+        let ordinals = TranscriptBuilder.toolOrdinals(messages)
         for message in kept.reversed() {
             out.append(TranscriptBuilder.block(for: message,
                                                theme: Self.activityTheme,
                                                size: Self.panelTextSize,
-                                               panel: .activity))
+                                               panel: .activity,
+                                               toolOrdinal: ordinals[message.id]))
         }
         activityTranscript = out
     }
@@ -240,7 +244,9 @@ final class ChatModel: ObservableObject {
         let block = TranscriptBuilder.block(for: last, markdown: !isStreaming,
                                            theme: Self.conversationTheme,
                                            size: Self.panelTextSize,
-                                           panel: .conversation)
+                                           panel: .conversation,
+                                           toolOrdinal: TranscriptBuilder
+                                               .toolOrdinals(messages)[last.id])
         transcriptCache.append(block)
         transcriptLastBlockRange = NSRange(location: range.location, length: block.length)
         transcript = transcriptCache
@@ -1292,11 +1298,14 @@ enum TranscriptBuilder {
                       markdown: Bool = true,
                       theme: MarkdownTheme = .highContrast,
                       size: CGFloat = MarkdownRenderer.baseSize,
-                      panel: Panel = .conversation) -> NSAttributedString {
+                      panel: Panel = .conversation,
+                      toolOrdinal: Int? = nil) -> NSAttributedString {
         let out = NSMutableAttributedString()
         if panel == .activity {
             guard m.role == .tool else { return out }
-            appendLabel("== TOOL: \(m.toolName ?? "?") ==", color: theme.accent, to: out)
+            let number = toolOrdinal.map { "\($0) " } ?? ""
+            appendLabel("== TOOL: \(number)\(m.toolName ?? "?") ==",
+                        color: theme.accent, to: out)
             out.append(NSAttributedString(styledTool: m.text, color: theme.body))
             out.append(NSAttributedString(string: "\n", attributes: [
                 .font: NSFont.systemFont(ofSize: 6)]))
@@ -1313,7 +1322,7 @@ enum TranscriptBuilder {
             if !m.text.isEmpty {
                 out.append(markdown
                     ? MarkdownRenderer.attributed(from: m.text, baseSize: size,
-                                                  theme: theme)
+                                                  theme: theme, indent: 12)
                     : NSAttributedString(string: m.text + "\n", attributes: [
                         .font: MarkdownRenderer.mono(size),
                         .foregroundColor: theme.body,
@@ -1321,13 +1330,27 @@ enum TranscriptBuilder {
             }
         case .tool:
             // Compact notice only; the full output lives in the activity panel.
-            appendLabel("> TOOL: \(m.toolName ?? "?")", color: theme.dim, to: out)
+            let number = toolOrdinal.map { "\($0) " } ?? ""
+            appendLabel("> TOOL: \(number)\(m.toolName ?? "?")",
+                        color: theme.dim, to: out)
         case .system:
             return out
         }
         out.append(NSAttributedString(string: "\n", attributes: [
             .font: NSFont.systemFont(ofSize: 6)]))
         return out
+    }
+
+    /// Tool calls numbered in message order so the conversation notice and the
+    /// activity banner cross-reference the same delegation ("1", "2", ...).
+    static func toolOrdinals(_ messages: [ChatModel.Message]) -> [UUID: Int] {
+        var result: [UUID: Int] = [:]
+        var n = 0
+        for message in messages where message.role == .tool {
+            n += 1
+            result[message.id] = n
+        }
+        return result
     }
 
     /// Heuristic token window: drops oldest messages (whole) until within budget.
