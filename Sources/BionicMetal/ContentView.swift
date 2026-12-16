@@ -141,6 +141,9 @@ struct ContentView: View {
         }
         .background(AppTheme.surface.ignoresSafeArea())
         .background(WindowTabbingAccessor())
+        // Default typeface for the whole window; views that need compact
+        // chrome still set their own sizes explicitly.
+        .font(.custom(MarkdownRenderer.familyName, size: MarkdownRenderer.baseSize))
         .tint(.cyan)
         .sheet(isPresented: $ui.showSettings) { SettingsView(panes: panes) }
         .sheet(isPresented: $ui.showMarkdown) {
