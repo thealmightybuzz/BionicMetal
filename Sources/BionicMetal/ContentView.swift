@@ -10,6 +10,16 @@ final class ScrollableMTKView: MTKView {
         renderer?.scroll(deltaY: Float(event.scrollingDeltaY))
         needsDisplay = true   // on-demand mode: a scroll must repaint once
     }
+
+    /// SwiftUI can resize this view without the drawable-size delegate firing
+    /// first (window restore, split changes): re-lay out and clip so a stale
+    /// texture can never bleed outside the pane.
+    override func layout() {
+        super.layout()
+        layer?.masksToBounds = true
+        renderer?.invalidateLayout()
+        needsDisplay = true
+    }
 }
 
 struct MetalView: NSViewRepresentable {
@@ -486,10 +496,9 @@ struct ChatPaneView: View {
                 SplitHandleView(onDrag: { dx in
                     activityWidth = min(max(240, activityWidth - dx), 900)
                 }, onEnd: {}, onReset: { activityWidth = 420 })
-                    .frame(width: 10)
+                    .frame(width: 18)
                 VStack(spacing: 0) {
                     // Upper half: dispatcher <-> model protocol trace.
-                    paneLabel("DISPATCHER")
                     MetalView(transcript: chat.dispatcherTranscript,
                               isStreaming: chat.isStreaming)
                         .frame(maxHeight: .infinity)
@@ -497,17 +506,12 @@ struct ChatPaneView: View {
                         .fill(AppTheme.separator)
                         .frame(height: 1)
                     // Lower half: thinking + full tool output.
-                    paneLabel("THINKING + TOOLS")
                     MetalView(transcript: chat.activityTranscript,
                               isStreaming: chat.isStreaming)
                         .frame(maxHeight: .infinity)
                 }
                 .frame(width: activityWidth)
                 .frame(maxHeight: .infinity)
-                    .overlay(alignment: .topLeading) {
-                        panelTag("THINKING - TOOLS",
-                                 color: Color(nsColor: MarkdownTheme.greenCRT.accent))
-                    }
             }
             .frame(maxHeight: .infinity)
             inputBar
@@ -539,19 +543,6 @@ struct ChatPaneView: View {
         .onChange(of: toolPrefs.showToolCalls) { _, value in
             chat.setShowToolCalls(value)
         }
-    }
-
-    /// Pinned, readable header for a transcript pane. Scrolls independently of
-    /// the Metal text below it so the pane's identity is always visible.
-    private func paneLabel(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-            .foregroundStyle(AppTheme.accent.opacity(0.85))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 2)
-            .background(AppTheme.elevated)
-            .accessibilityAddTraits(.isHeader)
     }
 
     private func panelTag(_ text: String, color: Color) -> some View {
@@ -1103,12 +1094,28 @@ private struct SettingsView: View {
 
 /// Configures the hosting window for native macOS window tabbing.
 private struct WindowTabbingAccessor: NSViewRepresentable {
+    static let minimumSize = NSSize(width: 980, height: 640)
+    static let preferredSize = NSSize(width: 1220, height: 810)
+
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
         DispatchQueue.main.async {
             guard let window = view.window else { return }
             window.tabbingMode = .preferred
             window.tabbingIdentifier = NSWindow.TabbingIdentifier("BionicMetal")
+            // Pin a usable floor; macOS tiling/state restore can otherwise
+            // leave the app as a ~150 pt stamp where nothing lays out.
+            window.contentMinSize = Self.minimumSize
+            let repair: () -> Void = {
+                let frame = window.frame
+                if frame.width < Self.minimumSize.width
+                    || frame.height < Self.minimumSize.height {
+                    window.setContentSize(Self.preferredSize)
+                    window.center()
+                }
+            }
+            repair()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { repair() }
         }
         return view
     }

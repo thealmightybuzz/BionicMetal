@@ -402,9 +402,10 @@ enum SelfTest {
                         let top = inkRow(topRow)
                         let bottom = inkRow(bottomRow)
                         orientationOK = top.r > top.b && bottom.b > top.r
-                        let center = Double(topRow + bottomRow) / 2
-                        probeCentered = topRow >= 12 && bottomRow <= p.height - 12
-                            && abs(center - Double(p.height) / 2) <= 16
+                        // Transcripts are top-anchored now: ink must start
+                        // near the top and stay inside the margins.
+                        probeCentered = topRow >= 8 && topRow <= 48
+                            && bottomRow <= p.height - 8
                     }
                 }
                 renderer.scrollToTop()  // leave global state deterministic for later checks
@@ -452,7 +453,7 @@ enum SelfTest {
                     "render_checks": ["scroll_anchor": scrollAnchorOK,
                                       "ink_inside_margins": inkOK,
                                       "orientation": orientationOK,
-                                      "probe_centered": probeCentered],
+                                      "ink_top_anchored": probeCentered],
                     "ink_bbox": ["top": inkTop, "bottom": inkBottom,
                                  "canvas": frame.height],
                     "workspaces": ["link_parse": workspacesOK,
