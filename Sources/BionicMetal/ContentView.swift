@@ -449,9 +449,6 @@ struct ChatPaneView: View {
                     }
             }
             .frame(maxHeight: .infinity)
-            if let pending = chat.pendingApproval {
-                approvalCard(pending)
-            }
             inputBar
         }
         .padding(12)
@@ -461,6 +458,21 @@ struct ChatPaneView: View {
                 .stroke(isFocused ? AppTheme.focus.opacity(0.65) : .clear,
                         lineWidth: 1.5)
         )
+        // Approval is a modal overlay: no layout shift, no lost input focus.
+        .overlay {
+            if let pending = chat.pendingApproval {
+                ZStack {
+                    Color.black.opacity(0.62)
+                        .ignoresSafeArea()
+                    approvalCard(pending)
+                        .frame(maxWidth: 560)
+                        .padding(28)
+                        .shadow(color: .black.opacity(0.55), radius: 20, y: 8)
+                }
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: chat.pendingApproval != nil)
         .animation(.easeOut(duration: 0.15), value: isFocused)
         .onAppear { chat.setShowToolCalls(toolPrefs.showToolCalls) }
         .onChange(of: toolPrefs.showToolCalls) { _, value in
