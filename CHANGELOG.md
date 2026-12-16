@@ -3,6 +3,18 @@
 All notable changes to BionicMetal are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.38.0 — 2026-12-15
+### Changed
+- Default colour scheme is now amber phosphor (#FFB000) on very dark grey
+  (#0B0B0A), replacing the cyan accents and pure-black surfaces everywhere in
+  the chrome: focus rings, tints, progress spinners, status text, the thinking
+  capsule, the Borg-cat indicator and separators. The transcript panes keep
+  their amber (conversation) and green (activity) phosphor.
+- Selections are shown by highlight instead of marker characters: the active
+  workspace row in Settings is highlighted, the model/project menus use a
+  filled checkmark icon, and the old "  [x]" text markers are gone.
+### Verified
+- Selftest background probe updated from pure-black to dark fraction (0.965).
 ## v0.37.1 — 2026-12-15
 ### Changed
 - Thinking indicators are terse: the top slot shows only a small "thinking"

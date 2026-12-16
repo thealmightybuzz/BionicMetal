@@ -172,7 +172,7 @@ struct RemoteWorkspaceView: View {
         }
         .frame(minWidth: 920, minHeight: 580)
         .background(AppTheme.surface)
-        .tint(.cyan)
+        .tint(AppTheme.accent)
     }
 
     private var header: some View {
@@ -183,7 +183,7 @@ struct RemoteWorkspaceView: View {
                 .font(.system(size: 11, design: .monospaced))
                 .opacity(0.75)
                 .lineLimit(1)
-            if browser.busy { ProgressView().controlSize(.small).tint(.cyan) }
+            if browser.busy { ProgressView().controlSize(.small).tint(AppTheme.accent) }
             Spacer()
             Button { browser.up() } label: { Image(systemName: "arrow.up") }
                 .help("Parent directory")

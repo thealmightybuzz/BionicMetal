@@ -98,10 +98,10 @@ struct ModelServerView: View {
             statusPill
             Spacer()
             if let action = store.action {
-                ProgressView().controlSize(.small).tint(.cyan)
+                ProgressView().controlSize(.small).tint(AppTheme.accent)
                 Text(action)
                     .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.cyan)
+                    .foregroundStyle(AppTheme.accent)
             }
             Button("Done") { dismiss() }
                 .keyboardShortcut(.cancelAction)
@@ -363,7 +363,7 @@ struct ModelServerView: View {
         HStack(spacing: 6) {
             Text(title.uppercased())
                 .font(.system(size: 10, weight: .bold, design: .monospaced))
-                .foregroundStyle(.cyan)
+                .foregroundStyle(AppTheme.accent)
             Text(verbatim: TechnicalFormat.count(count))
                 .font(.system(size: 9, design: .monospaced))
                 .foregroundStyle(.white.opacity(0.45))
@@ -380,7 +380,7 @@ struct ModelServerView: View {
 
     private func loadingRow(_ text: String) -> some View {
         HStack(spacing: 8) {
-            ProgressView().controlSize(.small).tint(.cyan)
+            ProgressView().controlSize(.small).tint(AppTheme.accent)
             Text(text)
                 .font(.system(size: 10, design: .monospaced))
                 .foregroundStyle(.white.opacity(0.6))

@@ -51,7 +51,7 @@ struct ResearchView: View {
         .background(AppTheme.surface)
         .foregroundStyle(.white)
         .preferredColorScheme(.dark)
-        .tint(.cyan)
+        .tint(AppTheme.accent)
         .task {
             if discovery.candidates.isEmpty {
                 await discovery.refresh(baseURL: chat.serverURLString,
@@ -262,7 +262,7 @@ struct ResearchView: View {
                     }
                 }
                 HStack(spacing: 8) {
-                    if discovery.scanning { ProgressView().controlSize(.small).tint(.cyan) }
+                    if discovery.scanning { ProgressView().controlSize(.small).tint(AppTheme.accent) }
                     Text(discovery.status)
                         .font(.system(size: 9, design: .monospaced))
                         .foregroundStyle(.white.opacity(0.55))
@@ -458,7 +458,7 @@ struct ResearchView: View {
                         HStack {
                             Text("Worker \(index + 1)")
                                 .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                .foregroundStyle(.cyan)
+                                .foregroundStyle(AppTheme.accent)
                             Spacer()
                             if plan.subquestions.count > 1 {
                                 Button("Remove") {
@@ -534,7 +534,7 @@ struct ResearchView: View {
         VStack(alignment: .leading, spacing: 8) {
             if store.isActive(task.id) {
                 HStack(spacing: 8) {
-                    ProgressView().controlSize(.small).tint(.cyan)
+                    ProgressView().controlSize(.small).tint(AppTheme.accent)
                     Text(task.phase.label)
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
                 }
@@ -570,7 +570,7 @@ struct ResearchView: View {
                 HStack(alignment: .top, spacing: 8) {
                     Text(source.id)
                         .font(.system(size: 9, weight: .bold, design: .monospaced))
-                        .foregroundStyle(.cyan)
+                        .foregroundStyle(AppTheme.accent)
                         .frame(width: 26, alignment: .leading)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(source.title)
@@ -664,7 +664,7 @@ struct ResearchView: View {
     private func sectionTitle(_ text: String) -> some View {
         Text(text.uppercased())
             .font(.system(size: 10, weight: .bold, design: .monospaced))
-            .foregroundStyle(.cyan)
+            .foregroundStyle(AppTheme.accent)
     }
 
     private func phaseBadge(_ phase: ResearchPhase) -> some View {
@@ -691,7 +691,7 @@ struct ResearchView: View {
 
     private func busyCard(_ text: String) -> some View {
         HStack(spacing: 8) {
-            ProgressView().controlSize(.small).tint(.cyan)
+            ProgressView().controlSize(.small).tint(AppTheme.accent)
             Text(text).font(.system(size: 11, design: .monospaced))
         }
         .padding(12)

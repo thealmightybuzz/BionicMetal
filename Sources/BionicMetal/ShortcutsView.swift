@@ -40,7 +40,7 @@ struct ShortcutsView: View {
                         VStack(alignment: .leading, spacing: 7) {
                             Text(group.0.uppercased())
                                 .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                .foregroundStyle(.cyan)
+                                .foregroundStyle(AppTheme.accent)
                             ForEach(group.1, id: \.0) { shortcut in
                                 HStack(spacing: 12) {
                                     Text(shortcut.0)
@@ -70,6 +70,6 @@ struct ShortcutsView: View {
         .background(AppTheme.surface)
         .foregroundStyle(.white)
         .preferredColorScheme(.dark)
-        .tint(.cyan)
+        .tint(AppTheme.accent)
     }
 }

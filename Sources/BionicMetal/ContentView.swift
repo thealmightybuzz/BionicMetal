@@ -26,7 +26,7 @@ struct MetalView: NSViewRepresentable {
     func makeNSView(context: Context) -> ScrollableMTKView {
         let view = ScrollableMTKView(frame: .zero, device: context.coordinator.renderer?.device)
         view.colorPixelFormat = MetalRenderer.pixelFormat
-        view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        view.clearColor = MTLClearColor(red: 0.043, green: 0.043, blue: 0.039, alpha: 1)
         view.preferredFramesPerSecond = 120
         view.framebufferOnly = true        // drawable is never read back
         view.autoResizeDrawable = true
@@ -157,7 +157,7 @@ struct ContentView: View {
         // Default typeface for the whole window; views that need compact
         // chrome still set their own sizes explicitly.
         .font(.custom(MarkdownRenderer.familyName, size: MarkdownRenderer.baseSize))
-        .tint(.cyan)
+        .tint(AppTheme.accent)
         .sheet(isPresented: $ui.showSettings) { SettingsView(panes: panes) }
         .sheet(isPresented: $ui.showMarkdown) {
             MarkdownViewerView(workspace: panes.primary.workspaceURL)
@@ -293,11 +293,10 @@ struct ContentView: View {
                         Button {
                             panes.changeWorkspaceFolder(project.workingDirectory)
                         } label: {
-                            Label(project.name
-                                  + (project.workingDirectory.standardizedFileURL.path
+                            Label(project.name,
+                                  systemImage: project.workingDirectory.standardizedFileURL.path
                                      == panes.primary.workspaceURL.standardizedFileURL.path
-                                     ? "  [x]" : ""),
-                                  systemImage: "folder")
+                                     ? "checkmark.circle.fill" : "folder")
                         }
                     }
                 }
@@ -413,7 +412,7 @@ struct ContentView: View {
                 Button {
                     panes.switchWorkspace(ws.id)
                 } label: {
-                    Label(ws.name + (ws.id == panes.primary.activeWorkspaceID ? "  [x]" : ""),
+                    Label(ws.name,
                           systemImage: workspaceIcon(ws))
                 }
             }
@@ -666,7 +665,7 @@ struct ChatPaneView: View {
             toolModeMenu
 
             if chat.isStreaming {
-                ProgressView().controlSize(.small).tint(.cyan)
+                ProgressView().controlSize(.small).tint(AppTheme.accent)
             }
             statusBadge
             if activity != .ready && !chat.isStreaming {
@@ -765,7 +764,7 @@ struct ChatPaneView: View {
         .padding(.horizontal, 9)
         .padding(.vertical, 3)
         .background(AppTheme.elevated, in: Capsule())
-        .overlay(Capsule().stroke(Color.cyan.opacity(0.5), lineWidth: 1))
+        .overlay(Capsule().stroke(AppTheme.accent.opacity(0.5), lineWidth: 1))
     }
 
     private func approvalCard(_ pending: ChatModel.PendingApproval) -> some View {
@@ -968,8 +967,10 @@ private struct SettingsView: View {
                 ForEach(chat.workspaces) { ws in
                     HStack(spacing: 8) {
                         Image(systemName: settingsIcon(ws))
+                            .foregroundStyle(ws.id == chat.activeWorkspaceID
+                                             ? AppTheme.accent : .white.opacity(0.7))
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(ws.name + (ws.id == chat.activeWorkspaceID ? "  [x]" : ""))
+                            Text(ws.name)
                                 .font(.system(size: 12, weight: .semibold))
                             Text(ws.subtitle)
                                 .font(.system(size: 10, design: .monospaced))
@@ -1097,7 +1098,7 @@ private struct ThinkingDots: View {
             HStack(spacing: 4) {
                 ForEach(0..<3, id: \.self) { index in
                     Circle()
-                        .fill(Color.cyan)
+                        .fill(AppTheme.accent)
                         .frame(width: 6, height: 6)
                         .opacity(index == phase ? 1.0 : 0.25)
                 }

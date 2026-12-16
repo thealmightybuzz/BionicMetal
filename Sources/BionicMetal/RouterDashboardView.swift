@@ -112,7 +112,7 @@ struct RouterDashboardView: View {
         .background(AppTheme.surface)
         .foregroundStyle(.white)
         .preferredColorScheme(.dark)
-        .tint(.cyan)
+        .tint(AppTheme.accent)
         .task { await model.refresh() }
     }
 
@@ -217,7 +217,7 @@ struct RouterDashboardView: View {
                             .foregroundStyle(.white.opacity(0.55))
                         if let hits = info["cache_hits"] as? Int, hits > 0 {
                             Text("cache \(hits)").font(.system(size: 9, design: .monospaced))
-                                .foregroundStyle(.cyan)
+                                .foregroundStyle(AppTheme.accent)
                         }
                     }
                     .padding(.horizontal, 10).padding(.vertical, 7)
@@ -437,7 +437,7 @@ struct RouterDashboardView: View {
 private extension Text {
     func sectionHeader() -> some View {
         self.font(.system(size: 10, weight: .bold, design: .monospaced))
-            .foregroundStyle(.cyan)
+            .foregroundStyle(AppTheme.accent)
     }
 
     func muted() -> some View {
