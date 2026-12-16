@@ -49,6 +49,14 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     private var backWidth = 0
     /// Offscreen/self-test renders must be synchronous and deterministic.
     var synchronousRaster = false
+
+    /// Viewport-relative layout: the texture holds only the visible window of
+    /// text (plus nothing else), so a flush costs a viewport-sized raster
+    /// instead of the whole transcript. `contentHeightPixels` keeps scroll
+    /// maths honest, `lastRasterKey` skips redundant work.
+    private var viewportHeightPixels = 0
+    private var contentHeightPixels = 0
+    private var lastRasterKey = ""
     private var pendingTranscript: NSAttributedString?
     private var transcriptDirty = true
     private var lastTranscriptHash = ""
@@ -116,6 +124,9 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     func scroll(deltaY: Float) {
         scrollOffset -= deltaY * 2
         stickToBottom = false
+        // The texture holds only the visible window, so a scroll needs a fresh
+        // raster at the new offset (no-op when the window did not move).
+        transcriptDirty = true
     }
 
     /// Jump to the top and stop following new content.
@@ -129,6 +140,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     func scrollToTop() {
         scrollOffset = 0
         stickToBottom = false
+        transcriptDirty = true
     }
 
     private func rebuildTranscriptIfNeeded(force: Bool = false) {
@@ -172,19 +184,23 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         }
 
         let digest = transcriptDigest(attr.string)
-        if digest == lastTranscriptHash, transcriptTexture != nil { return }
-        lastTranscriptHash = digest
+        // Scroll position is part of the key: the texture is a viewport slice,
+        // so moving the view needs a new window rasterised.
+        let offset = Int(max(0, scrollOffset).rounded())
+        let key = "\(digest)|\(layoutWidthPixels)|\(Int(layoutScale * 100))|\(viewportHeightPixels)|\(offset)"
+        if key == lastRasterKey, transcriptTexture != nil { return }
+        lastRasterKey = key
         if synchronousRaster {
             transcriptTexture = renderTranscriptTexture(attr)
             return
         }
-        requestRaster(attr)
+        requestRaster(attr, offsetPixels: offset)
     }
 
     /// Queues a background rasterisation. The previous texture keeps drawing
     /// meanwhile, so a slow raster can never block a frame; results that were
     /// superseded while in flight are dropped.
-    private func requestRaster(_ attr: NSAttributedString) {
+    private func requestRaster(_ attr: NSAttributedString, offsetPixels: Int) {
         rasterGeneration += 1
         let generation = rasterGeneration
         let snapshot = NSAttributedString(attributedString: attr)
@@ -193,7 +209,9 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         rasterInFlight = true
         rasterQueue.async { [weak self] in
             guard let self else { return }
-            let result = self.rasterize(snapshot, width: width, scale: scale)
+            let result = self.rasterize(snapshot, width: width, scale: scale,
+                                        offsetPixels: offsetPixels,
+                                        viewportPixels: self.viewportHeightPixels)
             DispatchQueue.main.async {
                 guard generation == self.rasterGeneration else { return }
                 self.rasterInFlight = false
@@ -222,72 +240,88 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     /// the raster queue. Touches only queue-confined state plus the MTLDevice,
     /// which is thread-safe; the result is published on the main thread by the
     /// caller, so nothing half-drawn is ever sampled.
-    private func rasterize(_ attr: NSAttributedString, width: Int,
-                           scale: CGFloat) -> (MTLTexture, Int, Int)? {
-        let widthPoints = CGFloat(width) / scale
+    /// Viewport rasterisation. Lays out the transcript to learn its height,
+    /// then creates a CoreText frame whose path covers only the visible window
+    /// and translates the context so that window lands in the texture. Only the
+    /// visible lines are ever drawn or uploaded.
+    private func rasterize(_ attr: NSAttributedString, width: Int, scale: CGFloat,
+                           offsetPixels: Int,
+                           viewportPixels: Int) -> (MTLTexture, Int, Int)? {
         let inset = Self.transcriptInset
+        let widthPoints = CGFloat(width) / scale
         let framesetter = CTFramesetterCreateWithAttributedString(attr)
-        var fitRange = CFRange()
-        let constraint = CGSize(width: widthPoints - inset * 2,
-                                height: CGFloat(Self.transcriptMaxHeight) - inset * 2)
+
+        // Full-content height (points). One layout pass; the same information
+        // the old code needed to size its whole-transcript texture.
+        var fit = CFRange()
+        let probe = CGSize(width: widthPoints - inset * 2,
+                           height: CGFloat(Self.transcriptMaxHeight))
         let suggested = CTFramesetterSuggestFrameSizeWithConstraints(
-            framesetter, CFRange(location: 0, length: 0), nil, constraint, &fitRange)
-        if fitRange.length > 0 && fitRange.length < attr.length {
-            // Overflow: keep the newest lines (same contract as the sync path).
-            let start = max(0, attr.length - fitRange.length)
-            let tail = NSMutableAttributedString(string: TranscriptBuilder.trimMarker,
-                                                 attributes: attr.length > start
-                                                    ? attr.attributes(at: start, effectiveRange: nil)
-                                                    : nil)
-            tail.append(attr.attributedSubstring(
-                from: NSRange(location: start, length: attr.length - start)))
-            return rasterize(tail, width: width, scale: scale)
-        }
-        let height = max(64, min(Self.transcriptMaxHeight,
-                                 Int(ceil((suggested.height + inset * 2) * scale))))
+            framesetter, CFRange(location: 0, length: 0), nil, probe, &fit)
+        let contentPoints = suggested.height + inset * 2
+        let contentPixels = max(64, Int(ceil(contentPoints * scale)))
+        contentHeightPixels = contentPixels
+
+        // Texture covers the viewport (or the whole content when it is short).
+        let viewport = max(64, viewportPixels)
+        let slicePixels = min(contentPixels, viewport)
+        let maxOffset = max(0, contentPixels - slicePixels)
+        let offset = min(max(0, offsetPixels), maxOffset)
 
         let ctx: CGContext
-        if let cached = rasterContext, rasterContextHeight == height,
+        if let cached = rasterContext, rasterContextHeight == slicePixels,
            rasterContextWidth == width {
             ctx = cached
-            ctx.clear(CGRect(x: 0, y: 0, width: width, height: height))
+            ctx.clear(CGRect(x: 0, y: 0, width: width, height: slicePixels))
         } else {
             guard let created = CGContext(
-                data: nil, width: width, height: height,
+                data: nil, width: width, height: slicePixels,
                 bitsPerComponent: 8, bytesPerRow: width * 4,
                 space: CGColorSpaceCreateDeviceRGB(),
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
             ) else { return nil }
             ctx = created
             rasterContext = created
-            rasterContextHeight = height
+            rasterContextHeight = slicePixels
             rasterContextWidth = width
-            ctx.clear(CGRect(x: 0, y: 0, width: width, height: height))
-            ctx.textMatrix = .identity
-            ctx.translateBy(x: 0, y: CGFloat(height))
-            ctx.scaleBy(x: scale, y: -scale)
+            ctx.clear(CGRect(x: 0, y: 0, width: width, height: slicePixels))
         }
 
-        let heightPoints = CGFloat(height) / scale
-        let path = CGPath(rect: CGRect(x: inset, y: inset,
-                                       width: widthPoints - inset * 2,
-                                       height: heightPoints - inset * 2),
-                          transform: nil)
-        CTFrameDraw(CTFramesetterCreateFrame(framesetter,
-                                             CFRange(location: 0, length: 0),
-                                             path, nil), ctx)
-        guard let data = ctx.data else { return nil }
+        // Path coordinates are bottom-up: the window starts `offset` from the
+        // top of the content and is `slicePixels` tall.
+        let offsetPoints = CGFloat(offset) / scale
+        let slicePoints = CGFloat(slicePixels) / scale
+        let windowTop = contentPoints - inset - offsetPoints
+        let windowBottom = max(inset, windowTop - slicePoints)
+        let pathRect = CGRect(x: inset, y: windowBottom,
+                              width: max(1, widthPoints - inset * 2),
+                              height: max(1, windowTop - windowBottom))
 
+        ctx.saveGState()
+        ctx.textMatrix = .identity
+        ctx.translateBy(x: 0, y: CGFloat(slicePixels))
+        ctx.scaleBy(x: scale, y: -scale)          // draw in points, 1:1
+        ctx.translateBy(x: 0, y: -windowBottom)   // put the window at the origin
+
+        let path = CGPath(rect: pathRect, transform: nil)
+        let frame = CTFramesetterCreateFrame(
+            framesetter, CFRange(location: 0, length: 0), path, nil)
+        CTFrameDraw(frame, ctx)
+        ctx.restoreGState()
+
+        guard let data = ctx.data else { return nil }
         let desc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .rgba8Unorm, width: width, height: height, mipmapped: false)
+            pixelFormat: .rgba8Unorm, width: width, height: slicePixels,
+            mipmapped: false)
         desc.usage = [.shaderRead]
         desc.storageMode = device.hasUnifiedMemory ? .shared : .managed
         guard let tex = device.makeTexture(descriptor: desc) else { return nil }
-        tex.replace(region: MTLRegionMake2D(0, 0, width, height),
+        tex.replace(region: MTLRegionMake2D(0, 0, width, slicePixels),
                     mipmapLevel: 0, withBytes: data, bytesPerRow: width * 4)
-        return (tex, width, height)
+        return (tex, width, slicePixels)
     }
 
+    // Queue-confined bitmap context cache for the windowed raster.
     private var rasterContext: CGContext?
     private var rasterContextWidth = 0
     private var rasterContextHeight = 0
@@ -378,6 +412,9 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     private func encodeScene(into cb: MTLCommandBuffer,
                              pass: MTLRenderPassDescriptor,
                              forceRebuild: Bool = false) {
+        if let target = pass.colorAttachments[0].texture {
+            viewportHeightPixels = target.height
+        }
         rebuildTranscriptIfNeeded(force: forceRebuild)
         guard let enc = cb.makeRenderCommandEncoder(descriptor: pass) else { return }
         // Solid black background: the render pass clear color is black and no
@@ -389,18 +426,18 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             // 1:1 pixel mapping: the texture is laid out at this exact width, so
             // the pane width only changes the visible terminal area.
             let contentW = min(Float(tex.width), vw)
-            let contentH = Float(tex.height)
-            let maxOff = max(0, contentH - vh)
-            scrollOffset = min(max(0, scrollOffset), maxOff)
+            let maxOff = max(0, contentHeightPixels - Int(vh))
+            scrollOffset = min(max(0, scrollOffset), Float(maxOff))
             if stickToBottom {
-                scrollOffset = maxOff        // follow streaming output
-            } else if scrollOffset >= maxOff - 1 {
-                stickToBottom = true         // re-stick when user returns to bottom
+                scrollOffset = Float(maxOff)   // follow streaming output
+            } else if scrollOffset >= Float(maxOff) - 1 {
+                stickToBottom = true           // re-stick on return to bottom
             }
-            // Transcripts read top-down: short content sits at the top rather
-            // than floating in the vertical centre.
-            let topPixels: Float = contentH <= vh ? 0 : -scrollOffset
-            let bottomPixels = topPixels + contentH
+            // The texture already represents the visible window, so it is drawn
+            // 1:1 at the top of the pane; short transcripts simply occupy fewer
+            // pixels and stay top-anchored.
+            let topPixels: Float = 0
+            let bottomPixels = Float(tex.height)
             let left: Float = -1
             let right = -1 + 2 * contentW / vw
             let top = 1 - 2 * topPixels / vh
