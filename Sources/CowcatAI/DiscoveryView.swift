@@ -88,9 +88,9 @@ struct DiscoverySection: View {
                 ForEach(rows) { endpoint in
                     HStack(spacing: 8) {
                         VStack(alignment: .leading, spacing: 1) {
-                            Text("\(ModelEndpointDiscovery.kindLabel(port: endpoint.port)) · \(endpoint.host):\(endpoint.port)")
+                            Text(verbatim: "\(ModelEndpointDiscovery.kindLabel(port: endpoint.port)) · \(endpoint.host):\(TechnicalFormat.port(endpoint.port))")
                                 .font(AppTheme.Text.body)
-                            Text("\(endpoint.modelIDs.count) model\(endpoint.modelIDs.count == 1 ? "" : "s")")
+                            Text(verbatim: "\(TechnicalFormat.count(endpoint.modelIDs.count)) model\(endpoint.modelIDs.count == 1 ? "" : "s")")
                                 .font(AppTheme.Text.label)
                                 .foregroundStyle(.secondary)
                         }

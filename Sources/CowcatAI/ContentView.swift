@@ -587,7 +587,7 @@ struct ChatPaneView: View {
                 Button("\(value) pt") { size.wrappedValue = CGFloat(value) }
             }
         } label: {
-            Text("\(side) \(Int(size.wrappedValue))")
+            Text(verbatim: "\(side) \(Int(size.wrappedValue))")
                 .font(AppTheme.Text.label)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
@@ -1012,7 +1012,7 @@ private struct SettingsView: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("Always-allowed tools").font(.subheadline).bold()
-                    Text("\(toolPrefs.alwaysAllowed.count)")
+                    Text(verbatim: TechnicalFormat.count(toolPrefs.alwaysAllowed.count))
                         .font(.caption).opacity(0.6)
                     Spacer()
                 }
