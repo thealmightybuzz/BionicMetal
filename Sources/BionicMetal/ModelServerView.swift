@@ -10,6 +10,28 @@ struct ModelServerView: View {
     @ObservedObject var store: LMSServerStore
     @Environment(\.dismiss) private var dismiss
     @StateObject private var filter = ModelServerFilter()
+    @State private var loadContext = ""
+    @State private var loadGPU = "auto"     // auto | max | off | 0-1 ratio
+    @State private var loadTTL = ""
+
+    /// Per-load model settings from the options row, mapped to lms flags.
+    private var loadOptions: LMSLoadOptions {
+        var options = LMSLoadOptions()
+        if let context = Int(loadContext.trimmingCharacters(in: .whitespaces)), context > 0 {
+            options.contextLength = context
+        }
+        if loadGPU != "auto" { options.gpu = loadGPU }
+        if let ttl = Int(loadTTL.trimmingCharacters(in: .whitespaces)), ttl > 0 {
+            options.ttl = ttl
+        }
+        return options
+    }
+
+    private var preferredDeviceName: String {
+        guard let id = store.preferredDevice else { return "unset" }
+        if id == store.sources.localDeviceIdentifier { return "This Mac" }
+        return store.sources.deviceNames[id] ?? String(id.prefix(8))
+    }
 
     private var filteredModels: [LMSModelInfo] {
         let term = filter.query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -164,7 +186,7 @@ struct ModelServerView: View {
                         }
                         Spacer()
                         originBadge(origin)
-                        if origin.canManageLocally {
+                        if origin.canManage {
                             Button("Unload") {
                                 mutate { await store.unload(model) }
                             }
@@ -198,6 +220,33 @@ struct ModelServerView: View {
                 .padding(.horizontal, 8).padding(.vertical, 5)
                 .background(.white.opacity(0.07), in: Capsule())
             }
+            // Per-load model settings (lms load flags). Apply to This Mac and
+            // LM Link loads alike; empty fields mean "LM Studio default".
+            HStack(spacing: 8) {
+                Text("LOAD OPTIONS")
+                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.45))
+                TextField("context tokens", text: $loadContext)
+                    .textFieldStyle(.plain)
+                    .frame(width: 110)
+                    .padding(.horizontal, 7).padding(.vertical, 4)
+                    .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
+                Picker("", selection: $loadGPU) {
+                    Text("GPU auto").tag("auto")
+                    Text("GPU max").tag("max")
+                    Text("GPU off").tag("off")
+                    Text("GPU 50%").tag("0.5")
+                }
+                .labelsHidden()
+                .frame(width: 100)
+                TextField("ttl seconds", text: $loadTTL)
+                    .textFieldStyle(.plain)
+                    .frame(width: 100)
+                    .padding(.horizontal, 7).padding(.vertical, 4)
+                    .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
+                Spacer()
+            }
+            .font(.system(size: 10, design: .monospaced))
             if !store.hasLoadedInventory && store.isRefreshing {
                 loadingRow("Reading downloaded models…")
             } else if filteredModels.isEmpty {
@@ -218,11 +267,14 @@ struct ModelServerView: View {
                         }
                         Spacer()
                         originBadge(origin)
-                        if origin.canManageLocally {
+                        if origin.canManage {
                             Button(isLoaded(model) ? "Loaded" : "Load") {
-                                mutate { await store.load(model) }
+                                mutate { await store.load(model, options: loadOptions) }
                             }
                             .disabled(store.isBusy || isLoaded(model))
+                            .help(origin.isLink
+                                  ? "Loads on \(origin.label) via the preferred-device resolution"
+                                  : "Loads on this Mac")
                         } else {
                             Text("Remote · read-only")
                                 .font(.system(size: 9, design: .monospaced))
@@ -279,8 +331,25 @@ struct ModelServerView: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer()
-            Text("Local actions only")
-                .foregroundStyle(.cyan.opacity(0.8))
+            Menu {
+                if let local = store.sources.localDeviceIdentifier {
+                    Button("This Mac") { mutate { await store.setPreferredDevice(local) } }
+                }
+                ForEach(store.sources.deviceNames.sorted { $0.value < $1.value },
+                        id: \.key) { entry in
+                    Button(entry.value) {
+                        mutate { await store.setPreferredDevice(entry.key) }
+                    }
+                }
+            } label: {
+                Text("Resolve: \(preferredDeviceName)")
+                    .foregroundStyle(.cyan.opacity(0.8))
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Preferred LM Link device for model resolution (lms link set-preferred-device)")
+            Text("· downloads/deletes run in LM Studio on the device")
+                .foregroundStyle(.white.opacity(0.45))
         }
         .font(.system(size: 9, design: .monospaced))
         .padding(.horizontal, 16).padding(.vertical, 8)
