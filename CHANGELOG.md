@@ -3,6 +3,16 @@
 All notable changes to BionicMetal are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.35.0 — 2026-12-15
+### Added
+- Drag and drop files onto the prompt: dropped paths are inserted (quoted when
+  needed) so the agent can read them - a request from the Bionic launch thread.
+- Context estimate in the input bar ("ctx 3.4k"), showing the approximate
+  prompt size of the next request using the existing tokenizer.
+- docs/ROADMAP.md now lists every capability requested in public discussion
+  that is still missing (local web search, Telegram/Discord bridge, phone
+  companion, scheduled jobs) and the ones deliberately not planned.
+
 ## v0.34.1 — 2026-12-15
 ### Added
 - Release gate: scripts/release_check.sh (also a CI step) fails a release when
