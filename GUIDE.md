@@ -2,8 +2,8 @@
 
 | | |
 | --- | --- |
-| App version | 0.47.6 (dispatcher 0.6.9) |
-| Guide revision | 22 |
+| App version | 0.47.7 (dispatcher 0.6.10) |
+| Guide revision | 23 |
 | Updated | 2026-12-16 |
 
 ## Welcome
@@ -285,3 +285,4 @@ agent produced without leaving cowcat.ai.
 | 20 | 0.47.4 | 2026-12-16 | Wake local models switch: server start + JIT-ready models before dispatch. |
 | 21 | 0.47.5 | 2026-12-16 | New amber cat app icon. |
 | 22 | 0.47.6 | 2026-12-16 | Dispatcher 0.6.9: local and LM Link models indexed automatically. |
+| 23 | 0.47.7 | 2026-12-16 | Readable registry errors; scrollable thinking pane; tighter chrome; self-explaining errors; compact dispatcher protocol (−40 tokens/request). |

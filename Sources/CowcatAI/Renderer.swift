@@ -129,6 +129,21 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         transcriptDirty = true
     }
 
+    /// Page through the transcript (PageUp/PageDown). Units are pixels, the
+    /// same space the draw-time clamp uses.
+    func scrollPage(up: Bool) {
+        let page = Float(max(1, viewportHeightPixels)) * 0.9
+        scrollOffset += up ? -page : page
+        stickToBottom = false
+        transcriptDirty = true
+    }
+
+    /// Follow streaming output again.
+    func scrollToBottom() {
+        stickToBottom = true
+        transcriptDirty = true
+    }
+
     /// Jump to the top and stop following new content.
     /// Forces the transcript to be re-laid out at the next drawable size.
     func invalidateLayout() {

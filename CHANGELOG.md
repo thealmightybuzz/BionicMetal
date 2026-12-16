@@ -4,6 +4,41 @@ All notable changes to cowcat.ai are documented here. Releases before
 v0.40.0 shipped as "BionicMetal"; entries below use the current name.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.47.7 — 2026-12-16
+### Fixed
+- **Dispatcher registry reads fail with a precise message.** A missing or
+  corrupt registry now reports the exact path and reason (dispatcher 0.6.10),
+  and the local-inventory overlay is guarded: entries are never duplicated, a
+  non-dict local provider is ignored, and overlay models already present by
+  `api_model` are not listed twice.
+- **The thinking pane can scroll.** Scroll events are handled for both
+  precise and line-based wheels, and each pane takes keyboard focus on click
+  so PageUp/PageDown/Home/End scroll it (conversation, protocol trace and
+  thinking panes).
+- **Less dead space at the top of windows.** Chat panes and sheets (settings,
+  skills, router dashboard, setup) use tighter top padding, and the main
+  window shows a small **thinking** indicator while a reply streams.
+- **Errors are self-explaining.** Dispatcher failures carry the error kind,
+  code, detail and a concrete hint (e.g. paid models off, provider
+  unreachable); the Router Dashboard warnings are selectable and have a
+  tooltip.
+- **Dispatched models are told how to use the dispatcher.** In Dispatch mode
+  the broker tools now appear even when the workspace is chat-only (remote
+  endpoints), with a compact instruction; the previous gate silently kept
+  dispatcher tools off for any non-localfolder workspace.
+
+### Changed
+- **Everything between you and the dispatcher costs fewer tokens.** The
+  capability manifest the model sees every request dropped from ~4.8 KB to
+  ~680 B (protocol only, no per-model catalog); tool descriptions were
+  trimmed; interaction replies cap at 400/200 chars by default (up to 8000 on
+  request).
+
+### Verified
+- 3 new dispatcher tests (manifest budget, missing-registry path, overlay
+  dedupe) and 3 app checks (dispatcher tools are broker-only, hint is compact,
+  hint names the interact tool); 103 dispatcher tests + full app sweep green.
+
 ## v0.47.6 — 2026-12-16
 ### Added
 - **Local and LM Link models are indexed automatically.** Dispatcher **0.6.9**

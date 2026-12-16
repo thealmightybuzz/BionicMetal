@@ -32,15 +32,9 @@ enum DispatcherTools {
         [
             spec("dispatcher_interact",
                  """
-                 Hand a task to the dispatcher, which selects a model (Gemini, \
-                 LM Studio cloud, or an on-device model) and runs it on its \
-                 background queue. Returns an interaction id immediately instead \
-                 of the answer, so you can keep working and collect the result \
-                 later with dispatcher_result or dispatcher_updates. Use this for \
-                 work that can proceed in parallel: a second opinion, a review, \
-                 a long research pass, or a subtask you do not need right now. \
-                 The response names the chosen model and the reason ('why'): \
-                 always tell the user which model got the job and why.
+                 Hand work to the dispatcher (it picks the model and queues it). \
+                 Returns ids immediately; collect later with dispatcher_result. \
+                 Use for parallel or independent subtasks.
                  """,
                  ["tasks": ["type": "array", "items": ["type": "string"],
                             "description": "Batch form: up to 8 self-contained subtask prompts submitted in one call; returns their ids. Prefer this over several single submits."],
@@ -68,10 +62,8 @@ enum DispatcherTools {
                  ["task"]),
             spec("dispatcher_updates",
                  """
-                 Progress events for a dispatched job (queued, running, \
-                 succeeded, failed, cancelled) with timestamps and errors. Set \
-                 wait_seconds to block briefly for the next event instead of \
-                 polling in a tight loop.
+                 Progress events for one job; wait_seconds blocks briefly for the \
+                 next event.
                  """,
                  ["id": ["type": "string", "description": "Interaction id from dispatcher_interact."],
                   "since": ["type": "integer", "description": "Index of the first event to return. Default 0."],
@@ -80,54 +72,41 @@ enum DispatcherTools {
                  ["id"]),
             spec("dispatcher_result",
                  """
-                 State and returned data for a dispatched job. With \
-                 timeout_seconds at 0 it reports the current state immediately; \
-                 above 0 it waits up to that long for the job to finish. A \
-                 succeeded job includes the model's reply; a failed job includes \
-                 the error reason. Batch form: pass ids to poll several jobs in \
-                 one call; finished jobs are omitted unless include_done is set.
+                 Job state and reply. ids[] polls several; timeout_seconds waits \
+                 for completion; finished jobs are omitted unless include_done.
                  """,
                  ["ids": ["type": "array", "items": ["type": "string"],
                           "description": "Batch form: poll several ids in one call."],
                   "include_done": ["type": "boolean",
                                    "description": "Include finished jobs in a batch poll. Default false."],
                   "max_chars": ["type": "integer",
-                                "description": "Reply cap in characters. Default 800 (batch 400)."],
+                                "description": "Reply cap in characters. Default 400 (batch 200)."],
                   "id": ["type": "string"],
                   "timeout_seconds": ["type": "number",
                                       "description": "Wait up to this long (0-600) for completion. Default 0."]],
                  []),
             spec("dispatcher_jobs",
                  """
-                 List this workspace's dispatched jobs with their state, newest \
-                 first. Use it to recover ids you stopped tracking or to see what \
-                 is still running.
+                 This workspace's dispatched jobs, newest first.
                  """,
                  ["limit": ["type": "integer", "description": "Maximum jobs to return. Default 20."]],
                  []),
             spec("dispatcher_inbox",
                  """
-                 Completion notifications that arrived since you last checked: \
-                 which jobs finished, whether they succeeded, and why they failed. \
-                 Marks them read unless mark_read is false. Call this when you \
-                 resume work to learn what the dispatcher finished for you.
+                 Completions since you last checked; marks them read.
                  """,
                  ["mark_read": ["type": "boolean", "description": "Clear the notification list. Default true."]],
                  []),
             spec("dispatcher_cancel",
                  """
-                 Cancel a queued or running job so its slot and quota are released.
+                 Cancel a job and release its slot.
                  """,
                  ["id": ["type": "string"]],
                  ["id"]),
             spec("dispatcher_refresh_registry",
                  """
-                 Check the live model catalog and reconcile the dispatcher's \
-                 registry: adds newly available models, retires models the API \
-                 no longer serves, and can ask a working free model to classify \
-                 new entries. Call it only when the user asks to refresh, \
-                 update, or check which models are available - occasionally, \
-                 not on every turn. Returns the names of added and removed \
+                 Reconcile the model catalog (only when the user asks). Returns \
+                 added and removed \
                  models plus counts; relay the summary briefly.
                  """,
                  ["probe": ["type": "boolean",
@@ -212,7 +191,7 @@ enum DispatcherTools {
                 // does not re-pay for state it already knows.
                 if let ids = args["ids"] as? [String], !ids.isEmpty {
                     let includeDone = args["include_done"] as? Bool ?? false
-                    let cap = min(max(int(args["max_chars"]) ?? 400, 120), 8000)
+                    let cap = min(max(int(args["max_chars"]) ?? 200, 120), 8000)
                     var lines: [String] = []
                     for id in ids.prefix(16) {
                         guard let job = try? await router.queueGet(id: id) else {
@@ -241,7 +220,7 @@ enum DispatcherTools {
                 // Token-conservative by default: replies are truncated to
                 // max_chars (800) with an explicit marker; ask for more only
                 // when the job actually needs it.
-                let cap = min(max(int(args["max_chars"]) ?? 800, 120), 8000)
+                let cap = min(max(int(args["max_chars"]) ?? 400, 120), 8000)
                 return .ok(jsonText(truncate(condense(job), cap: cap)))
 
             case "dispatcher_jobs":
@@ -319,11 +298,10 @@ enum DispatcherTools {
     /// One-line hint appended to the capability prompt so a routed model knows
     /// the broker is available natively rather than through a shell.
     static let usageHint = """
-    Dispatch mode. You own the plan; other models run subtasks. Submit with \
-    dispatcher_interact tasks[] (<=8 self-contained prompts, task lines <=40 \
-    tokens), keep working, then poll dispatcher_result ids[] (finished jobs are \
-    omitted). Replies cap at 800 chars. Never restate context a subtask can \
-    read from a file; the dispatcher never routes work back to you.
+    Dispatch mode: split parallel or independent work with dispatcher_interact \
+    tasks[] (<=8 self-contained prompts), keep working, then dispatcher_result \
+    ids[]. Replies cap at 400 chars; never restate context a subtask can read \
+    from a file. The dispatcher never routes work back to you.
     """
 
     // MARK: - Helpers
@@ -381,9 +359,20 @@ enum DispatcherTools {
 
     private static func failureText(_ error: Error) -> String {
         if let failure = error as? RouterClient.Failure {
-            return "dispatcher \(failure.kind): \(failure.detail)"
+            let hint: String
+            switch failure.kind {
+            case "registry": hint = "The dispatcher's registry is missing or corrupt; reinstall cowcat.ai."
+            case "unknown_model": hint = "That model is not in the dispatcher registry; pick another or ask it to refresh."
+            case "paid_disabled": hint = "Paid models are off; enable them in the Router Dashboard."
+            case "network": hint = "The provider could not be reached; check the server or network."
+            case "timeout": hint = "The provider did not answer in time; retry or pick another model."
+            default: hint = "Check the Router Dashboard for details."
+            }
+            return "Dispatcher error (\(failure.kind), code \(failure.code)): "
+                + "\(failure.detail). \(hint)"
         }
-        return "dispatcher failed: \(error.localizedDescription)"
+        return "Dispatcher failed: \(error.localizedDescription). "
+            + "Check the Router Dashboard for details."
     }
 
     /// Keep the model's context small: a full job record carries paths,

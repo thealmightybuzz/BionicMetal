@@ -981,8 +981,13 @@ final class ChatModel: ObservableObject {
                                     + "\nCurrently routed to: \(effectiveModelId)")
                 }
             }
-            if toolsEnabled, RouterControlSettings.shared.enabled,
-               DispatcherTools.isAvailable {
+            // Dispatcher tools are broker calls: they do not touch the
+            // workspace, so they work in every workspace kind (including
+            // chat-only remote endpoints). Only LM Studio models can call
+            // tools on this path.
+            let dispatcherActive = RouterControlSettings.shared.enabled
+                && DispatcherTools.isAvailable
+            if dispatcherActive, provider == .lmstudio {
                 // Deliver completions the model would otherwise have to
                 // remember to poll for, then tell it how to use the broker.
                 if let pending = await DispatcherTools.pendingNotifications() {
@@ -996,12 +1001,13 @@ final class ChatModel: ObservableObject {
             let stream: AsyncThrowingStream<StreamEvent, Error>
             switch provider {
             case .lmstudio:
+                let toolSpecs: [[String: Any]]? = (toolsEnabled ||
+                    (dispatcherActive && provider == .lmstudio))
+                    ? ToolRegistry.specs(includeWorkspace: toolsEnabled,
+                                         includeDispatcher: dispatcherActive)
+                    : nil
                 stream = client.streamChat(model: modelName, messages: history,
-                                           tools: toolsEnabled
-                    ? ToolRegistry.specs(includeDispatcher:
-                        RouterControlSettings.shared.enabled
-                            && DispatcherTools.isAvailable)
-                    : nil,
+                                           tools: toolSpecs,
                                            reasoning: reasoning)
             case .gemini:
                 stream = client.streamGemini(model: modelName, messages: history)

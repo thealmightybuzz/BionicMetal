@@ -104,7 +104,9 @@ struct RouterDashboardView: View {
                         costSection
                         privacyNote
                     }
-                    .padding(18)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    .padding(.bottom, 14)
                 }
             }
         }
@@ -442,6 +444,8 @@ struct RouterDashboardView: View {
             .font(AppTheme.Text.label)
             .foregroundStyle(.orange)
             .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+            .help(text)
     }
 
     private func percentColor(_ percent: Int) -> Color {
