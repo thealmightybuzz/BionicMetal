@@ -24,6 +24,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 import random
 import secrets
@@ -283,7 +284,7 @@ def load_registry_strict():
         fail(EXIT_POLICY, "registry", "registry.json unreadable/corrupt (%s); refusing to admit calls" % e)
     if not isinstance(reg, dict):
         fail(EXIT_POLICY, "registry", "registry.json has wrong root type; refusing to admit calls")
-    return reg
+    return registry_with_local(reg)
 
 
 def load_device_policy():
@@ -336,6 +337,144 @@ def model_excluded(m, rules):
         if pat and (pat in device or pat in ident):
             return True
     return False
+
+
+# ---------- local inventory overlay ----------
+# `lms ls` / `lms link status` are the truth for what can run on this Mac and
+# its LM Link peers. Synced entries live in the dispatcher state directory and
+# are merged into registry reads: the registry inside a signed app bundle must
+# never be rewritten.
+LOCAL_INVENTORY_PATH = os.path.join(STATE_DIR, "local_inventory.json")
+_LOCAL_SYNC_AT = {"at": 0.0}
+
+
+def _run_lms_json(args, environment=None, timeout=15):
+    lms = _lms_path(environment or os.environ)
+    if not lms:
+        return None
+    try:
+        proc = subprocess.run(
+            [lms] + args, capture_output=True, text=True, timeout=timeout,
+            env=dict(os.environ, **(environment or {})))
+        if proc.returncode != 0:
+            return None
+        return json.loads(proc.stdout)
+    except Exception:  # noqa: BLE001 - inventory is best-effort
+        return None
+
+
+def _device_names(link_status):
+    names = {}
+    if not isinstance(link_status, dict):
+        return names
+    for peer in link_status.get("peers") or []:
+        if isinstance(peer, dict) and peer.get("deviceIdentifier"):
+            names[peer["deviceIdentifier"]] = peer.get("deviceName") or "linked device"
+    return names
+
+
+def _params_billions(text):
+    match = re.match(r"\s*([0-9]+(?:\.[0-9]+)?)\s*[bB]", str(text or ""))
+    return float(match.group(1)) if match else None
+
+
+def local_inventory_entries(rows, device_names, rules):
+    """Registry-shaped entries for every runnable model `lms ls` reports."""
+    entries = []
+    for row in rows or []:
+        if not isinstance(row, dict) or row.get("type", "llm") != "llm":
+            continue
+        key = row.get("modelKey") or ""
+        if not key:
+            continue
+        device = row.get("deviceIdentifier")
+        ident = ("local:%s:%s" % (device, key)) if device else ("local:%s" % key)
+        entry = {
+            "id": ident,
+            "tier": "free",
+            "family": "lmstudio-local",
+            "context": int(row.get("maxContextLength") or 32768),
+            "capabilities": {
+                "text": True,
+                "vision": bool(row.get("vision")),
+                "tools": bool(row.get("trainedForToolUse")),
+                "json": False,
+                "stream": True,
+            },
+            "speed": "fast",
+            "strengths": ["chat", "code", "reasoning", "private"],
+            "privacy": "remote" if device else "local",
+            "max_concurrency": 1,
+            "api_model": key,
+            "path": row.get("path") or "",
+        }
+        if device:
+            entry["device"] = device_names.get(device, "linked device")
+        billions = _params_billions(row.get("paramsString"))
+        if billions is not None and billions < 8:
+            entry["capability_class"] = "lite"
+        elif billions is not None and billions >= 30:
+            entry["capability_class"] = "strong"
+        else:
+            entry["capability_class"] = "standard"
+        if model_excluded(entry, rules):
+            continue
+        entries.append(entry)
+    return sorted(entries, key=lambda e: e["id"])
+
+
+def _inventory_hash(entries):
+    payload = json.dumps([(e["id"], e.get("api_model")) for e in entries],
+                         sort_keys=True)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def sync_local_inventory(force=False, environment=None):
+    """Refresh the overlay from `lms ls` + `lms link status`. Never raises."""
+    env = environment or os.environ
+    now = time.time()
+    if not force and _LOCAL_SYNC_AT["at"] and now - _LOCAL_SYNC_AT["at"] < 30:
+        return {"changed": False, "skipped": True}
+    _LOCAL_SYNC_AT["at"] = now
+    rows = _run_lms_json(["ls", "--json"], env)
+    if rows is None:
+        return {"changed": False, "available": False}
+    link = _run_lms_json(["link", "status", "--json"], env) or {}
+    rules = load_device_policy().get("excluded_devices") or []
+    entries = local_inventory_entries(rows, _device_names(link), rules)
+    previous = load_json(LOCAL_INVENTORY_PATH, {})
+    old_ids = {e.get("id") for e in previous.get("entries") or []}
+    new_ids = {e["id"] for e in entries}
+    retired = sorted(old_ids - new_ids)
+    new_hash = _inventory_hash(entries)
+    changed = new_hash != previous.get("hash") or bool(retired)
+    if changed:
+        save_json(LOCAL_INVENTORY_PATH, {
+            "schema": 1, "generated": now_iso(), "hash": new_hash,
+            "entries": entries, "retired": retired,
+        })
+    return {"changed": bool(changed), "count": len(entries), "retired": retired}
+
+
+def local_inventory_overlay():
+    data = load_json(LOCAL_INVENTORY_PATH, {})
+    entries = data.get("entries")
+    return entries if isinstance(entries, list) else []
+
+
+def registry_with_local(reg):
+    """Merge synced local/LM Link models into any registry read."""
+    overlay = local_inventory_overlay()
+    if not overlay:
+        return reg
+    provider = reg.setdefault("lmstudio-local", {})
+    models = provider.setdefault("models", [])
+    have = {m.get("id") for m in models if isinstance(m, dict)}
+    for entry in overlay:
+        if isinstance(entry, dict) and entry.get("id") not in have:
+            models.append(entry)
+            have.add(entry.get("id"))
+    return reg
 
 
 def _keychain_api_key():
@@ -954,7 +1093,11 @@ def request_cache_key(model, prompt, system, max_out, thinking):
 # ---------- commands: registry views ----------
 
 def cmd_list(args):
-    reg = load_json(REGISTRY_PATH, {})
+    try:
+        sync_local_inventory()
+    except Exception:  # noqa: BLE001 - listing must still work
+        pass
+    reg = registry_with_local(load_json(REGISTRY_PATH, {}))
     state = load_state()
     rt = load_runtime()
     blacklisted = {b.get("model") for b in rt.get("blacklist", [])}
@@ -2692,6 +2835,10 @@ def cmd_dispatch(args):
     # Local and LM Link models must be visible (and JIT-loadable) before any
     # routing decision is made. Best-effort: a dead server never blocks this.
     local_wake = wake_local()
+    try:
+        sync_local_inventory()
+    except Exception:  # noqa: BLE001 - routing must still work
+        pass
     reg = load_registry_strict()
     state = load_state()
     rt = load_runtime()
@@ -3768,6 +3915,19 @@ def _probe_cloud_model(entry, timeout=20):
     except Exception as e:  # noqa: BLE001
         kind = "timeout" if "timed out" in str(e).lower() else "unreachable"
         return {"kind": kind, "status": -1, "detail": str(e)[:120]}
+
+
+def cmd_sync_local(args):
+    """Refresh the local/LM Link inventory overlay from `lms`."""
+    result = sync_local_inventory(force=getattr(args, "force", False))
+    result["inventory"] = LOCAL_INVENTORY_PATH
+    if getattr(args, "json", False):
+        print(json.dumps(result, indent=2))
+    else:
+        print("local inventory: %d models (%s)"
+              % (result.get("count", 0),
+                 "changed" if result.get("changed") else "unchanged"))
+    return 0
 
 
 def cmd_refresh(args):
@@ -5046,6 +5206,13 @@ def main():
     sp.add_argument("--prompt", action="store_true")
     sp.add_argument("--model", help="selected model for prompt context")
     sp.set_defaults(func=cmd_capabilities)
+
+    sp = sub.add_parser("sync-local",
+                        help="sync local + LM Link models from lms into the inventory overlay")
+    sp.add_argument("--force", action="store_true",
+                    help="ignore the 30 s throttle")
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_sync_local)
 
     sp = sub.add_parser("refresh", help="re-fetch live Gemini model list")
     sp.add_argument("--probe", action="store_true",

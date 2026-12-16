@@ -4,6 +4,22 @@ All notable changes to cowcat.ai are documented here. Releases before
 v0.40.0 shipped as "BionicMetal"; entries below use the current name.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.47.6 — 2026-12-16
+### Added
+- **Local and LM Link models are indexed automatically.** Dispatcher **0.6.9**
+  syncs `lms ls` + `lms link status` into a signature-safe overlay
+  (`state/local_inventory.json`), merged into every registry read. New models
+  on this Mac or a linked device (e.g. the Mac mini's `qwen3.5-4b-mlx`) appear
+  in `list`, `dispatch` and `openai-call` without editing the bundled registry.
+  Removal retires entries; device-policy exclusions are respected; embedding
+  models are skipped. `sync-local` refreshes on demand, and `list`/`dispatch`
+  throttle a refresh to once per 30 s.
+
+### Verified
+- 6 new tests (entry shape incl. privacy/class, exclusions, overlay merge,
+  idempotency, retirement, CLI → list end-to-end); live sync indexed the Mac
+  mini's model and skipped the policy-excluded JaspurrOS.
+
 ## v0.47.5 — 2026-12-16
 ### Changed
 - **New app icon.** The purple gradient with a generic bolt is replaced by an

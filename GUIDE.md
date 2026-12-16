@@ -2,8 +2,8 @@
 
 | | |
 | --- | --- |
-| App version | 0.47.5 (dispatcher 0.6.8) |
-| Guide revision | 21 |
+| App version | 0.47.6 (dispatcher 0.6.9) |
+| Guide revision | 22 |
 | Updated | 2026-12-16 |
 
 ## Welcome
@@ -113,7 +113,9 @@ dispatcher policy.
 
 **Wake local models** (Settings, on by default) starts the LM Studio server
 when it is down and queries `/v1/models` before the dispatcher acts, so local
-and LM Link models are visible and load just in time on first use. Turn it off
+and LM Link models are visible and load just in time on first use. The models
+from this Mac and connected LM Link devices are indexed for routing
+automatically (device-policy exclusions apply). Turn it off
 to keep the machine from starting a server on its own.
 
 ## Working with the agent
@@ -282,3 +284,4 @@ agent produced without leaving cowcat.ai.
 | 19 | 0.47.3 | 2026-12-16 | Dispatcher 0.6.7: stream tail delivery, watcher fd fix. |
 | 20 | 0.47.4 | 2026-12-16 | Wake local models switch: server start + JIT-ready models before dispatch. |
 | 21 | 0.47.5 | 2026-12-16 | New amber cat app icon. |
+| 22 | 0.47.6 | 2026-12-16 | Dispatcher 0.6.9: local and LM Link models indexed automatically. |
