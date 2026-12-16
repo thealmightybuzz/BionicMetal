@@ -16,6 +16,11 @@ tracking. Gemini cloud models work too when you connect your own API key.
 
 It is not a model downloader and it does not replace LM Studio.
 
+BionicMetal is an independent project: it is **not affiliated with,
+endorsed by, or connected to LM Studio Ltd.** "LM Studio", "Bionic" and
+"LM Link" are their owner's trademarks and are used only to describe
+interoperability.
+
 ## What you can do
 
 - **Chat** with any LM Studio model, streaming, with a split pane that shows
@@ -71,6 +76,14 @@ Privacy & Security**.
   the internet.
 - Agent file and shell actions require explicit approval unless you change the
   tool policy.
+
+## License and source
+
+BionicMetal is GPL-2.0-only. The corresponding source for every release is this
+repository at the matching tag, satisfying the GPL's source-availability
+obligation. Bundled third-party components and their license texts are listed in
+[docs/THIRD-PARTY.md](docs/THIRD-PARTY.md) and shipped inside the app under
+`Contents/Resources/legal/`.
 
 ## Known limitations
 

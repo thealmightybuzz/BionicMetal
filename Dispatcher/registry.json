@@ -698,7 +698,7 @@
         "privacy": "remote",
         "max_concurrency": 1,
         "capability_class": "strong",
-        "api_model": "nemotron-3.5-super-vl"
+        "api_model": "nvidia/nemotron-3.5-super-vl"
       },
       {
         "id": "local:devicea:unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
@@ -794,7 +794,7 @@
         "privacy": "remote",
         "max_concurrency": 1,
         "capability_class": "lite",
-        "api_model": "gemma-4-e4b"
+        "api_model": "google/gemma-4-e4b"
       }
     ],
     "note": "Zero quota cost. Local model IDs embed their source-device identifier segment (local:<identifier>:<model>); hide a whole device by adding its identifier to the machine-local device policy file."
