@@ -549,6 +549,23 @@ struct LMSLoadOptions: Equatable {
     }
 }
 
+/// Starts the local LM Studio server on demand. Local and linked-device models
+/// are served through it, so a stopped server looks like "could not connect".
+enum LMSServerLauncher {
+    static func ensureRunning(timeout: TimeInterval = 25) async -> Bool {
+        if await LMSServerStore.httpServerReachable() { return true }
+        guard let executable = LMSExecutable.locate() else { return false }
+        let runner = LMSProcessRunner(executableURL: executable)
+        _ = try? await runner.run(.serverStart, timeout: 60)
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if await LMSServerStore.httpServerReachable() { return true }
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+        return false
+    }
+}
+
 // MARK: - Commands
 
 enum LMSCommand: Equatable {
