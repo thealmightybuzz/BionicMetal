@@ -4,6 +4,15 @@ All notable changes to cowcat.ai are documented here. Releases before
 v0.40.0 shipped as "BionicMetal"; entries below use the current name.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.47.1 — 2026-12-16
+### Fixed
+- Dispatcher **0.6.5**: quota reservations settle exactly once. A late provider
+  success after stale-reservation reconciliation no longer double-counts
+  usage, and a late failure no longer releases a slot that an ambiguous
+  outcome deliberately kept counted.
+- Dispatcher **0.6.5**: state saves fsync the containing directory after the
+  atomic rename, so a power loss cannot leave a renamed file unlinked on APFS.
+
 ## v0.47.0 — 2026-12-16
 ### Added
 - **Network model discovery.** Settings → Workspaces → *Find models on the

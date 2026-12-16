@@ -1564,5 +1564,78 @@ class LegacyKeyMigrationTest(unittest.TestCase):
         self.assertFalse(os.path.exists(app))
 
 
+class SettlementIdempotencyTest(unittest.TestCase):
+    """A reservation settles exactly once. Late or repeated settlements must
+    not double-count usage, re-release a kept slot, or revive an item that
+    reconcile_stale_reservations already marked unknown."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="router-settle-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        home = os.path.join(self.tmp, "home")
+        os.makedirs(home)
+        prev = os.environ.get("MODEL_ROUTER_HOME")
+        os.environ["MODEL_ROUTER_HOME"] = home
+        try:
+            spec = importlib.util.spec_from_file_location(
+                "router_settle_%d" % id(self), os.path.join(ROOT, "router.py"))
+            self.mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(self.mod)
+        finally:
+            if prev is None:
+                os.environ.pop("MODEL_ROUTER_HOME", None)
+            else:
+                os.environ["MODEL_ROUTER_HOME"] = prev
+
+    def reserve(self, rid="r1", requests=1):
+        mod = self.mod
+        day = mod.pacific_today()
+        st = mod.load_state()
+        fe = mod.day_family(st, day, "gemini-flash-lite")
+        fe["requests"] = requests
+        fe.setdefault("call_times", []).append(mod.now_iso())
+        mod.save_json(mod.STATE_PATH, st)
+        rf = mod.load_reservations()
+        rf["items"][rid] = {
+            "status": "pending", "day": day,
+            "family": "gemini-flash-lite", "started": mod.now_iso(),
+            "ws": "test", "model": "models/gemini-flash-lite-latest",
+            "estimated_input_tokens": 10}
+        mod.save_reservations(rf)
+        return day
+
+    def family_state(self, day):
+        st = self.mod.load_state()
+        return self.mod.day_family(st, day, "gemini-flash-lite")
+
+    def test_repeated_success_counts_tokens_once(self):
+        day = self.reserve()
+        mod = self.mod
+        mod.settle_success("r1", 10, 5, 0.0, 0.0, 0.1, "m")
+        first = (self.family_state(day).get("input_tokens"),
+                 self.family_state(day).get("output_tokens"))
+        mod.settle_success("r1", 10, 5, 0.0, 0.0, 0.1, "m")
+        second = (self.family_state(day).get("input_tokens"),
+                  self.family_state(day).get("output_tokens"))
+        self.assertEqual(first, (10, 5))
+        self.assertEqual(second, first, "a second settlement must be a no-op")
+
+    def test_late_success_after_unknown_records_nothing(self):
+        day = self.reserve()
+        mod = self.mod
+        mod.settle_unknown("r1", "timeout")
+        mod.settle_success("r1", 10, 5, 0.0, 0.0, 0.1, "m")
+        fe = self.family_state(day)
+        self.assertEqual((fe.get("input_tokens"), fe.get("output_tokens")), (0, 0))
+
+    def test_failure_after_unknown_keeps_kept_slot(self):
+        day = self.reserve(requests=1)
+        mod = self.mod
+        mod.settle_unknown("r1", "stream interrupted")
+        mod.settle_failed("r1", "late failure")
+        self.assertEqual(self.family_state(day).get("requests"), 1,
+                         "unknown keeps the slot counted; a late failure must not release it")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

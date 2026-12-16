@@ -3,6 +3,20 @@
 All notable changes to the cowcat.ai dispatcher core are documented here.
 Versioning: SemVer, maintained independently from the cowcat.ai app.
 
+## v0.6.5 — 2026-12-16
+### Fixed
+- Reservations settle exactly once. `settle_success`, `settle_failed` and
+  `settle_unknown` now ignore any reservation that is no longer `pending`, so a
+  late provider success after `reconcile_stale_reservations` can no longer
+  double-count usage, and a late failure can no longer release a slot that an
+  ambiguous outcome deliberately kept counted.
+- `save_json` fsyncs the containing directory after `os.replace`, so a power
+  loss cannot leave an atomically renamed state file unlinked on APFS.
+
+### Verified
+- Three new regression tests (SettlementIdempotencyTest); 78 dispatcher tests
+  green.
+
 ## v0.6.4 — 2026-12-16
 ### Changed
 - Device-policy env override renamed to `COWCAT_AI_DEVICE_POLICY`; the legacy
