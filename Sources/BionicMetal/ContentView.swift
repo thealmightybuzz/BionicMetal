@@ -487,10 +487,21 @@ struct ChatPaneView: View {
                     activityWidth = min(max(240, activityWidth - dx), 900)
                 }, onEnd: {}, onReset: { activityWidth = 420 })
                     .frame(width: 10)
-                MetalView(transcript: chat.activityTranscript,
-                          isStreaming: chat.isStreaming)
-                    .frame(width: activityWidth)
-                    .frame(maxHeight: .infinity)
+                VStack(spacing: 0) {
+                    // Upper half: dispatcher <-> model protocol trace.
+                    MetalView(transcript: chat.dispatcherTranscript,
+                              isStreaming: chat.isStreaming)
+                        .frame(maxHeight: .infinity)
+                    Rectangle()
+                        .fill(AppTheme.separator)
+                        .frame(height: 1)
+                    // Lower half: thinking + full tool output.
+                    MetalView(transcript: chat.activityTranscript,
+                              isStreaming: chat.isStreaming)
+                        .frame(maxHeight: .infinity)
+                }
+                .frame(width: activityWidth)
+                .frame(maxHeight: .infinity)
                     .overlay(alignment: .topLeading) {
                         panelTag("THINKING - TOOLS",
                                  color: Color(nsColor: MarkdownTheme.greenCRT.accent))

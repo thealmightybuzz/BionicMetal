@@ -80,6 +80,9 @@ struct BionicMetalApp: App {
         if args.contains("--always-allow-test") {
             SelfTest.alwaysAllowTest()
         }
+        if args.contains("--dispatcher-log-test") {
+            SelfTest.dispatcherLogTest()
+        }
         if args.contains("--model-selection-test") {
             SelfTest.modelSelectionTest()
         }

@@ -64,5 +64,8 @@ jobs:
       - name: Verify always-allow approval persistence
         run: .build/debug/BionicMetal --always-allow-test
 
+      - name: Verify dispatcher trace formatting
+        run: .build/debug/BionicMetal --dispatcher-log-test
+
       - name: Build (release)
         run: swift build -c release
