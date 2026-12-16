@@ -69,8 +69,10 @@ final class TrustedResearchEndpoints: ObservableObject {
     nonisolated private static let key = "BionicMetalTrustedResearchEndpoints"
 
     @Published private(set) var endpoints: Set<String>
+    private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         endpoints = Set(defaults.stringArray(forKey: Self.key) ?? [])
     }
 
@@ -84,7 +86,7 @@ final class TrustedResearchEndpoints: ObservableObject {
         } else {
             endpoints.remove(baseURL)
         }
-        UserDefaults.standard.set(Array(endpoints).sorted(), forKey: Self.key)
+        defaults.set(Array(endpoints).sorted(), forKey: Self.key)
         objectWillChange.send()
     }
 
