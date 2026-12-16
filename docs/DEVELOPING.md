@@ -14,7 +14,7 @@ Everything a contributor needs lives here; user documentation is in
 
 | Path | Purpose |
 | --- | --- |
-| `Sources/BionicMetal` | SwiftUI app + Metal transcript renderer |
+| `Sources/BionicMetal` | SwiftUI app + Metal transcript renderer (directory keeps the former project codename) |
 | `Dispatcher` | Python model router (quota, routing, cost ledger) |
 | `scripts` | Build and packaging helpers |
 | `.github/workflows` | CI: release build + test run on macOS |

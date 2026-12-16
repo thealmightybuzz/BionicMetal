@@ -1,14 +1,14 @@
-# BionicMetal Dispatcher Core
+# cowcat.ai Dispatcher Core
 
-Shared model-dispatch layer used by the BionicMetal app.
+Shared model-dispatch layer used by the cowcat.ai app.
 
 ## Contents
 
 - `router.py` / `SKILL.md` / `registry.json` — the `model-router` skill: quota
   reservations, paid gate, dispatch, cost ledger, task leases and the narrow
   Gemini HTTP proxy.
-- `Sources/BionicMetalDispatcherCore/RouterClient.swift` — the Swift process
-  bridge used by BionicMetal for `call`, `stream`, `http`, `list`, `dispatch`,
+- `Sources/CowcatAIDispatcherCore/RouterClient.swift` — the Swift process
+  bridge used by cowcat.ai for `call`, `stream`, `http`, `list`, `dispatch`,
   `announce`, `decision`, `status`, `cost`, blacklist and usage logging.
 - Model-facing `capabilities` manifest (`--json` or `--prompt`) describing
   policies, requirements, gateway paths, limits, queue state, and every model's
@@ -33,10 +33,10 @@ See [docs/API.md](docs/API.md) for the full CLI, JSON, queue, capability, and Sw
 
 ## Where this lives
 
-The dispatcher is part of the BionicMetal repository. There is no separate
-checkout and no SwiftPM package: `Sources/BionicMetal/DispatcherClient.swift`
+The dispatcher is part of the cowcat.ai repository. There is no separate
+checkout and no SwiftPM package: `Sources/CowcatAI/DispatcherClient.swift`
 is the Swift bridge, and `scripts/make_app.sh` copies this directory into
-`BionicMetal.app/Contents/Resources/Dispatcher/`, so a shipped app is
+`cowcat.ai.app/Contents/Resources/Dispatcher/`, so a shipped app is
 self-contained and does not depend on a skill folder being installed.
 
 Script resolution order: `MODEL_ROUTER_SCRIPT`, the app bundle's
@@ -44,7 +44,7 @@ Script resolution order: `MODEL_ROUTER_SCRIPT`, the app bundle's
 checkout), then any legacy `~/.lmstudio/skills/model-router/` copy.
 
 Runtime state and the API key live *outside* the bundle. Inside an app bundle the
-home is `~/Library/Application Support/BionicMetal/dispatcher/` (`config.json`,
+home is `~/Library/Application Support/cowcat.ai/dispatcher/` (`config.json`,
 `state/`); from a checkout it is this directory. `MODEL_ROUTER_HOME` overrides
 both. Existing state and keys are adopted from a legacy skill copy or the old
 standalone checkout on first run.
@@ -63,7 +63,7 @@ Jobs are durable files, support priorities, idempotency keys, retries and
 cancellation. The runner is single-owner with a thread pool; restarting it
 requeues interrupted jobs (or fails them after `max_attempts`).
 
-## BionicMetal control mode
+## cowcat.ai control mode
 
 The Router Dashboard exposes **Dispatcher controls routing**. When enabled,
 chat and Deep Research let the dispatcher choose models; the dashboard also
@@ -76,11 +76,11 @@ swift build
 cd tests && python3 -m unittest -v
 ```
 
-BionicMetal builds with the full Xcode toolchain:
+cowcat.ai builds with the full Xcode toolchain:
 
 ```bash
-cd ../BionicMetal
+cd ../cowcat.ai
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift build
-.build/debug/BionicMetal --selftest
-.build/debug/BionicMetal --router-models
+.build/debug/CowcatAI --selftest
+.build/debug/CowcatAI --router-models
 ```

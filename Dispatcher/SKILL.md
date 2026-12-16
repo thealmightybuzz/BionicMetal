@@ -82,7 +82,7 @@ router.py queue run [--workers 4] [--idle-timeout 120]
 
 **Machine contract:** read commands accept `--json`; success payloads go to stdout (with `"schema": 1` where applicable), and every failure is one JSON object on stderr: `{"error": KIND, "code": N, "detail": "…"}`. Use `stream` when a client needs SSE but must not hold the Gemini key.
 
-## Role of the dispatcher in BionicMetal
+## Role of the dispatcher in cowcat.ai
 
 The **app's chat pane owns the primary interaction model**: the user picks it
 from the model dropdown and it always answers the conversation. Dispatch mode
@@ -214,9 +214,9 @@ fail loudly with `empty_reply` or `truncated` (a reasoning model that hit
 the adapter first retries with a wider token budget, then rotates to a fallback
 model. Read the job's `error` field to see why.
 
-## BionicMetal dispatcher control
+## cowcat.ai dispatcher control
 
-BionicMetal exposes a persisted **Dispatcher controls routing** switch in the
+cowcat.ai exposes a persisted **Dispatcher controls routing** switch in the
 Router Dashboard. When enabled:
 
 - Chat asks `dispatch` for a primary/fallback model under the persisted policy
@@ -243,7 +243,7 @@ returns:
 - per-model capability records: context, vision/tools/JSON/streaming, speed,
   strengths, privacy, pricing, quota, circuit availability
 
-`capabilities --prompt` returns a compact Markdown context. BionicMetal injects
+`capabilities --prompt` returns a compact Markdown context. cowcat.ai injects
 this context into chat system messages and all Deep Research lead/worker/
 verifier calls whenever **Dispatcher controls routing** is enabled. The model is
 told that model selection is automatic and must state missing capabilities
@@ -267,9 +267,9 @@ When checking session-driven work (LM Studio cloud/local):
   before reading.
 
 
-## BionicMetal integration
+## cowcat.ai integration
 
-BionicMetal must use `RouterClient.swift`, which launches this CLI with `MODEL_ROUTER_WORKSPACE` set to the project id:
+cowcat.ai must use `RouterClient.swift`, which launches this CLI with `MODEL_ROUTER_WORKSPACE` set to the project id:
 
 - model discovery → `list --provider gemini --json`
 - chat streaming → `stream --model M --body-file B` (SSE passthrough; Swift never sees the key)
@@ -278,7 +278,7 @@ BionicMetal must use `RouterClient.swift`, which launches this CLI with `MODEL_R
 - LM Studio usage → `log --model … --tokens-in … --tokens-out …`
 - research leases → `announce … --json`
 
-`status --json` exposes `gemini_key_present`, `billing_active`, per-family quota, workspaces, open tasks, blacklist, and reservation health for the app dashboard. BionicMetal also uses this for its Router Dashboard, dispatch-driven research roles, paid-approval poll, private research leases, and the managed-research `http` proxy.
+`status --json` exposes `gemini_key_present`, `billing_active`, per-family quota, workspaces, open tasks, blacklist, and reservation health for the app dashboard. cowcat.ai also uses this for its Router Dashboard, dispatch-driven research roles, paid-approval poll, private research leases, and the managed-research `http` proxy.
 
 ## Paid models: shared toggle and priority ladder
 
@@ -287,7 +287,7 @@ BionicMetal must use `RouterClient.swift`, which launches this CLI with `MODEL_R
   the capability floor (complex tasks require a strong enough model), never the
   tier order.
 - **Paid toggle: off by default.** One machine-local setting in the dispatcher
-  `config.json` (0600), shared by every BionicMetal instance on the Mac — a
+  `config.json` (0600), shared by every cowcat.ai instance on the Mac — a
   toggle in the Router Dashboard or `router.py paid enable|disable|status`
   flips all instances at once. While off, paid/gated models are rejected with
   `paid disabled`, hidden from `list` (unless `--all`), flagged `paid_disabled`
@@ -320,7 +320,7 @@ BionicMetal must use `RouterClient.swift`, which launches this CLI with `MODEL_R
 
 ## Notes
 
-- **Device exclusions:** machine-local configuration. The dispatcher merges `registry.policy.excluded_devices` (keep empty) with the shared BionicMetal device policy file at `~/Library/Application Support/BionicMetal/device-policy.json`; `list`, `dispatch`, and `capabilities` honor both. Exclusion rules carry an `identifier` (matched against local model IDs, which embed their source-device segment) and a case-insensitive `name_pattern`. Nothing deployment-specific is hardcoded in this repo.
+- **Device exclusions:** machine-local configuration. The dispatcher merges `registry.policy.excluded_devices` (keep empty) with the shared cowcat.ai device policy file at `~/Library/Application Support/cowcat.ai/device-policy.json`; `list`, `dispatch`, and `capabilities` honor both. Exclusion rules carry an `identifier` (matched against local model IDs, which embed their source-device segment) and a case-insensitive `name_pattern`. Nothing deployment-specific is hardcoded in this repo.
 - API key: `GEMINI_API_KEY` env var, else `config.json` in this folder (`{"api_key": "..."}`). Only Python reads it; Swift calls `stream`/`call`.
 - Re-run `refresh` weekly; re-scan LM Studio via `models.list --type cloud/local` (self only) and update `registry.json` when the catalog changes.
 - Thinking caveat: `--thinking-budget 0` is rejected by flash-lite models (HTTP 400); fine on flash.

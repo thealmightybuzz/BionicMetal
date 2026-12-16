@@ -1,17 +1,18 @@
 # Changelog
 
-All notable changes to BionicMetal are documented here.
+All notable changes to cowcat.ai are documented here. Releases before
+v0.40.0 shipped as "BionicMetal"; entries below use the current name.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
 ## v0.40.0 — 2026-12-15 (release)
 ### Changed
-- **Project renamed to cowcat.ai.** "BionicMetal" sat too close to LM Studio's
+- **Project renamed to cowcat.ai.** "cowcat.ai" sat too close to LM Studio's
   "Bionic" mark; cowcat.ai carries the same idea (stoking the models you already
   run) without the trademark risk. New bundle identity
   `ai.cowcat.app`, display name "cowcat.ai", app bundle `cowcat.ai.app`,
   README/GUIDE/roadmap/notices updated.
 - Data carries over automatically: the support directory moves from
-  `Application Support/BionicMetal` to `.../cowcat.ai`, every preference key is
+  `Application Support/cowcat.ai` to `.../cowcat.ai`, every preference key is
   copied from the previous defaults domains, and the Keychain item keeps its
   original service name so the Gemini key survives.
 - Internal identifiers deliberately keep the old codename - SwiftPM target,
@@ -246,23 +247,23 @@ Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
   `dispatcher_*` tools), and dropped the now-dead first-run migration source
   pointing at the retired `~/Documents/bionicmetal-dispatcher-core` checkout.
 ### Removed
-- Stale installers `BionicMetal-0.27.0/0.27.1-macOS-arm64.dmg` and the build
+- Stale installers `cowcat.ai-0.27.0/0.27.1-macOS-arm64.dmg` and the build
   directory, which still held object files for the deleted Swift package.
 
 ## v0.28.0 — 2026-12-15
 ### Changed
 - **The dispatcher is now part of this repository.** `Dispatcher/` holds the
   Python core (`router.py`, `registry.json`, `SKILL.md`, docs, tests) and
-  `Sources/BionicMetal/DispatcherClient.swift` is the Swift bridge compiled
-  straight into the app. The `BionicMetalDispatcherCore` SwiftPM package, the
+  `Sources/CowcatAI/DispatcherClient.swift` is the Swift bridge compiled
+  straight into the app. The `CowcatAIDispatcherCore` SwiftPM package, the
   sibling `../bionicmetal-dispatcher-core` checkout and its GitHub repo are gone.
 - `scripts/make_app.sh` copies the dispatcher into
-  `BionicMetal.app/Contents/Resources/Dispatcher/`, and script resolution prefers
+  `cowcat.ai.app/Contents/Resources/Dispatcher/`, and script resolution prefers
   the bundle, so a shipped app is self-contained: it keeps working with no skill
   folder installed and no source checkout on disk. Verified by hiding
   `~/.lmstudio/skills/model-router` and re-running the suite and a live dispatch.
 - Runtime state and the API key moved out of the bundle to
-  `~/Library/Application Support/BionicMetal/dispatcher/` (`config.json` mode
+  `~/Library/Application Support/cowcat.ai/dispatcher/` (`config.json` mode
   600, `state/`), because bundle contents are replaced on upgrade and must never
   hold a secret. `MODEL_ROUTER_HOME` overrides the location; state and keys are
   adopted automatically from a legacy skill copy or the old checkout on first
@@ -431,7 +432,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
   `RouterClient`: quota reservations, the paid gate, idempotency, cost
   accounting, and the shared cross-workspace ledger apply to the app. Swift no
   longer handles the Gemini key on those paths.
-- `RouterClient` now lives in the linked **BionicMetalDispatcherCore** local
+- `RouterClient` now lives in the linked **CowcatAIDispatcherCore** local
   Swift package (`../bionicmetal-dispatcher-core`), keeping the dispatcher and
   app code in separate workspaces.
 - Gemini model discovery comes from `router.py list --json`; the hard-coded

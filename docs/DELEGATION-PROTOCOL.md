@@ -1,6 +1,6 @@
 # Delegation protocol (Dispatch mode)
 
-How a BionicMetal agent works locally, hands work to the dispatcher, and keeps
+How a cowcat.ai agent works locally, hands work to the dispatcher, and keeps
 going while that work runs. Available to a model only when the pane is in
 **Dispatch** mode; in Single mode none of these tools exist.
 
