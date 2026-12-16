@@ -3,6 +3,16 @@
 All notable changes to BionicMetal are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.34.1 — 2026-12-15
+### Added
+- Release gate: scripts/release_check.sh (also a CI step) fails a release when
+  a registered selftest is not run by CI, when CI runs a flag the app no longer
+  registers, when DispatcherCoreInfo.version disagrees with Dispatcher/VERSION,
+  or when CHANGELOG lacks an entry for the current VERSION. Network/live flags
+  are excluded through an explicit allowlist in the script.
+- docs/RELEASING.md documents the checklist so CI updates travel with every
+  release.
+
 ## v0.34.0 — 2026-12-15 (release candidate)
 ### Added
 - Split chat pane: conversation with tool notices (amber) beside streamed

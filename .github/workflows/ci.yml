@@ -16,6 +16,9 @@ jobs:
           echo "BionicMetal $(cat VERSION)"
           swift --version
 
+      - name: Release consistency (versions, changelog, CI covers every selftest)
+        run: ./scripts/release_check.sh
+
       - name: Dispatcher core tests (bundled in Dispatcher/)
         run: python3 -m unittest discover -s Dispatcher/tests
 
