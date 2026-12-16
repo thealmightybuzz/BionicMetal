@@ -274,9 +274,14 @@ def load_api_key():
     key = (os.environ.get("GEMINI_API_KEY") or "").strip()
     if key:
         return key
-    key = _keychain_api_key()
-    if key:
-        return key
+    # Keychain lookups shell out to `security`, which triggers a GUI prompt on
+    # macOS every time the item's ACL does not match the caller. The app already
+    # passes the key through GEMINI_API_KEY, so this fallback stays off unless
+    # explicitly enabled for CLI use.
+    if os.environ.get("MODEL_ROUTER_KEYCHAIN") == "1":
+        key = _keychain_api_key()
+        if key:
+            return key
     for path in (CONFIG_PATH,
                  os.path.join(SKILL_DIR, "config.json"),
                  os.path.join(LEGACY_HOME, "config.json")):
