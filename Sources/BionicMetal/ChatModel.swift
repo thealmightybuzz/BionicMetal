@@ -96,8 +96,29 @@ final class ChatModel: ObservableObject {
     /// Provider thinking stream for the current run.
     @Published private(set) var thinking = ""
 
-    /// Both panels share the same face at 20 pt; colour only differs.
-    static let panelTextSize: CGFloat = 20
+    /// Per-pane text sizes, adjustable from the pane toolbar and persisted.
+    /// Both panes use the same face; only size and colour differ.
+    @Published var conversationTextSize: CGFloat =
+        ChatModel.storedSize("BionicMetalLeftFontSize") {
+        didSet { ChatModel.storeSize(conversationTextSize, "BionicMetalLeftFontSize")
+                 rebuildTranscriptCache(); rebuildActivity() }
+    }
+    @Published var activityTextSize: CGFloat =
+        ChatModel.storedSize("BionicMetalRightFontSize") {
+        didSet { ChatModel.storeSize(activityTextSize, "BionicMetalRightFontSize")
+                 rebuildActivity() }
+    }
+    static let defaultTextSize: CGFloat = 20
+    static let textSizes: [Int] = [10, 12, 14, 16, 18, 20, 22, 24, 28, 32]
+
+    private static func storedSize(_ key: String) -> CGFloat {
+        let value = UserDefaults.standard.double(forKey: key)
+        return value >= 8 ? CGFloat(value) : defaultTextSize
+    }
+
+    private static func storeSize(_ size: CGFloat, _ key: String) {
+        UserDefaults.standard.set(Double(size), forKey: key)
+    }
     static let conversationTheme = MarkdownTheme.amberCRT
     static let activityTheme = MarkdownTheme.greenCRT
     private var transcriptCache = NSMutableAttributedString()
@@ -168,14 +189,14 @@ final class ChatModel: ObservableObject {
             messages: visibleMessages, tokenBudget: Self.tokenBudget,
             estimates: visible.map(\.estimate))
         let cache = NSMutableAttributedString()
-        if dropped > 0 { cache.append(TranscriptBuilder.marker()) }
+        if dropped > 0 { cache.append(TranscriptBuilder.marker(size: conversationTextSize)) }
         let ordinals = TranscriptBuilder.toolOrdinals(messages)
         var lastRange = NSRange(location: 0, length: 0)
         for message in window {
             let start = cache.length
             cache.append(TranscriptBuilder.block(for: message,
                                                  theme: Self.conversationTheme,
-                                                 size: Self.panelTextSize,
+                                                 size: conversationTextSize,
                                                  panel: .conversation,
                                                  toolOrdinal: ordinals[message.id]))
             lastRange = NSRange(location: start, length: cache.length - start)
@@ -193,11 +214,12 @@ final class ChatModel: ObservableObject {
         let out = NSMutableAttributedString()
         if !thinking.isEmpty {
             out.append(NSAttributedString(string: "== THINKING ==\n", attributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .semibold),
+                .font: MarkdownRenderer.mono(max(10, activityTextSize * 0.62),
+                                             weight: .semibold),
                 .foregroundColor: Self.activityTheme.accent,
             ]))
             out.append(MarkdownRenderer.attributed(from: thinking,
-                                                   baseSize: Self.panelTextSize,
+                                                   baseSize: activityTextSize,
                                                    theme: Self.activityTheme))
             out.append(NSAttributedString(string: "\n", attributes: [
                 .font: NSFont.systemFont(ofSize: 6)]))
@@ -213,12 +235,12 @@ final class ChatModel: ObservableObject {
             kept.append(message)
             chars += message.text.count
         }
-        if kept.count < tools.count { out.append(TranscriptBuilder.marker()) }
+        if kept.count < tools.count { out.append(TranscriptBuilder.marker(size: activityTextSize)) }
         let ordinals = TranscriptBuilder.toolOrdinals(messages)
         for message in kept.reversed() {
             out.append(TranscriptBuilder.block(for: message,
                                                theme: Self.activityTheme,
-                                               size: Self.panelTextSize,
+                                               size: conversationTextSize,
                                                panel: .activity,
                                                toolOrdinal: ordinals[message.id]))
         }
@@ -244,7 +266,7 @@ final class ChatModel: ObservableObject {
         let block = NSMutableAttributedString(attributedString:
             TranscriptBuilder.block(for: last, markdown: !isStreaming,
                                     theme: Self.conversationTheme,
-                                    size: Self.panelTextSize,
+                                    size: conversationTextSize,
                                     panel: .conversation,
                                     toolOrdinal: TranscriptBuilder
                                         .toolOrdinals(messages)[last.id]))
@@ -252,7 +274,7 @@ final class ChatModel: ObservableObject {
         // model is streaming (the flush cadence supplies the redraws).
         if isStreaming, Int(Date().timeIntervalSince1970 * 2).isMultiple(of: 2) {
             block.append(NSAttributedString(string: "_", attributes: [
-                .font: MarkdownRenderer.mono(Self.panelTextSize),
+                .font: MarkdownRenderer.mono(conversationTextSize),
                 .foregroundColor: Self.conversationTheme.body,
             ]))
         }
@@ -1289,9 +1311,9 @@ enum TranscriptBuilder {
         return out
     }
 
-    static func marker() -> NSAttributedString {
+    static func marker(size: CGFloat = ChatModel.defaultTextSize) -> NSAttributedString {
         NSAttributedString(string: trimMarker, attributes: [
-            .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
+            .font: MarkdownRenderer.mono(max(10, size * 0.62)),
             .foregroundColor: NSColor(calibratedWhite: 0.70, alpha: 1.0),
         ])
     }
@@ -1317,22 +1339,22 @@ enum TranscriptBuilder {
             // Banner rules make the start (and end) of every tool block
             // unmistakable in the activity pane, matching the left notice.
             appendLabel("\(badge)======== \(name) ========",
-                        color: theme.accent, to: out)
+                        color: theme.accent, size: size, to: out)
             out.append(NSAttributedString(styledTool: m.text, color: theme.body))
             appendLabel("-------- end \(badge)\(name) --------",
-                        color: theme.dim, to: out)
+                        color: theme.dim, size: size, to: out)
             out.append(NSAttributedString(string: "\n", attributes: [
                 .font: NSFont.systemFont(ofSize: 6)]))
             return out
         }
         switch m.role {
         case .user:
-            appendLabel("[YOU]", color: theme.accent, to: out)
+            appendLabel("[YOU]", color: theme.accent, size: size, to: out)
             out.append(MarkdownRenderer.attributed(from: m.text, baseSize: size,
                                                    theme: theme))
         case .assistant:
             if m.text.isEmpty && m.toolCalls.isEmpty { return out }
-            appendLabel("[ASSISTANT]", color: theme.body, to: out)
+            appendLabel("[ASSISTANT]", color: theme.body, size: size, to: out)
             if !m.text.isEmpty {
                 out.append(markdown
                     ? MarkdownRenderer.attributed(from: m.text, baseSize: size,
@@ -1346,7 +1368,7 @@ enum TranscriptBuilder {
             // Compact notice only; the full output lives in the activity panel.
             let badge = toolOrdinal.map { "[\($0)] " } ?? ""
             appendLabel("> TOOL \(badge)\(m.toolName ?? "?")  -> right pane",
-                        color: theme.dim, to: out)
+                        color: theme.dim, size: size, to: out)
         case .system:
             return out
         }
@@ -1409,10 +1431,13 @@ enum TranscriptBuilder {
         return (out, dropped)
     }
 
+    /// Labels/badges scale with the pane so [n] indicators and banner rules
+    /// stay aligned with the body text at every size.
     private static func appendLabel(_ text: String, color: NSColor,
+                                    size: CGFloat = ChatModel.defaultTextSize,
                                     to out: NSMutableAttributedString) {
         out.append(NSAttributedString(string: text + "\n", attributes: [
-            .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .semibold),
+            .font: MarkdownRenderer.mono(max(10, size * 0.62), weight: .semibold),
             .foregroundColor: color,
         ]))
     }
