@@ -4,6 +4,35 @@ All notable changes to cowcat.ai are documented here. Releases before
 v0.40.0 shipped as "BionicMetal"; entries below use the current name.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.45.0 — 2026-12-16
+### Changed (UI)
+- Removed the thinking capsule above the panes, the toolbar spinner and the
+  toolbar activity badge while a reply streams. Activity is now a single ASCII
+  banner (the Borg cat) stretched across the top of the conversation column,
+  one column wide, with no label.
+- The CONVERSATION tag is gone; the pane content speaks for itself.
+
+### Changed (renderer: viewport rasterisation, completing the deferred item)
+- The transcript texture now covers only the visible window instead of the
+  whole transcript. CoreText lays out the document once to learn its height,
+  then a frame is built for the visible slice and drawn into a
+  viewport-sized texture; scrolling re-rasters at the new offset.
+- Why: the old path rasterised and uploaded up to 2440x8192 px (~80 MB) per
+  flush, twelve times a second.
+
+Measured on the M5 (idle 0.1%):
+
+| State | 0.40.7 | 0.45.0 |
+| --- | --- | --- |
+| Streaming a long answer | 5.0% | **1.1%** |
+| Typing, 40 chars | 4.0% | 4.0% |
+| Idle | 0.1% | 0.1% |
+
+### QA
+- 8 selftests green (selftest, ui, ws-switch, model-server, dispatcher-log,
+  always-allow, model-selection, device-policy) including the render probes;
+  live checks: bottom render, scroll up/down (windowed re-raster), streaming
+  banner, badge suppression, and a long streamed answer at 1.1% CPU.
 ## v0.40.7 — 2026-12-16
 ### Changed (measured CPU pass: three fixes)
 Measured on the M5 with a clean method (window coordinates from CGWindow, ps

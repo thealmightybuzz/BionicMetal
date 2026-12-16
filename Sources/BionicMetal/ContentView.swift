@@ -495,25 +495,28 @@ struct ChatPaneView: View {
     var body: some View {
         VStack(spacing: 8) {
             paneBar
-            // Thinking indicator lives ABOVE the transcripts in a fixed-height
-            // slot, so appearing/disappearing never reflows the window.
-            ZStack {
-                if chat.isStreaming && chat.pendingApproval == nil {
-                    thinkingPill
-                }
-            }
-            .frame(height: 18)
-            .frame(maxWidth: .infinity, alignment: .leading)
             // Split transcript: conversation/tool notices (amber) on the left,
             // thinking and full tool output (green) on the right. Both panels
             // scroll independently; the divider resizes them.
             HStack(spacing: 0) {
-                MetalView(transcript: chat.transcript, isStreaming: chat.isStreaming)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .overlay(alignment: .topLeading) {
-                        panelTag("CONVERSATION",
-                                 color: Color(nsColor: MarkdownTheme.amberCRT.accent))
+                VStack(spacing: 0) {
+                    // Activity banner: one column wide, above the conversation,
+                    // no label. Only while a reply streams.
+                    if chat.isStreaming && chat.pendingApproval == nil {
+                        Text(borgCatLines)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(AppTheme.accent.opacity(0.85))
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, 2)
+                            .background(AppTheme.elevated.opacity(0.35))
+                            .accessibilityLabel("Thinking")
+                            .transition(.opacity)
                     }
+                    MetalView(transcript: chat.transcript, isStreaming: chat.isStreaming)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 SplitHandleView(onDrag: { dx in
                     activityWidth = min(max(240, activityWidth - dx), 900)
                 }, onEnd: {}, onReset: { activityWidth = 420 })
@@ -702,10 +705,11 @@ struct ChatPaneView: View {
 
             toolModeMenu
 
-            if chat.isStreaming {
-                ProgressView().controlSize(.small).tint(AppTheme.accent)
+            // Activity is shown by the banner above the conversation while a
+            // reply streams; the badge covers the other states only.
+            if !chat.isStreaming {
+                statusBadge
             }
-            statusBadge
             if activity != .ready && !chat.isStreaming && !repeatsBadge {
                 Text(chat.status)
                     .font(.system(size: 12, design: .monospaced))
@@ -792,20 +796,6 @@ struct ChatPaneView: View {
         .accessibilityLabel(activity.label)
     }
 
-    private var thinkingPill: some View {
-        // Deliberately terse: the detailed state lives in the status strip, so
-        // this only signals "work in progress".
-        HStack(spacing: 6) {
-            ThinkingDots()
-            Text("thinking")
-                .font(AppTheme.Text.label)
-                .foregroundStyle(.cyan.opacity(0.85))
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 3)
-        .background(AppTheme.elevated, in: Capsule())
-        .overlay(Capsule().stroke(AppTheme.accent.opacity(0.62), lineWidth: 1))
-    }
 
     private func approvalCard(_ pending: ChatModel.PendingApproval) -> some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -847,19 +837,15 @@ struct ChatPaneView: View {
 
     /// User-region activity indicator: an ASCII tuxedo cat head with a Borg
     /// ocular implant. Plain ASCII only, tinted with the pane accent.
-    private var borgCat: some View {
-        Text("""
-           /\\_/\\
-          (o+ o )=
-           > ^ <
-        """)
-        .font(AppTheme.Text.micro)
-        .foregroundStyle(.cyan.opacity(0.9))
-        .lineSpacing(0)
-        .help("The swarm is thinking")
-        .transition(.opacity)
-        .accessibilityLabel("Thinking")
-    }
+    /// ASCII tuxedo cat with a Borg ocular implant, used as the activity
+    /// banner above the conversation pane.
+    private static let borgCatArt = """
+       /\\_/\\
+      (o+ o )=
+       > ^ <
+    """
+
+    private var borgCatLines: String { Self.borgCatArt }
 
     /// Own view so typing invalidates just this row (SwiftUI re-renders any
     /// view observing the object whose @Published value changed).
@@ -877,7 +863,6 @@ struct ChatPaneView: View {
 
     private var inputBar: some View {
         HStack(spacing: 10) {
-            if chat.isStreaming { borgCat }
             ComposerField(composer: chat.composer, onSubmit: { chat.send() })
             // Context estimate: rough tokens in the prompt that will be sent.
             Text("ctx " + TechnicalFormat.count(chat.contextEstimate))
@@ -1161,21 +1146,3 @@ private struct WindowTabbingAccessor: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
-/// Three-dot pulsing indicator for "thinking in progress". Decorative: the
-/// pane headers and status text carry the meaning for assistive tech.
-private struct ThinkingDots: View {
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.4)) { context in
-            let phase = Int(context.date.timeIntervalSince1970 / 0.4) % 3
-            HStack(spacing: 4) {
-                ForEach(0..<3, id: \.self) { index in
-                    Circle()
-                        .fill(AppTheme.accent)
-                        .frame(width: 6, height: 6)
-                        .opacity(index == phase ? 1.0 : 0.25)
-                }
-            }
-        }
-        .frame(width: 26, height: 10)
-    }
-}
