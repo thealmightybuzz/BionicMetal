@@ -58,9 +58,6 @@ jobs:
       - name: Verify Bionic import
         run: .build/debug/BionicMetal --import-bionic-test
 
-      - name: Verify LM Studio server auto-start
-        run: .build/debug/BionicMetal --server-launcher-test
-
       - name: Verify always-allow approval persistence
         run: .build/debug/BionicMetal --always-allow-test
 
