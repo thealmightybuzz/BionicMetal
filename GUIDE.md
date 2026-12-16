@@ -8,6 +8,9 @@
 
 ## Welcome
 
+BionicMetal is free software under the GNU General Public License v2.0
+(see LICENSE). Third-party components are listed in docs/THIRD-PARTY.md.
+
 BionicMetal is a lightweight AI workspace for your Mac. It connects to the
 models you already have in LM Studio and adds chat, agent tools, deep research,
 and smart model routing on top. This guide explains how to use it.
