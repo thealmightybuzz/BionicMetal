@@ -2,7 +2,7 @@ import Foundation
 
 /// Machine-local device policy shared by every BionicMetal instance on this Mac:
 /// devices hidden from workspace discovery, plus paired LAN peers. Stored as
-/// snake_case JSON at `~/Library/Application Support/BionicMetal/device-policy.json`
+/// snake_case JSON at `~/Library/Application Support/cowcat.ai/device-policy.json`
 /// with owner-only (0600) permissions. Nothing about any deployment is hardcoded;
 /// all policy content comes from this file and the GUI that edits it.
 

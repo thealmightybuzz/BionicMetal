@@ -1,4 +1,4 @@
-# Developing BionicMetal
+# Developing cowcat.ai
 
 Everything a contributor needs lives here; user documentation is in
 [GUIDE.md](../GUIDE.md) and [README.md](../README.md).
@@ -27,20 +27,20 @@ self-contained and the Python core is never installed system-wide.
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 swift build -c release
-./scripts/make_app.sh          # assembles BionicMetal.app
+./scripts/make_app.sh          # assembles cowcat.ai.app
 ```
 
 Self-tests (all take `--flag`, print JSON, exit non-zero on failure):
 
 ```sh
-.build/release/BionicMetal --selftest
-.build/release/BionicMetal --ws-switch-test
-.build/release/BionicMetal --model-server-test
-.build/release/BionicMetal --model-selection-test
-.build/release/BionicMetal --dispatch-catalog-test
-.build/release/BionicMetal --server-launcher-test
-.build/release/BionicMetal --device-policy-test
-.build/release/BionicMetal --import-bionic-test
+.build/release/CowcatAI --selftest
+.build/release/CowcatAI --ws-switch-test
+.build/release/CowcatAI --model-server-test
+.build/release/CowcatAI --model-selection-test
+.build/release/CowcatAI --dispatch-catalog-test
+.build/release/CowcatAI --server-launcher-test
+.build/release/CowcatAI --device-policy-test
+.build/release/CowcatAI --import-bionic-test
 ```
 
 Dispatcher tests:
@@ -58,7 +58,7 @@ the app and the dispatcher selftest enforces they match their Swift constants.
 
 - Never commit API keys or personal paths; the dispatcher key lives in the
   user's Keychain.
-- State under `~/Library/Application Support/BionicMetal` is owner-only; any
+- State under `~/Library/Application Support/cowcat.ai` is owner-only; any
   new file written there must be created 0600 and its directory 0700.
 - Peer/LAN features are LAN-only by design; do not add internet-facing
   listeners.

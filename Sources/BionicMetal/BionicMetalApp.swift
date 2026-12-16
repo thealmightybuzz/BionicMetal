@@ -4,7 +4,9 @@ import AppKit
 @main
 struct BionicMetalApp: App {
     init() {
+        DefaultsMigration.migrateSupportDirectory()
         DefaultsMigration.run()
+        DefaultsMigration.migrateAllKeys()
         CrashLogger.install()
         NSWindow.allowsAutomaticWindowTabbing = true
         Task.detached(priority: .utility) { TokenEstimator.prewarm() }
@@ -120,7 +122,7 @@ struct BionicMetalApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("BionicMetal") {
+        WindowGroup("cowcat.ai") {
             ContentView()
                 .frame(minWidth: 760, minHeight: 520)
         }

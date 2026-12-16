@@ -72,7 +72,7 @@ enum Keychain {
     /// the Keychain, then blanks it on disk.
     static func migrateLegacyConfigKey() {
         let config = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/BionicMetal/dispatcher/config.json")
+            .appendingPathComponent("Library/Application Support/cowcat.ai/dispatcher/config.json")
         guard let data = try? Data(contentsOf: config),
               var object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let legacy = (object["api_key"] as? String)?.trimmingCharacters(in: .whitespaces),

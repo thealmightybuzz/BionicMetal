@@ -13,7 +13,7 @@ jobs:
 
       - name: Show version
         run: |
-          echo "BionicMetal $(cat VERSION)"
+          echo "cowcat.ai $(cat VERSION)"
           swift --version
 
       - name: Release consistency (versions, changelog, CI covers every selftest)

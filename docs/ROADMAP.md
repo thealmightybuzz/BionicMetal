@@ -14,7 +14,7 @@ Keychain API keys, automatic server recovery.
 ## Requested by users in public discussion
 
 Gathered from the LM Studio Bionic launch threads (Hacker News, r/LocalLLM) and
-similar projects. These are the capabilities people asked for that BionicMetal
+similar projects. These are the capabilities people asked for that cowcat.ai
 does not have yet.
 
 | Request | State | Notes |
@@ -36,7 +36,7 @@ prompt, and a context-size estimate in the input bar.
 | Item | State | Notes |
 | --- | --- | --- |
 | Notarized distribution | Deferred | Ad-hoc signing; first launch needs right-click Open. Developer ID + notarytool when ready |
-| Peer workspace access | Not started | Read-only browse and chat between BionicMetal instances over the LAN; design and plan written |
+| Peer workspace access | Not started | Read-only browse and chat between cowcat.ai instances over the LAN; design and plan written |
 | CI coverage for new selftests | **Enforced** | Release gate `scripts/release_check.sh` (a CI step) fails any release whose registered selftests are not run by CI |
 | Bionic parity milestones | Proposed | Workflow parity list (migration, capabilities); not scheduled |
 | Open-network providers | Inactive | Endpoints for 8 providers are defined but disabled with zero models; enable with your own keys |
@@ -46,5 +46,5 @@ prompt, and a context-size estimate in the input bar.
 ## Security posture
 
 No listening ports, no telemetry, no idle network traffic. State under
-`~/Library/Application Support/BionicMetal` is owner-only (0700/0600). The API
+`~/Library/Application Support/cowcat.ai` is owner-only (0700/0600). The API
 key lives in the login Keychain. LAN peer features, when added, stay LAN-only.
