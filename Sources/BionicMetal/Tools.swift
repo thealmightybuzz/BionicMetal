@@ -82,6 +82,11 @@ final class ToolRegistry: @unchecked Sendable {
     /// async broker and everything else to the synchronous sandbox executor.
     func executeAny(name: String, argumentsJSON: String) async -> ToolResult {
         if DispatcherTools.handles(name) {
+            // Dispatcher tools exist only in Dispatch mode; in Single mode the
+            // primary model executes everything itself.
+            guard await RouterControlSettings.shared.enabled else {
+                return .error("dispatcher tools are unavailable in Single mode")
+            }
             return await DispatcherTools.execute(name: name,
                                                 argumentsJSON: argumentsJSON)
         }

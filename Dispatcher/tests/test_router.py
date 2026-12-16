@@ -981,6 +981,22 @@ class PaidToggleTest(unittest.TestCase):
         r = self.run_router("paid", "disable", "--json")
         self.assertFalse(json.loads(r.stdout)["paid_enabled"])
 
+    def test_dispatch_excludes_primary_model(self):
+        with _GetServer() as lms:
+            p = self.run_router(
+                "dispatch", "--task", "summarize this paragraph",
+                "--complexity", "low", "--json",
+                env={"LMSTUDIO_BASE_URL": "http://127.0.0.1:%d/v1" % lms.port,
+                     "MODEL_ROUTER_PRIMARY_MODEL": "models/gemini-3.1-flash-lite"})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        payload = json.loads(p.stdout)
+        self.assertNotEqual(payload["primary"]["model"],
+                            "models/gemini-3.1-flash-lite",
+                            "the conversation model must not receive subtasks")
+        rejected = payload.get("rejected") or {}
+        self.assertTrue(any("primary conversation model" in str(v)
+                            for v in rejected.values()))
+
     def test_dispatch_excludes_paid_when_off(self):
         p = self.run_router("dispatch", "--task", "write a http server",
                             "--complexity", "low", "--json")

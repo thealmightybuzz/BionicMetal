@@ -242,10 +242,14 @@ enum DispatcherTools {
     /// One-line hint appended to the capability prompt so a routed model knows
     /// the broker is available natively rather than through a shell.
     static let usageHint = """
-    Dispatcher tools are available natively: dispatcher_interact hands work to \
-    the dispatcher and returns an id; dispatcher_result/dispatcher_updates read \
-    it back; dispatcher_inbox lists what finished. Prefer them over shell calls \
-    to the dispatcher CLI.
+    You are the primary interaction model: you talk to the user and you own the \
+    plan. The dispatcher runs subtasks on other models. To use it, split the \
+    work into independent subtasks and call dispatcher_interact once per \
+    subtask — several calls in a row run IN PARALLEL; dispatcher_result and \
+    dispatcher_updates read them back, dispatcher_inbox lists finished work. \
+    The dispatcher never routes work back to you, so give each subtask a \
+    self-contained prompt with the context it needs, then synthesise the \
+    results yourself. Prefer these tools over shell calls to the CLI.
     """
 
     // MARK: - Helpers

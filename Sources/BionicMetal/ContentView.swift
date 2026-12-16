@@ -496,29 +496,9 @@ struct ChatPaneView: View {
                 Text("This permanently removes the conversation from disk.")
             }
 
-            if routerControl.enabled {
-                // Dispatch owns model choice: the menu is locked and shows the
-                // model the dispatcher picked for the latest message.
-                HStack(spacing: 5) {
-                    Image(systemName: "lock.fill")
-                        .font(.system(size: 9))
-                    Text(chat.dispatchedModelLabel.map { "Dispatcher → \($0)" }
-                         ?? "Dispatcher · auto")
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.8))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(Capsule().fill(.white.opacity(0.08)))
-                .frame(maxWidth: 300, alignment: .leading)
-                .help("Model choice is locked to the dispatcher while Dispatch is "
-                      + "on. It picks a model per message; the latest choice is "
-                      + "shown here. Switch to Single to choose a model yourself.")
-                .accessibilityLabel("Model (dispatcher-controlled)")
-            } else {
-                Menu {
+            // The user always picks the primary interaction model; Dispatch
+            // mode only changes which tools that model has (delegation).
+            Menu {
                     let local = chat.models.filter { !$0.isCloud && !$0.isLMStudioCloud }
                     let lmsCloud = chat.models.filter(\.isLMStudioCloud)
                     let cloud = chat.models.filter { $0.isCloud }
@@ -553,7 +533,6 @@ struct ChatPaneView: View {
                 }
                 .frame(maxWidth: 300, alignment: .leading)
                 .accessibilityLabel("Model")
-            }
 
             Menu {
                 ForEach(["auto", "off", "low", "medium", "high"], id: \.self) { level in
@@ -581,7 +560,7 @@ struct ChatPaneView: View {
             .pickerStyle(.segmented)
             .frame(width: 132)
             .font(.system(size: 9, design: .monospaced))
-            .help("Single: use the selected model. Dispatch: the dispatcher picks a model per message (policy in the dispatcher dashboard).")
+            .help("Single: the chosen model executes everything itself. Dispatch: the chosen model stays your conversation partner and can split the task into parallel subtasks through the dispatcher.")
             .accessibilityLabel("Dispatcher control")
 
             toolModeMenu

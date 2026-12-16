@@ -4,7 +4,7 @@ import Foundation
 /// the repository `VERSION` file by `scripts/bump_version.sh` and is surfaced
 /// in the BionicMetal status strip.
 public enum DispatcherCoreInfo {
-    public static let version = "0.5.6"
+    public static let version = "0.6.0"
 }
 
 /// Thin Swift bridge to the dispatcher (`Dispatcher/router.py`).
@@ -12,6 +12,13 @@ public enum DispatcherCoreInfo {
 /// The router owns the Gemini key, quota reservations, paid gate, usage ledger
 /// and idempotency journal. BionicMetal must never call Gemini directly: it
 /// runs `router.py call` / `router.py stream` and consumes the result.
+/// The primary interaction model the user selected in the chat pane. Read
+/// when building the dispatcher subprocess environment so subtask routing
+/// never hands the conversation back to its own model.
+enum RouterPrimaryModel {
+    nonisolated(unsafe) static var identifier: String?
+}
+
 public struct RouterClient: Sendable {
     public struct ModelInfo: Sendable, Identifiable {
         public let name: String
@@ -194,6 +201,9 @@ public struct RouterClient: Sendable {
             process.arguments = args
             var env = ProcessInfo.processInfo.environment
             env["MODEL_ROUTER_WORKSPACE"] = Self.workspaceID
+            if let primary = RouterPrimaryModel.identifier {
+                env["MODEL_ROUTER_PRIMARY_MODEL"] = primary
+            }
             process.environment = env
 
             let outPipe = Pipe()

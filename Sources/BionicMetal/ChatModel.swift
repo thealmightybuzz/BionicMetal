@@ -46,10 +46,9 @@ final class ChatModel: ObservableObject {
     @Published var messages: [Message] = []
     @Published var input: String = ""
     @Published var models: [AppModel] = []
-    @Published var selectedModel: String = ""
-    /// The model the dispatcher chose for the latest message, shown in place
-    /// of the (locked) model menu while Dispatch is on.
-    @Published var dispatchedModelLabel: String?
+    @Published var selectedModel: String = "" {
+        didSet { RouterPrimaryModel.identifier = selectedModel }
+    }
     @Published var reasoning: String = "auto"
     @Published var serverURLString: String = AppSettings.serverURLString()
     @Published var isStreaming = false
@@ -61,12 +60,12 @@ final class ChatModel: ObservableObject {
     @Published var workspaces: [Workspace] = []
     @Published var activeWorkspaceID: String = WorkspaceStore.activeID()
 
-    /// Manual model selection is authoritative: choosing a model switches the
-    /// pane out of Dispatch mode so the router cannot silently replace it.
+    /// The user always owns the primary interaction model. Single mode: it
+    /// executes everything itself. Dispatch mode: it stays the conversation
+    /// partner and may split the task into parallel subtasks via the
+    /// dispatcher tools. Selecting a model never changes the mode.
     @MainActor func selectModel(_ id: String) {
         selectedModel = id
-        dispatchedModelLabel = nil
-        RouterControlSettings.shared.enabled = false
     }
 
     @Published var workspaceURL: URL
@@ -702,23 +701,13 @@ final class ChatModel: ObservableObject {
             var rounds = 0
             while rounds < 8 && !Task.isCancelled {
                 rounds += 1
-                self.dispatchExclusions = []
-                var calls = await self.streamOnce(modelId: modelId, token: token)
-                // If the dispatcher's pick fails before producing text (tokens
-                // exhausted, LM Studio offline, model gone), try its next
-                // candidate once instead of stranding the message on a dead
-                // model.
-                if self.lastStreamFailed, self.lastStreamEffectiveID != nil,
-                   RouterControlSettings.shared.enabled,
-                   !Task.isCancelled, token == runToken {
-                    self.dispatchExclusions.insert(self.lastStreamEffectiveID!)
-                    calls = await self.streamOnce(modelId: modelId, token: token)
-                }
+                let calls = await self.streamOnce(modelId: modelId, token: token)
                 if Task.isCancelled || calls.isEmpty { break }
                 for call in calls {
                     if Task.isCancelled { break }
                     var approved = false
-                    if DispatcherTools.handles(call.name) {
+                    if DispatcherTools.handles(call.name),
+                       RouterControlSettings.shared.enabled {
                         // Broker calls are governed by the dispatcher's own
                         // policy, quota and billing gates, and a single job can
                         // be polled many times: never prompt per call.
@@ -773,39 +762,6 @@ final class ChatModel: ObservableObject {
         }
     }
 
-    /// When dispatcher control is enabled, ask the router for a primary/fallback
-    /// model and use the first candidate present in the current catalog.
-    private func dispatcherSelectedModel(fallback: String) async -> String {
-        guard RouterControlSettings.shared.enabled,
-              let router = RouterClient() else { return fallback }
-        let prompt = messages.last(where: { $0.role == .user })?.text ?? input
-        guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return fallback
-        }
-        let complexity = prompt.count > 6_000 ? "high"
-            : (prompt.count > 1_200 ? "medium" : "low")
-        guard let result = try? await router.dispatch(
-            task: String(prompt.prefix(2_000)), complexity: complexity,
-            policy: RouterControlSettings.shared.policy) else {
-            return fallback
-        }
-        var ids: [String] = []
-        if let primary = result["primary"] as? [String: Any],
-           let model = primary["model"] as? String { ids.append(model) }
-        if let fallbacks = result["fallbacks"] as? [[String: Any]] {
-            ids += fallbacks.compactMap { $0["model"] as? String }
-        }
-        for id in ids {
-            if let match = catalogModel(forRouterID: id) {
-                guard !dispatchExclusions.contains(match.id) else { continue }
-                dispatchedModelLabel = match.label
-                status = "dispatcher → \(match.label)"
-                return match.id
-            }
-        }
-        return fallback
-    }
-
     func catalogModel(forRouterID id: String) -> AppModel? {
         if id.hasPrefix("models/") {
             return models.first { $0.id == "gemini:" + String(id.dropFirst(7)) }
@@ -838,17 +794,11 @@ final class ChatModel: ObservableObject {
         return models.first { $0.id == id || $0.name == id }
     }
 
-    /// Result flags from the last streamOnce attempt, used by the failover above.
-    private var lastStreamFailed = false
-    private var lastStreamEffectiveID: String?
-    /// Models the dispatcher already picked for this message that failed.
-    private var dispatchExclusions: Set<String> = []
 
     private func streamOnce(modelId: String, token: UUID) async -> [ToolCall] {
-        lastStreamFailed = false
-        lastStreamEffectiveID = nil
-        let effectiveModelId = await dispatcherSelectedModel(fallback: modelId)
-        lastStreamEffectiveID = effectiveModelId
+        // The user's chosen model always runs the conversation. Dispatch mode
+        // only adds delegation tools; it never swaps the model.
+        let effectiveModelId = modelId
         let (provider, modelName) = AppModel.parse(effectiveModelId)
         guard token == runToken else { return [] }
         messages.append(Message(role: .assistant, text: ""))
@@ -864,7 +814,8 @@ final class ChatModel: ObservableObject {
                                     + "\nCurrently routed to: \(effectiveModelId)")
                 }
             }
-            if toolsEnabled, DispatcherTools.isAvailable {
+            if toolsEnabled, RouterControlSettings.shared.enabled,
+               DispatcherTools.isAvailable {
                 // Deliver completions the model would otherwise have to
                 // remember to poll for, then tell it how to use the broker.
                 if let pending = await DispatcherTools.pendingNotifications() {
@@ -879,7 +830,11 @@ final class ChatModel: ObservableObject {
             switch provider {
             case .lmstudio:
                 stream = client.streamChat(model: modelName, messages: history,
-                                           tools: toolsEnabled ? ToolRegistry.specs : nil,
+                                           tools: toolsEnabled
+                    ? ToolRegistry.specs(includeDispatcher:
+                        RouterControlSettings.shared.enabled
+                            && DispatcherTools.isAvailable)
+                    : nil,
                                            reasoning: reasoning)
             case .gemini:
                 stream = client.streamGemini(model: modelName, messages: history)
@@ -923,7 +878,6 @@ final class ChatModel: ObservableObject {
             }
         } catch {
             guard token == runToken else { return [] }
-            lastStreamFailed = true
             status = "error: \(TransportHint.annotate(error, baseURL: serverURLString))"
             if let last = messages.last, last.role == .assistant, last.text.isEmpty {
                 messages.removeLast()
