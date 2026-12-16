@@ -398,7 +398,14 @@ final class LMSServerStore: ObservableObject {
         }
     }
 
-    func refreshAll() async {
+    /// Opening the model-server sheet used to shell out to lms three times
+    /// every time (ls, ps, link status). Results are cached briefly; the
+    /// Refresh button forces a real read.
+    private var lastFullRefresh = Date.distantPast
+
+    func refreshAll(force: Bool = false) async {
+        if !force, !models.isEmpty,
+           Date().timeIntervalSince(lastFullRefresh) < 10 { return }
         guard !refreshInFlight else { return }
         guard let executableURL else {
             errorText = LMSProcessError.executableMissing.localizedDescription
@@ -433,6 +440,7 @@ final class LMSServerStore: ObservableObject {
             sources = LMSModelSources(link: link)
             self.models = models.sorted { $0.title.localizedStandardCompare($1.title)
                 == .orderedAscending }
+            lastFullRefresh = Date()
             self.loaded = loaded
             hasLoadedInventory = true
             errorText = nil

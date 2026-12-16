@@ -4,6 +4,23 @@ All notable changes to cowcat.ai are documented here. Releases before
 v0.40.0 shipped as "BionicMetal"; entries below use the current name.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.40.5 — 2026-12-16
+### Changed (speed and efficiency pass, reviewed by gemini-3.1-flash-lite)
+- Transcript budgeting no longer runs the BPE tokenizer at all: per-message
+  estimates are arithmetic (~4 chars/token) memoised by message id, so a 5k
+  message rebuild costs a dictionary lookup per message instead of tokenizing
+  ~1.4M characters on the main actor. Cold launch to a laid-out window on the
+  5,247-message session: 0.7 s.
+- Streaming flushes coalesce at 12 Hz instead of 20 Hz: the transcript texture
+  is CoreText-rasterised on the main thread, and 20 Hz was pure waste for text.
+- The model-server sheet caches its lms reads for 10 s; opening it repeatedly no
+  longer shells out to lms three times each time. The Refresh button forces a
+  real read.
+
+Deferred (recorded for a later pass): moving rasterisation to a background
+queue with a tile cache (the reviewer's top suggestion; higher risk in the
+render path), and incremental session persistence (already background + atomic,
+so the gain is small).
 ## v0.40.4 — 2026-12-16
 ### Fixed
 - **Typing lag.** The composer's context meter recomputed a BPE token estimate
