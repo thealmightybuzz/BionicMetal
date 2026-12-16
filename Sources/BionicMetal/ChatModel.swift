@@ -722,12 +722,21 @@ final class ChatModel: ObservableObject {
     func approve() { resolveApproval(true) }
     func deny() { resolveApproval(false) }
 
+    /// Approve and remember the tool for future sessions - recorded before the
+    /// decision is resumed, so the call that triggered the prompt runs too.
+    func approveAlways() {
+        if let tool = pendingApproval?.call.name {
+            ToolPreferences.shared.allowAlways(tool)
+        }
+        resolveApproval(true)
+    }
+
     private func resolveApproval(_ approved: Bool) {
-        guard let cont = approvalContinuation else { return }  // no double-resume
         approvalTimeoutTask?.cancel()
         approvalTimeoutTask = nil
-        approvalContinuation = nil
         pendingApproval = nil
+        guard let cont = approvalContinuation else { return }  // no double-resume
+        approvalContinuation = nil
         cont.resume(returning: approved)
     }
 
@@ -957,7 +966,13 @@ final class ChatModel: ObservableObject {
 
     private func requestApproval(_ call: ToolCall,
                                  reason: String? = nil) async -> Bool {
-        await withCheckedContinuation { cont in
+        // "Always allow" short-circuits the very first prompt as well as later
+        // ones: the decision is consulted before asking.
+        if ToolPreferences.shared.isAlwaysAllowed(call.name) {
+            status = "allowed: \(call.name)"
+            return true
+        }
+        return await withCheckedContinuation { cont in
             pendingApproval = PendingApproval(call: call, reviewReason: reason)
             approvalContinuation = cont
             status = "approval needed: \(call.name)"

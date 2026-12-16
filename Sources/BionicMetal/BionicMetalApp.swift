@@ -77,6 +77,9 @@ struct BionicMetalApp: App {
         if args.contains("--server-launcher-test") {
             SelfTest.serverLauncherTest()
         }
+        if args.contains("--always-allow-test") {
+            SelfTest.alwaysAllowTest()
+        }
         if args.contains("--model-selection-test") {
             SelfTest.modelSelectionTest()
         }

@@ -2321,3 +2321,52 @@ extension SelfTest {
         exit((box.payload["status"] as? String) == "ok" && box.done ? 0 : 1)
     }
 }
+
+
+extension SelfTest {
+    /// `--always-allow-test`: "Always allow" must take effect for the call that
+    /// triggered the prompt and survive a relaunch (UserDefaults), and revoking
+    /// must restore prompting.
+    static func alwaysAllowTest() -> Never {
+        final class Box: @unchecked Sendable {
+            var done = false
+            var payload: [String: Any] = [:]
+        }
+        let box = Box()
+        Task { @MainActor in
+            let prefs = ToolPreferences.shared
+            let tool = "selftest_tool_\(UUID().uuidString.prefix(6))"
+            var checks: [String: Bool] = [:]
+
+            checks["starts_disallowed"] = !prefs.isAlwaysAllowed(tool)
+            prefs.allowAlways(tool)
+            checks["recorded_immediately"] = prefs.isAlwaysAllowed(tool)
+
+            // A fresh instance reads the persisted set (new session semantics).
+            let restarted = ToolPreferences()
+            checks["persists_across_sessions"] = restarted.isAlwaysAllowed(tool)
+
+            // approveAlways() must clear the card for the current call too.
+            let model = ChatModel()
+            model.pendingApproval = ChatModel.PendingApproval(
+                call: ToolCall(id: "selftest", name: tool, arguments: "{}"))
+            model.approveAlways()
+            checks["current_call_resolved"] = model.pendingApproval == nil
+
+            prefs.revokeAlwaysAllow(tool)
+            checks["revoke_restores_prompting"] = !prefs.isAlwaysAllowed(tool)
+
+            box.payload["checks"] = checks
+            box.payload["status"] = checks.values.allSatisfy { $0 } ? "ok" : "error"
+            box.done = true
+        }
+        let deadline = Date().addingTimeInterval(20)
+        while !box.done, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        emit(box.payload.merging(["status": box.done
+                                  ? box.payload["status"] as? String ?? "error"
+                                  : "timeout"]) { $1 })
+        exit((box.payload["status"] as? String) == "ok" && box.done ? 0 : 1)
+    }
+}

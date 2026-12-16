@@ -796,6 +796,8 @@ struct ChatPaneView: View {
                 // field must never approve a tool call (QA-8 default-deny).
                 Button("Deny") { chat.deny() }
                     .keyboardShortcut(.cancelAction)
+                Button("Always allow \(pending.call.name)") { chat.approveAlways() }
+                    .help("Approve now and never ask again for this tool")
                 Button("Approve") { chat.approve() }
             }
         }
@@ -860,6 +862,7 @@ private final class SettingsDraft: ObservableObject {
 private struct SettingsView: View {
     @State private var apiKeyField = ""
     @State private var keyStored = false
+    @ObservedObject private var toolPrefs = ToolPreferences.shared
     @ObservedObject var panes: PaneStore
     @Environment(\.dismiss) private var dismiss
     @StateObject private var draft = SettingsDraft()
@@ -918,6 +921,28 @@ private struct SettingsView: View {
                 .font(.caption)
             }
             .onAppear { keyStored = Keychain.read() != nil }
+            Divider()
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Always-allowed tools").font(.subheadline).bold()
+                    Text("\(toolPrefs.alwaysAllowed.count)")
+                        .font(.caption).opacity(0.6)
+                    Spacer()
+                }
+                if toolPrefs.alwaysAllowed.isEmpty {
+                    Text("None - every tool asks first.")
+                        .font(.caption).opacity(0.6)
+                } else {
+                    ForEach(toolPrefs.alwaysAllowed.sorted(), id: \.self) { tool in
+                        HStack {
+                            Text(tool).font(.system(size: 11, design: .monospaced))
+                            Spacer()
+                            Button("Revoke") { toolPrefs.revokeAlwaysAllow(tool) }
+                                .font(.caption)
+                        }
+                    }
+                }
+            }
             Divider()
             VStack(alignment: .leading, spacing: 8) {
                 HStack {

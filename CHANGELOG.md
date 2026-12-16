@@ -3,6 +3,19 @@
 All notable changes to BionicMetal are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.35.1 — 2026-12-15
+### Added
+- "Always allow <tool>" on the approval card: approves the current call and
+  remembers the tool, so it never prompts again - including the very call that
+  showed the prompt.
+- Settings lists the always-allowed tools with a Revoke button.
+
+### Fixed
+- Always-allow decisions persist in UserDefaults (verified across a fresh
+  preferences instance) and are consulted before prompting.
+- resolveApproval now clears the pending card even when no continuation is
+  attached, so a stale card can never block later approvals.
+
 ## v0.35.0 — 2026-12-15
 ### Added
 - Drag and drop files onto the prompt: dropped paths are inserted (quoted when
