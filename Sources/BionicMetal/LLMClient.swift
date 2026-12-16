@@ -134,7 +134,25 @@ struct LLMClient {
         let data: [Item]
     }
 
-    enum ClientError: Error, LocalizedError {
+    /// Thread-safe last-activity stamp for the streaming stall watchdog.
+final class StreamActivityClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last = Date()
+
+    func touch() {
+        lock.lock()
+        last = Date()
+        lock.unlock()
+    }
+
+    var age: TimeInterval {
+        lock.lock()
+        defer { lock.unlock() }
+        return Date().timeIntervalSince(last)
+    }
+}
+
+enum ClientError: Error, LocalizedError {
         case http(Int, String? = nil)
         case badResponse
         case badRequestBody
@@ -152,6 +170,9 @@ struct LLMClient {
     }
 
     let baseURL: URL  // e.g. http://127.0.0.1:1234/v1
+
+    /// No SSE data for this long means the stream is dead, not slow.
+    static let stallSeconds: TimeInterval = 120
 
     /// Reads at most `limit` characters of an error response so failures are
     /// legible without buffering an unbounded body.
@@ -187,6 +208,11 @@ struct LLMClient {
                     reasoning: String? = nil,
                     maxOutputTokens: Int? = nil) -> AsyncThrowingStream<StreamEvent, Error> {
         AsyncThrowingStream { continuation in
+            // Stall watchdog: a stream that stops producing bytes (linked
+            // device dropped, model wedged) would otherwise wait forever and
+            // leave the app spinning. Cancelling the task interrupts
+            // AsyncBytes, and the catch below reports a clear error.
+            let activity = StreamActivityClock()
             let task = Task {
                 do {
                     var req = URLRequest(
@@ -230,6 +256,7 @@ struct LLMClient {
                     var acc: [Int: (id: String, name: String, args: String)] = [:]
                     for try await line in bytes.lines {
                         if Task.isCancelled { break }
+                        activity.touch()
                         guard let event = SSEParser.event(from: line) else { continue }
                         if event.isDone { break }
                         if let error = event.error { throw ClientError.provider(error) }
@@ -267,10 +294,31 @@ struct LLMClient {
                     }
                     continuation.finish()
                 } catch {
-                    continuation.finish(throwing: error)
+                    // Cancelling the URLSession task surfaces as URLError.cancelled
+                    // (not CancellationError), so classify by the idle clock.
+                    if activity.age > Self.stallSeconds {
+                        continuation.finish(throwing: ClientError.provider(
+                            "stream stalled: no data for \(Int(Self.stallSeconds))s — "
+                            + "the model or its linked device stopped responding"))
+                    } else {
+                        continuation.finish(throwing: error)
+                    }
                 }
             }
-            continuation.onTermination = { _ in task.cancel() }
+            let watchdog = Task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 5_000_000_000)
+                    if Task.isCancelled { break }
+                    if activity.age > Self.stallSeconds {
+                        task.cancel()
+                        break
+                    }
+                }
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+                watchdog.cancel()
+            }
         }
     }
 
