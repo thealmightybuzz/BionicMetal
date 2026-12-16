@@ -917,6 +917,7 @@ private struct SettingsView: View {
     @State private var keyStatus: APIKeyStore.Status?
     @State private var canImportKey = false
     @ObservedObject private var toolPrefs = ToolPreferences.shared
+    @ObservedObject private var routerControl = RouterControlSettings.shared
     @ObservedObject var panes: PaneStore
     @Environment(\.dismiss) private var dismiss
     @StateObject private var draft = SettingsDraft()
@@ -998,6 +999,15 @@ private struct SettingsView: View {
                 .font(.caption)
             }
             .onAppear { refreshKeyState() }
+            Divider()
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle("Wake local models before dispatch",
+                       isOn: $routerControl.wakeLocalModels)
+                    .toggleStyle(.switch)
+                Text("Starts the LM Studio server when the dispatcher needs local "
+                     + "or LM Link models; they load just in time on first use.")
+                    .font(.caption).opacity(0.6)
+            }
             Divider()
             VStack(alignment: .leading, spacing: 8) {
                 HStack {

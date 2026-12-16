@@ -3,6 +3,20 @@
 All notable changes to the cowcat.ai dispatcher core are documented here.
 Versioning: SemVer, maintained independently from the cowcat.ai app.
 
+## v0.6.8 — 2026-12-16
+### Added
+- **Wake local models before dispatch.** `dispatch`, `interact`, `queue run`,
+  and `openai-call` for `local:`/`cloud:` models call `wake_local()` first: it
+  probes `GET /v1/models`, runs `lms server start` when nothing answers, then
+  re-probes. JIT loading does the rest on inference.
+- `COWCAT_AI_WAKE_LOCAL_MODELS` (`0`/`false`/`off`/`no` disables; unset = on).
+  The outcome is cached for 10 s per process and never fails a dispatch;
+  `dispatch`/`interact` results carry `local_wake`.
+
+### Verified
+- Six wake tests (default, disabled values, ready, start attempt, missing lms,
+  disabled no-op) plus wiring tests for dispatch and openai-call.
+
 ## v0.6.7 — 2026-12-16
 ### Fixed
 - `QueueWatcher.__init__` leaked the directory file descriptor (and the kqueue

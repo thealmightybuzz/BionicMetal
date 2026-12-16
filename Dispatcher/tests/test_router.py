@@ -226,6 +226,27 @@ class RouterTest(unittest.TestCase):
             cwd=self.tmp, capture_output=True, text=True, timeout=timeout,
             env=run_env)
 
+    def test_dispatch_reports_local_wake(self):
+        d = json.loads(self.run_router(
+            "dispatch", "--task", "summarize this document", "--json",
+            env={"COWCAT_AI_WAKE_LOCAL_MODELS": "0"}).stdout)
+        self.assertEqual(d.get("local_wake"), {"status": "disabled"})
+
+    def test_openai_call_wakes_local_server(self):
+        marker = os.path.join(self.tmp, "wake-attempted")
+        fake = os.path.join(self.tmp, "lms")
+        with open(fake, "w") as f:
+            f.write("#!/bin/sh\ntouch %s\nexit 0\n" % marker)
+        os.chmod(fake, 0o755)
+        self.run_router(
+            "openai-call", "--model", "cloud:test/fixture-model",
+            "--prompt", "hi", "--json", timeout=60,
+            env={"LMS_BIN": fake,
+                 "LMSTUDIO_BASE_URL": "http://127.0.0.1:9/v1",
+                 "COWCAT_AI_WAKE_LOCAL_MODELS": "1"})
+        self.assertTrue(os.path.exists(marker),
+                        "openai-call must try to start the local server")
+
     def test_unknown_model_exits_6(self):
         p = self.run_router("call", "--model", "models/gemini-3.9-ultra",
                             "--prompt", "hi")
@@ -1579,6 +1600,105 @@ def load_router_module(home, name):
         else:
             os.environ["MODEL_ROUTER_HOME"] = prev
     return mod
+
+
+class _ModelsStub:
+    """Answers GET /v1/models with one model id (JIT-style listing)."""
+
+    def __init__(self):
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = json.dumps({"data": [{"id": "stub-model"}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.httpd.server_address[1]
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+class WakeLocalTest(unittest.TestCase):
+    """Before dispatch, the dispatcher wakes the LM Studio server so local and
+    LM Link models are visible to a JIT-loading server. Never fatal."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="router-wake-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.home = os.path.join(self.tmp, "home")
+        os.makedirs(self.home)
+        self.mod = load_router_module(self.tmp, "router_wake_%d" % id(self))
+        self.addCleanup(os.environ.pop, "LMSTUDIO_BASE_URL", None)
+
+    def reset_caches(self):
+        self.mod._LMS_REACH_CACHE.update(at=0.0, ok=None)
+        self.mod._WAKE_CACHE.update(at=0.0, status=None)
+
+    def test_enabled_by_default(self):
+        self.assertTrue(self.mod.wake_local_enabled(environment={}))
+
+    def test_disabled_values(self):
+        for value in ("0", "false", "off", "no", "FALSE"):
+            self.assertFalse(self.mod.wake_local_enabled(
+                environment={"COWCAT_AI_WAKE_LOCAL_MODELS": value}), value)
+        self.assertTrue(self.mod.wake_local_enabled(
+            environment={"COWCAT_AI_WAKE_LOCAL_MODELS": "1"}))
+
+    def test_ready_when_server_answers(self):
+        with _ModelsStub() as stub:
+            os.environ["LMSTUDIO_BASE_URL"] = "http://127.0.0.1:%d/v1" % stub.port
+            self.reset_caches()
+            result = self.mod.wake_local(environment={"COWCAT_AI_WAKE_LOCAL_MODELS": "1"})
+            self.assertEqual(result["status"], "ready")
+
+    def test_starts_server_when_down(self):
+        marker = os.path.join(self.tmp, "started")
+        fake = os.path.join(self.tmp, "lms")
+        with open(fake, "w") as f:
+            f.write("#!/bin/sh\ntouch %s\nexit 0\n" % marker)
+        os.chmod(fake, 0o755)
+        os.environ["LMSTUDIO_BASE_URL"] = "http://127.0.0.1:9/v1"  # closed port
+        self.reset_caches()
+        result = self.mod.wake_local(environment={"LMS_BIN": fake,
+                                                  "COWCAT_AI_WAKE_LOCAL_MODELS": "1"})
+        self.assertTrue(os.path.exists(marker), "lms server start must be attempted")
+        self.assertEqual(result["status"], "unavailable")
+        self.assertTrue(result.get("reason"))
+
+    def test_missing_lms_is_unavailable(self):
+        os.environ["LMSTUDIO_BASE_URL"] = "http://127.0.0.1:9/v1"
+        self.reset_caches()
+        result = self.mod.wake_local(environment={"HOME": self.home,
+                                                  "PATH": "/usr/bin:/bin"})
+        self.assertEqual(result["status"], "unavailable")
+        self.assertIn("lms", result.get("reason", ""))
+
+    def test_disabled_never_probes_or_starts(self):
+        marker = os.path.join(self.tmp, "started")
+        fake = os.path.join(self.tmp, "lms")
+        with open(fake, "w") as f:
+            f.write("#!/bin/sh\ntouch %s\nexit 0\n" % marker)
+        os.chmod(fake, 0o755)
+        self.reset_caches()
+        result = self.mod.wake_local(environment={"LMS_BIN": fake,
+                                                  "COWCAT_AI_WAKE_LOCAL_MODELS": "0"})
+        self.assertEqual(result["status"], "disabled")
+        self.assertFalse(os.path.exists(marker))
 
 
 class QueueRunnerSignalTest(unittest.TestCase):

@@ -4,7 +4,7 @@ import Foundation
 /// the repository `VERSION` file by `scripts/bump_version.sh` and is surfaced
 /// in the cowcat.ai status strip.
 public enum DispatcherCoreInfo {
-    public static let version = "0.6.7"
+    public static let version = "0.6.8"
 }
 
 /// Thin Swift bridge to the dispatcher (`Dispatcher/router.py`).
@@ -131,6 +131,11 @@ public struct RouterClient: Sendable {
 
     public static var isAvailable: Bool { locateScript() != nil }
 
+    /// Value for COWCAT_AI_WAKE_LOCAL_MODELS in a dispatcher subprocess.
+    nonisolated public static func wakeLocalEnvironmentValue(_ enabled: Bool) -> String {
+        enabled ? "1" : "0"
+    }
+
     // MARK: - Public commands
 
     public func listGeminiModels(includeBlacklisted: Bool = false) async throws -> [ModelInfo] {
@@ -217,6 +222,8 @@ public struct RouterClient: Sendable {
             if let primary = RouterPrimaryModel.identifier {
                 env["MODEL_ROUTER_PRIMARY_MODEL"] = primary
             }
+            env["COWCAT_AI_WAKE_LOCAL_MODELS"] = Self.wakeLocalEnvironmentValue(
+                RouterControlSettings.wakeLocalModelsEnabled())
             process.environment = env
 
             let outPipe = Pipe()
@@ -498,6 +505,8 @@ public struct RouterClient: Sendable {
         var env = ProcessInfo.processInfo.environment
         env["MODEL_ROUTER_WORKSPACE"] = Self.workspaceID
         env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["COWCAT_AI_WAKE_LOCAL_MODELS"] = Self.wakeLocalEnvironmentValue(
+            RouterControlSettings.wakeLocalModelsEnabled())
         process.environment = env
 
         let outPipe = Pipe()

@@ -114,6 +114,7 @@ Swift constant matches the dispatcher version file.
 | `COWCAT_AI_ENABLE_MANAGED_RESEARCH` | Opt in to managed Gemini/OpenAI research adapters |
 | `COWCAT_AI_OPENAI_RESEARCH_MODEL` | Managed research model override |
 | `COWCAT_AI_DEVICE_POLICY` | Dispatcher device policy path |
+| `COWCAT_AI_WAKE_LOCAL_MODELS` | Start the LM Studio server and query local/LM Link models before dispatch (default on; `0` disables) |
 | `MODEL_ROUTER_SCRIPT` / `_PYTHON` / `_HOME` / `_WORKSPACE` | Dispatcher resolution and state |
 
 The pre-rename `BIONIC_METAL_*` / `METAL_BIONIC_*` names remain accepted as

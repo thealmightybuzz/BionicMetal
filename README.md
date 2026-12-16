@@ -20,7 +20,9 @@ cowcat.ai is a fast, focused front end for models you already have running:
   citation audit, and written reports.
 - **Dispatch**: hand work to a separate dispatcher that picks models by
   capability and policy, tracks quota and cost, and runs a durable queue while
-  you keep chatting.
+  you keep chatting. **Wake local models** (on by default) starts the LM Studio
+  server and queries local/LM Link models before it routes, so they load just
+  in time.
 - **Model control**: start/stop LM Studio, load and unload local models with
   context/GPU/TTL options, and manage linked devices — all from the app.
 - **Workspaces**: project folders (any number), LM Link devices, SSH hosts, and
