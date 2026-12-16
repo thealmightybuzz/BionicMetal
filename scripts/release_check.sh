@@ -28,8 +28,10 @@ APP_FLAGS=$(grep -oE '"--[a-z0-9-]*(test|selftest|ping|state|timeout)"' \
             Sources/BionicMetal/BionicMetalApp.swift | tr -d '"' | sort -u)
 CI_FLAGS=$(grep -oE '\-\-[a-z0-9-]+' .github/workflows/ci.yml | sort -u)
 # Flags that need a live/networked environment; CI cannot run them.
+# --server-launcher-test stops and starts a real LM Studio server via `lms`,
+# which a clean runner does not have.
 EXCLUDED=(--agent-ping --chat-ping --dispatcher-ping --remote-browser-test
-          --research-web-test --ssh-test --ws-state)
+          --research-web-test --ssh-test --ws-state --server-launcher-test)
 for flag in ${(f)APP_FLAGS}; do
   if printf '%s\n' "$CI_FLAGS" | grep -qx -- "$flag"; then continue; fi
   if (( ${EXCLUDED[(Ie)$flag]} )); then continue; fi
