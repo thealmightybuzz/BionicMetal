@@ -13,13 +13,13 @@ enum AppVersionInfo {
 /// version and the linked dispatcher core version.
 struct VersionStatusBadge: View {
     var body: some View {
-        Text("BionicMetal v\(AppVersionInfo.version) · dispatcher v\(DispatcherCoreInfo.version)")
+        Text("BionicMetal v\(AppVersionInfo.version) - dispatcher v\(DispatcherCoreInfo.version)")
             .font(.system(size: 10, weight: .medium, design: .monospaced))
             .foregroundStyle(.white.opacity(0.78))
             .padding(.horizontal, 9)
             .padding(.vertical, 3)
             .background(Color.black.opacity(0.9), in: Capsule())
             .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 1))
-            .help("BionicMetal \(AppVersionInfo.version) · dispatcher core \(DispatcherCoreInfo.version)")
+            .help("BionicMetal \(AppVersionInfo.version) - dispatcher core \(DispatcherCoreInfo.version)")
     }
 }

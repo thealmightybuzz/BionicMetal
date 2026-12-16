@@ -379,7 +379,7 @@ struct ResearchTask: Codable, Identifiable {
 
     var title: String {
         let cleaned = question.trimmingCharacters(in: .whitespacesAndNewlines)
-        return cleaned.count > 70 ? String(cleaned.prefix(70)) + "…" : cleaned
+        return cleaned.count > 70 ? String(cleaned.prefix(70)) + "..." : cleaned
     }
 
     mutating func addEvent(_ phase: ResearchPhase, _ message: String) {

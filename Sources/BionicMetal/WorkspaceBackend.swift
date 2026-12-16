@@ -65,7 +65,7 @@ final class LocalBackend: WorkspaceBackend, @unchecked Sendable {
             let capped = data.prefix(cap)
             let text = String(data: capped, encoding: .utf8)
                 ?? String(decoding: capped, as: UTF8.self)
-            return .ok(data.count > cap ? text + "\n…(truncated)" : text)
+            return .ok(data.count > cap ? text + "\n...(truncated)" : text)
         } catch {
             return .error(error.localizedDescription)
         }

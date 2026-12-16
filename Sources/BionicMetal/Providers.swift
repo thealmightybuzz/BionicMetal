@@ -29,12 +29,12 @@ struct AppModel: Identifiable, Hashable {
     static func lmStudio(name: String, origin: ModelOrigin) -> AppModel {
         let marker: String
         switch origin {
-        case .local: marker = "◉"
-        case .lmLink: marker = "⛓"
-        case .remoteEndpoint: marker = "↗"
-        case .unknown: marker = "◇"
+        case .local: marker = "(o)"
+        case .lmLink: marker = "link"
+        case .remoteEndpoint: marker = ">"
+        case .unknown: marker = "<>"
         }
-        let label = "\(marker) \(origin.label) · \(name)"
+        let label = "\(marker) \(origin.label) - \(name)"
         return AppModel(id: qualify(provider: .lmstudio, name: name),
                         provider: .lmstudio, name: name, label: label,
                         origin: origin)
@@ -77,7 +77,7 @@ enum ModelCatalog {
             .filter(\.isFree)
             .map {
                 AppModel(id: AppModel.qualify(provider: .gemini, name: $0.name),
-                         provider: .gemini, name: $0.name, label: "☁︎ " + $0.name)
+                         provider: .gemini, name: $0.name, label: "[cloud] " + $0.name)
             }
     }
 

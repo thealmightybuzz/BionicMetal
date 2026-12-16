@@ -533,7 +533,7 @@ enum SelfTest {
         checks["tool_visibility_off_result"] = !ToolVisibility.shouldDisplay(
             role: "tool", text: "output", hasToolCalls: false, includeToolCalls: false)
         checks["tool_visibility_off_placeholder"] = !ToolVisibility.shouldDisplay(
-            role: "assistant", text: "🔧 read_file", hasToolCalls: true, includeToolCalls: false)
+            role: "assistant", text: "[tool] read_file", hasToolCalls: true, includeToolCalls: false)
         checks["tool_visibility_keep_answer"] = ToolVisibility.shouldDisplay(
             role: "assistant", text: "Here is the answer.", hasToolCalls: true,
             includeToolCalls: false)
@@ -548,16 +548,16 @@ enum SelfTest {
         checks["status_ready"] = ChatStatusClassifier.activity(
             isStreaming: false, hasApproval: false, status: "connected") == .ready
         checks["status_connecting"] = ChatStatusClassifier.activity(
-            isStreaming: false, hasApproval: false, status: "connecting…") == .connecting
+            isStreaming: false, hasApproval: false, status: "connecting...") == .connecting
         checks["status_thinking"] = ChatStatusClassifier.activity(
-            isStreaming: true, hasApproval: false, status: "thinking…") == .thinking
+            isStreaming: true, hasApproval: false, status: "thinking...") == .thinking
         checks["status_approval"] = ChatStatusClassifier.activity(
             isStreaming: true, hasApproval: true, status: "waiting") == .approval
         checks["status_error"] = ChatStatusClassifier.activity(
             isStreaming: false, hasApproval: false, status: "error: unavailable") == .error
         checks["status_offline"] = ChatStatusClassifier.activity(
             isStreaming: false, hasApproval: false,
-            status: "LM Studio offline — cloud models only") == .offline
+            status: "LM Studio offline - cloud models only") == .offline
         let ok = checks.values.allSatisfy { $0 }
         emit(["status": ok ? "ok" : "error", "checks": checks])
         exit(ok ? 0 : 1)
@@ -676,7 +676,7 @@ enum SelfTest {
             + String(repeating: "This report contains a supported claim [S1].\n", count: 5)
         checks["quality_evaluator"] = ResearchEvaluation.evaluate(qualityTask).passes
 
-        // B6: SSRF — loopback, private, metadata, and link-local URLs must be
+        // B6: SSRF - loopback, private, metadata, and link-local URLs must be
         // rejected while public hosts pass.
         let ssrfLoopback = URL(string: "http://127.0.0.1:5000/x")
         let ssrfLocalhost = URL(string: "http://localhost/x")
@@ -727,7 +727,7 @@ enum SelfTest {
                 forKey: "BionicMetalTrustedResearchEndpoints")
         }
 
-        // B4: paid budget reservation accounting — reservations are tracked
+        // B4: paid budget reservation accounting - reservations are tracked
         // separately from committed spend and counted together for the cap.
         checks["budget_accounting_helpers"] =
             ResearchMetrics().paidBudgetUse == 0
@@ -1073,8 +1073,8 @@ enum SelfTest {
                                             origin: .remoteEndpoint(name: "Mac")).label
         let unknownLabel = AppModel.lmStudio(name: "mystery", origin: .unknown).label
         checks["model_labels"] = localLabel.contains("This Mac")
-            && linkLabel.contains("LM Link · Studio")
-            && remoteLabel.contains("Remote endpoint · Mac")
+            && linkLabel.contains("LM Link - Studio")
+            && remoteLabel.contains("Remote endpoint - Mac")
             && !unknownLabel.contains("This Mac")
         checks["port_format"] = TechnicalFormat.port(1234) == "1234"
             && !TechnicalFormat.port(1234).contains(",")
@@ -1319,9 +1319,11 @@ enum SelfTest {
             let model = ChatModel()
             RouterControlSettings.shared.enabled = true
             model.selectModel("lmstudio:test-model")
+            // Selecting a model never changes the mode: the user always owns
+            // the primary interaction model.
             let checks: [String: Bool] = [
                 "selection_applied": model.selectedModel == "lmstudio:test-model",
-                "dispatch_disabled": !RouterControlSettings.shared.enabled,
+                "dispatch_preserved": RouterControlSettings.shared.enabled,
             ]
             box.payload["checks"] = checks
             box.payload["status"] = checks.values.allSatisfy { $0 } ? "ok" : "error"
@@ -1447,7 +1449,7 @@ enum SelfTest {
             c["roundtrip"] = paneA.activeWorkspaceID == "local"
                 && !paneA.currentSessionId.isEmpty
 
-            // A single pane must survive repeated remote → This Mac round trips.
+            // A single pane must survive repeated remote -> This Mac round trips.
             var repeats = true
             for _ in 0..<3 {
                 paneA.switchWorkspace("link-testdevice")
@@ -1872,7 +1874,7 @@ enum SelfTest {
 
     /// Live end-to-end check of the native dispatcher tools, without a model in
     /// the loop: submit work, follow progress, collect the result, read the
-    /// inbox — the exact call sequence a routed model performs.
+    /// inbox - the exact call sequence a routed model performs.
     /// Usage: BionicMetal --dispatcher-ping [--model local:...] [--prompt TEXT]
     static func dispatcherPing() -> Never {
         let args = ProcessInfo.processInfo.arguments
@@ -2132,6 +2134,7 @@ enum SelfTest {
                         model: model, messages: history, tools: ToolRegistry.specs) {
                         switch event {
                         case .text(let d): text += d
+                        case .reasoning: break
                         case .toolCalls(let c): calls = c
                         }
                     }

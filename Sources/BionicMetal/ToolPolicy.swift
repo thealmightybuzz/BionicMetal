@@ -99,7 +99,7 @@ enum ToolVisibility {
                               includeToolCalls: Bool) -> Bool {
         if includeToolCalls { return true }
         if role == "tool" { return false }
-        if role == "assistant", hasToolCalls, text.hasPrefix("🔧 ") {
+        if role == "assistant", hasToolCalls, text.hasPrefix("[tool] ") {
             return false
         }
         return true

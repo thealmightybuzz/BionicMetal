@@ -96,9 +96,9 @@ final class SkillStore: ObservableObject {
     }
 
     /// Skill locations Bionic itself uses:
-    ///   global  — ~/.lmstudio/skills (installed by the user)
-    ///   bundled — skills shipped inside LM Studio Bionic
-    ///   project — <workspace folder>/skills and <workspace folder>/.agents/skills
+    ///   global  - ~/.lmstudio/skills (installed by the user)
+    ///   bundled - skills shipped inside LM Studio Bionic
+    ///   project - <workspace folder>/skills and <workspace folder>/.agents/skills
     nonisolated private static func roots(workspaceURL: URL?) -> [(URL, String)] {
         let home = FileManager.default.homeDirectoryForCurrentUser
         var roots: [(URL, String)] = [

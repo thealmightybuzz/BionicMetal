@@ -1,0 +1,345 @@
+import CryptoKit
+import Foundation
+import SQLite3
+
+private let bionicImportTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+/// A tiny fixture writer for `--import-bionic-test`. It creates a throwaway
+/// Bionic-shaped app root so the importer can be exercised offline.
+private final class BionicImportFixtureDB {
+    private var db: OpaquePointer?
+
+    init(path: URL) throws {
+        var handle: OpaquePointer?
+        let rc = sqlite3_open_v2(path.path, &handle,
+                                 SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil)
+        guard rc == SQLITE_OK, let handle else {
+            if let handle { sqlite3_close(handle) }
+            throw BionicImportError.sqlite("could not create fixture database")
+        }
+        db = handle
+        try exec("""
+        create table sessions (
+            session_id text primary key,
+            session_name text,
+            committed_head_entry_id text,
+            session_json text not null,
+            updated_timestamp integer not null,
+            is_transient integer not null default 0,
+            is_temporary integer not null default 0
+        );
+        create table chat_entries (
+            id text primary key,
+            previous_id text,
+            entry_json text not null
+        );
+        """)
+    }
+
+    deinit { if let db { sqlite3_close(db) } }
+
+    func exec(_ sql: String) throws {
+        guard let db, sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else {
+            throw BionicImportError.sqlite("fixture exec failed")
+        }
+    }
+
+    func insertEntry(id: String, previousID: String?, json: String) throws {
+        let sql = "insert into chat_entries (id, previous_id, entry_json) values (?, ?, ?)"
+        var stmt: OpaquePointer?
+        guard let db, sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK,
+              let stmt else { throw BionicImportError.sqlite("fixture entry prepare") }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, id, -1, bionicImportTransient)
+        if let previousID {
+            sqlite3_bind_text(stmt, 2, previousID, -1, bionicImportTransient)
+        } else {
+            sqlite3_bind_null(stmt, 2)
+        }
+        sqlite3_bind_text(stmt, 3, json, -1, bionicImportTransient)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw BionicImportError.sqlite("fixture entry insert")
+        }
+    }
+
+    func insertSession(id: String, name: String?, head: String?,
+                       updated: Int64, json: String,
+                       transient: Bool, temporary: Bool) throws {
+        let sql = """
+        insert into sessions
+        (session_id, session_name, committed_head_entry_id, session_json,
+         updated_timestamp, is_transient, is_temporary)
+        values (?, ?, ?, ?, ?, ?, ?)
+        """
+        var stmt: OpaquePointer?
+        guard let db, sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK,
+              let stmt else { throw BionicImportError.sqlite("fixture session prepare") }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, id, -1, bionicImportTransient)
+        if let name {
+            sqlite3_bind_text(stmt, 2, name, -1, bionicImportTransient)
+        } else {
+            sqlite3_bind_null(stmt, 2)
+        }
+        if let head {
+            sqlite3_bind_text(stmt, 3, head, -1, bionicImportTransient)
+        } else {
+            sqlite3_bind_null(stmt, 3)
+        }
+        sqlite3_bind_text(stmt, 4, json, -1, bionicImportTransient)
+        sqlite3_bind_int64(stmt, 5, updated)
+        sqlite3_bind_int(stmt, 6, transient ? 1 : 0)
+        sqlite3_bind_int(stmt, 7, temporary ? 1 : 0)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw BionicImportError.sqlite("fixture session insert")
+        }
+    }
+}
+
+extension SelfTest {
+    /// `--import-bionic [--dry-run] [--project <id>]`: import into the
+    /// workspace resolved by BionicMetal (current folder for CLI runs).
+    static func bionicImportRun(dryRun: Bool, project: String?) -> Never {
+        let workspace = WorkspaceLocation.resolve()
+        do {
+            var candidates = try BionicImporter.scan()
+            if let project, !project.isEmpty {
+                candidates = candidates.filter { $0.projectID == project }
+            }
+            if candidates.isEmpty {
+                emitImport(["status": "empty",
+                            "workspace": workspace.path,
+                            "message": project == nil
+                                ? "No importable Bionic sessions found"
+                                : "No importable sessions for project \(project!)"])
+            }
+            let report = try BionicImporter.importSessions(
+                candidates, workspaceURL: workspace, dryRun: dryRun)
+            var payload: [String: Any] = [
+                "status": report.errors.isEmpty ? "ok" : "error",
+                "workspace": workspace.path,
+                "dry_run": report.dryRun,
+                "candidates": candidates.count,
+                "imported": report.importedCount,
+                "messages": report.messageCount,
+                "skipped_existing": report.skippedExisting,
+                "skipped_entries": report.skippedEntries,
+                "errors": report.errors,
+                "sessions": report.imported.map {
+                    ["id": $0.id, "title": $0.title, "messages": $0.messageCount]
+                },
+            ]
+            payload["projects"] = Dictionary(grouping: candidates, by: \.projectName)
+                .mapValues(\.count)
+            emitImport(payload)
+        } catch {
+            emitImport(["status": "error",
+                        "workspace": workspace.path,
+                        "error": error.localizedDescription])
+        }
+    }
+
+    /// `--import-bionic-test`: offline fixture covering visible/transient
+    /// sessions, hidden entries, tool calls/results, dry run, and idempotency.
+    static func bionicImportTest() -> Never {
+        var checks: [String: Bool] = [:]
+        var detail: [String: Any] = [:]
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory
+            .appendingPathComponent("bm-bionic-import-\(UUID().uuidString.prefix(8))",
+                                    isDirectory: true)
+        let base = root.appendingPathComponent("bionic", isDirectory: true)
+        let workspace = root.appendingPathComponent("workspace", isDirectory: true)
+        let dryWorkspace = root.appendingPathComponent("dry-workspace", isDirectory: true)
+        let projectDir = base.appendingPathComponent("projects/proj-1", isDirectory: true)
+        let dbURL = projectDir.appendingPathComponent(".internal/ng-sessions.sqlite")
+
+        do {
+            try fm.createDirectory(at: projectDir.appendingPathComponent(".internal"),
+                                   withIntermediateDirectories: true)
+            try fm.createDirectory(at: workspace, withIntermediateDirectories: true)
+            try fm.createDirectory(at: dryWorkspace, withIntermediateDirectories: true)
+
+            let registry: [String: Any] = [
+                "json": [
+                    "version": 1,
+                    "projects": [[
+                        "proj-1",
+                        ["path": projectDir.path,
+                         "projectWorkingDirectoryPath": workspace.path],
+                    ]],
+                ],
+            ]
+            let registryURL = base.appendingPathComponent(".internal/projects-registry.json")
+            try fm.createDirectory(at: registryURL.deletingLastPathComponent(),
+                                   withIntermediateDirectories: true)
+            try JSONSerialization.data(withJSONObject: registry, options: [.sortedKeys])
+                .write(to: registryURL)
+            try JSONSerialization.data(withJSONObject: ["name": "Fixture Project"])
+                .write(to: projectDir.appendingPathComponent("project.json"))
+
+            let db = try BionicImportFixtureDB(path: dbURL)
+            func json(_ object: [String: Any]) -> String {
+                String(decoding: try! JSONSerialization.data(
+                    withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)
+            }
+            try db.insertEntry(id: "e1", previousID: nil, json: json([
+                "id": "e1", "type": "message",
+                "message": ["role": "user", "parts": [
+                    ["type": "text", "text": "Hello fixture"],
+                ]],
+            ]))
+            try db.insertEntry(id: "e2", previousID: "e1", json: json([
+                "id": "e2", "previousId": "e1", "hidden": true, "type": "message",
+                "message": ["role": "user", "noAssistantResponse": true, "parts": [
+                    ["type": "text", "text": "<environment>synthetic</environment>"],
+                ]],
+            ]))
+            try db.insertEntry(id: "e3", previousID: "e2", json: json([
+                "id": "e3", "previousId": "e2", "type": "message",
+                "message": ["role": "assistant", "parts": [
+                    ["type": "text", "text": "Checking."],
+                    ["type": "toolCallRequest", "uniqueToolCallId": "u1",
+                     "modelToolCallId": "call_1", "name": "read_file",
+                     "parameters": ["path": "note.txt"],
+                     "parametersText": "{\"path\":\"note.txt\"}"],
+                ]],
+            ]))
+            try db.insertEntry(id: "e4", previousID: "e3", json: json([
+                "id": "e4", "previousId": "e3", "type": "message",
+                "message": ["role": "tool", "parts": [
+                    ["type": "toolCallResult", "uniqueToolCallId": "u1",
+                     "modelToolCallId": "call_1",
+                     "result": [["type": "text", "text": "file contents"]]],
+                ]],
+            ]))
+            try db.insertEntry(id: "e5", previousID: "e4", json: json([
+                "id": "e5", "previousId": "e4", "type": "message",
+                "message": ["role": "assistant", "parts": [
+                    ["type": "text", "text": "Done."],
+                ]],
+            ]))
+            try db.insertEntry(id: "e6", previousID: "e5", json: json([
+                "id": "e6", "previousId": "e5", "type": "stateChange",
+                "stateChanges": [],
+            ]))
+            try db.insertEntry(id: "e7", previousID: "e6", json: json([
+                "id": "e7", "previousId": "e6", "hidden": true,
+                "type": "fileAttachment",
+            ]))
+            let sessionJSON = json([
+                "programId": "lmstudio/bionic-omni",
+                "modelSpecifier": ["type": "cloudInference", "model": "test/model"],
+            ])
+            try db.insertSession(id: "s-visible", name: "Fixture Chat", head: "e7",
+                                 updated: 1_700_000_000_000, json: sessionJSON,
+                                 transient: false, temporary: false)
+            try db.insertEntry(id: "t1", previousID: nil, json: json([
+                "id": "t1", "type": "message",
+                "message": ["role": "user", "parts": [
+                    ["type": "text", "text": "transient"],
+                ]],
+            ]))
+            try db.insertSession(id: "s-transient", name: "Transient", head: "t1",
+                                 updated: 1_700_000_100_000, json: sessionJSON,
+                                 transient: true, temporary: false)
+
+            let beforeHash = sha256(dbURL)
+            let candidates = try BionicImporter.scan(baseURL: base)
+            checks["scan_one_visible"] = candidates.count == 1
+            let candidate = candidates.first
+            checks["candidate_identity"] = candidate?.bionicSessionID == "s-visible"
+            checks["candidate_title"] = candidate?.title == "Fixture Chat"
+            checks["candidate_messages"] = candidate?.messageCount == 4
+            checks["candidate_skipped"] = candidate?.skippedEntryCount == 3
+            checks["candidate_model"] = candidate?.model == "lmstudio:cloud:test/model"
+            detail["candidate"] = [
+                "id": candidate?.id ?? "",
+                "title": candidate?.title ?? "",
+                "messages": candidate?.messageCount ?? -1,
+                "skipped": candidate?.skippedEntryCount ?? -1,
+                "model": candidate?.model ?? "",
+            ]
+
+            let dry = try BionicImporter.importSessions(
+                candidates, workspaceURL: dryWorkspace, dryRun: true)
+            checks["dry_run_reports"] = dry.importedCount == 1
+            checks["dry_run_wrote_nothing"] = !fm.fileExists(
+                atPath: dryWorkspace.appendingPathComponent(".bionic-metal").path)
+
+            let first = try BionicImporter.importSessions(
+                candidates, workspaceURL: workspace, dryRun: false)
+            checks["import_one"] = first.importedCount == 1
+            checks["import_messages"] = first.messageCount == 4
+            let sessionsDir = workspace
+                .appendingPathComponent(".bionic-metal/workspaces/local/sessions")
+            let files = (try? fm.contentsOfDirectory(at: sessionsDir,
+                                                     includingPropertiesForKeys: nil)) ?? []
+            checks["session_written"] = files.contains { $0.lastPathComponent.hasSuffix(".json") }
+            let indexURL = workspace
+                .appendingPathComponent(".bionic-metal/workspaces/local/index.json")
+            checks["index_written"] = fm.fileExists(atPath: indexURL.path)
+
+            if let id = candidate?.id,
+               let data = try? Data(contentsOf: sessionsDir
+                   .appendingPathComponent(id + ".json")),
+               let stored = try? JSONDecoder().decode(StoredSession.self, from: data) {
+                checks["stored_roles"] = stored.messages.map(\.role)
+                    == ["user", "assistant", "tool", "assistant"]
+                checks["stored_user_text"] = stored.messages.first?.text == "Hello fixture"
+                checks["stored_tool_call"] = stored.messages[1].toolCalls?.first?.name == "read_file"
+                    && stored.messages[1].toolCalls?.first?.id == "call_1"
+                checks["stored_tool_result"] = stored.messages[2].toolCallId == "call_1"
+                    && stored.messages[2].toolName == "read_file"
+                    && stored.messages[2].text == "file contents"
+                checks["stored_title"] = stored.title == "Fixture Chat"
+                detail["stored"] = [
+                    "roles": stored.messages.map(\.role),
+                    "title": stored.title,
+                    "model": stored.model,
+                ]
+                let sidecar = workspace.appendingPathComponent(
+                    ".bionic-metal/import/bionic/\(id).json")
+                checks["sidecar_written"] = fm.fileExists(atPath: sidecar.path)
+            } else {
+                checks["stored_roles"] = false
+                checks["stored_user_text"] = false
+                checks["stored_tool_call"] = false
+                checks["stored_tool_result"] = false
+                checks["stored_title"] = false
+                checks["sidecar_written"] = false
+            }
+
+            let second = try BionicImporter.importSessions(
+                candidates, workspaceURL: workspace, dryRun: false)
+            checks["idempotent"] = second.importedCount == 0 && second.skippedExisting == 1
+            checks["bionic_untouched"] = sha256(dbURL) == beforeHash
+        } catch {
+            checks["threw"] = false
+            detail["error"] = error.localizedDescription
+        }
+
+        try? fm.removeItem(at: root)
+        let ok = !checks.isEmpty && checks.values.allSatisfy { $0 }
+        var payload: [String: Any] = ["status": ok ? "ok" : "error",
+                                      "checks": checks]
+        payload["detail"] = detail
+        emitImport(payload)
+    }
+
+    private static func sha256(_ url: URL) -> String {
+        guard let data = try? Data(contentsOf: url) else { return "" }
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func emitImport(_ report: [String: Any]) -> Never {
+        if let data = try? JSONSerialization.data(
+            withJSONObject: report, options: [.sortedKeys, .prettyPrinted]),
+           let text = String(data: data, encoding: .utf8) {
+            print(text)
+        } else {
+            print("{\"status\":\"error\",\"stage\":\"report_serialization\"}")
+        }
+        exit((report["status"] as? String) == "ok" ? 0 : 1)
+    }
+}

@@ -147,7 +147,7 @@ final class SSHClient {
         return result.output.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Quotes a remote path, letting a leading `~` (or `~/…`) expand.
+    /// Quotes a remote path, letting a leading `~` (or `~/...`) expand.
     private static func shellPath(_ raw: String) -> String {
         if raw == "~" { return "~" }
         if raw.hasPrefix("~/") { return "~/" + sq(String(raw.dropFirst(2))) }
@@ -266,7 +266,7 @@ final class SSHClient {
     /// validation and the `mv`: a *concurrent* process with write access to the
     /// remote workspace could swap the leaf for an out-of-root symlink in that
     /// instant. This is accepted as full-remote-admin trust (the SSH root is the
-    /// user's own machine/directory) — closing it fully would require remote-side
+    /// user's own machine/directory) - closing it fully would require remote-side
     /// O_NOFOLLOW semantics unavailable over plain SSH.
     func write(_ relative: String, content: String) throws {
         let path = try absolutePath(relative)

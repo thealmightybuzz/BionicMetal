@@ -36,17 +36,17 @@ struct Workspace: Identifiable, Codable, Hashable {
         switch kind {
         case .local: return "local server"
         case .linkDevice:
-            let models = loadedModels.isEmpty ? "connected" : "connected · \(loadedModels.count) loaded"
-            return "LM Link · " + models
+            let models = loadedModels.isEmpty ? "connected" : "connected - \(loadedModels.count) loaded"
+            return "LM Link - " + models
         case .remoteHTTP:
             if let online {
-                return online ? "remote · online\(modelCount.map { " · \($0) models" } ?? "")"
-                              : "remote · offline"
+                return online ? "remote - online\(modelCount.map { " - \($0) models" } ?? "")"
+                              : "remote - offline"
             }
-            return "remote · not checked"
+            return "remote - not checked"
         case .ssh:
             if let cfg = sshConfig { return "ssh \(cfg.user)@\(cfg.host):\(cfg.root)" }
-            return "ssh · not configured"
+            return "ssh - not configured"
         }
     }
 }

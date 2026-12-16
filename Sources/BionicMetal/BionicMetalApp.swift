@@ -40,6 +40,19 @@ struct BionicMetalApp: App {
         if args.contains("--bionic-projects") {
             SelfTest.bionicProjectsReport()
         }
+        if args.contains("--import-bionic-test") {
+            SelfTest.bionicImportTest()
+        }
+        if args.contains("--import-bionic") {
+            let project: String? = {
+                if let i = args.firstIndex(of: "--project"), i + 1 < args.count {
+                    return args[i + 1]
+                }
+                return nil
+            }()
+            SelfTest.bionicImportRun(dryRun: args.contains("--dry-run"),
+                                     project: project)
+        }
         if args.contains("--ssh-test") {
             SelfTest.sshTest()
         }
@@ -106,27 +119,27 @@ struct BionicMetalApp: App {
                     NSApp.newWindowForTab(nil)
                 }
                 .keyboardShortcut("t", modifiers: .command)
-                Button("Markdown Viewer…") {
+                Button("Markdown Viewer...") {
                     NotificationCenter.default.post(name: .showMarkdownViewer, object: nil)
                 }
                 .keyboardShortcut("m", modifiers: [.command, .shift])
-                Button("Skills…") {
+                Button("Skills...") {
                     NotificationCenter.default.post(name: .showSkillsViewer, object: nil)
                 }
                 .keyboardShortcut("k", modifiers: [.command, .shift])
-                Button("Local Model Server…") {
+                Button("Local Model Server...") {
                     NotificationCenter.default.post(name: .showModelServer, object: nil)
                 }
                 .keyboardShortcut("l", modifiers: [.command, .shift])
-                Button("Deep Research…") {
+                Button("Deep Research...") {
                     NotificationCenter.default.post(name: .showResearch, object: nil)
                 }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
-                Button("Router Dashboard…") {
+                Button("Router Dashboard...") {
                     NotificationCenter.default.post(name: .showRouter, object: nil)
                 }
                 .keyboardShortcut("d", modifiers: [.command, .shift])
-                Button("Keyboard Shortcuts…") {
+                Button("Keyboard Shortcuts...") {
                     NotificationCenter.default.post(name: .showShortcuts, object: nil)
                 }
                 .keyboardShortcut("?", modifiers: [.command])

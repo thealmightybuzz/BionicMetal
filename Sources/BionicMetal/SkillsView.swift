@@ -59,7 +59,7 @@ struct SkillsView: View {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(skill.displayName)
                                 .font(.system(size: 12, weight: .semibold))
-                            Text(skill.name + " · " + skill.source)
+                            Text(skill.name + " - " + skill.source)
                                 .font(.system(size: 9, design: .monospaced))
                                 .foregroundStyle(.secondary)
                         }

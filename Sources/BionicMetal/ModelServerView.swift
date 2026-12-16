@@ -117,7 +117,7 @@ struct ModelServerView: View {
                 .frame(width: 7, height: 7)
             Text(store.server == nil ? "Unknown" : (store.isRunning ? "Running" : "Stopped"))
             if let port = store.server?.port {
-                Text(verbatim: "· :" + TechnicalFormat.port(port))
+                Text(verbatim: "- :" + TechnicalFormat.port(port))
                     .foregroundStyle(.white.opacity(0.6))
             }
         }
@@ -170,7 +170,7 @@ struct ModelServerView: View {
         VStack(alignment: .leading, spacing: 8) {
             sectionTitle("Loaded models", count: store.loaded.count)
             if store.loaded.isEmpty && !store.hasLoadedInventory && store.isRefreshing {
-                loadingRow("Reading loaded models…")
+                loadingRow("Reading loaded models...")
             } else if store.loaded.isEmpty {
                 emptyRow("No models are currently resident.")
             } else {
@@ -192,7 +192,7 @@ struct ModelServerView: View {
                             }
                             .disabled(store.isBusy)
                         } else {
-                            Text("Remote · read-only")
+                            Text("Remote - read-only")
                                 .font(.system(size: 9, design: .monospaced))
                                 .foregroundStyle(.white.opacity(0.45))
                         }
@@ -248,11 +248,11 @@ struct ModelServerView: View {
             }
             .font(.system(size: 10, design: .monospaced))
             if !store.hasLoadedInventory && store.isRefreshing {
-                loadingRow("Reading downloaded models…")
+                loadingRow("Reading downloaded models...")
             } else if filteredModels.isEmpty {
                 emptyRow(filter.query.isEmpty
                          ? "No downloaded LLMs found."
-                         : "No models match “\(filter.query)”.")
+                         : "No models match '\(filter.query)'.")
             } else {
                 ForEach(filteredModels) { model in
                     let origin = store.origin(for: model)
@@ -276,7 +276,7 @@ struct ModelServerView: View {
                                   ? "Loads on \(origin.label) via the preferred-device resolution"
                                   : "Loads on this Mac")
                         } else {
-                            Text("Remote · read-only")
+                            Text("Remote - read-only")
                                 .font(.system(size: 9, design: .monospaced))
                                 .foregroundStyle(.white.opacity(0.45))
                         }
@@ -310,7 +310,7 @@ struct ModelServerView: View {
                             .font(.system(size: 9, design: .monospaced))
                             .foregroundStyle(workspace.online == true ? .green : .red)
                         if let count = workspace.modelCount {
-                            Text(verbatim: "· " + TechnicalFormat.count(count)
+                            Text(verbatim: "- " + TechnicalFormat.count(count)
                                  + (count == 1 ? " model" : " models"))
                                 .font(.system(size: 9, design: .monospaced))
                                 .foregroundStyle(.white.opacity(0.6))
@@ -327,7 +327,7 @@ struct ModelServerView: View {
         HStack(spacing: 6) {
             Text("Backend")
                 .foregroundStyle(.white.opacity(0.45))
-            Text(store.executablePath ?? "lms not found — install LM Studio or set LMS_BIN")
+            Text(store.executablePath ?? "lms not found - install LM Studio or set LMS_BIN")
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer()
@@ -348,7 +348,7 @@ struct ModelServerView: View {
             .menuStyle(.borderlessButton)
             .fixedSize()
             .help("Preferred LM Link device for model resolution (lms link set-preferred-device)")
-            Text("· downloads/deletes run in LM Studio on the device")
+            Text("- downloads/deletes run in LM Studio on the device")
                 .foregroundStyle(.white.opacity(0.45))
         }
         .font(.system(size: 9, design: .monospaced))
@@ -467,7 +467,7 @@ struct ModelServerView: View {
         if let params = model.paramsString { parts.append(params) }
         if let size = model.sizeBytes { parts.append(byteString(size)) }
         if let context = model.maxContextLength { parts.append(contextString(context)) }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: " - ")
     }
 
     private func runningDetails(_ model: LMSRunningModel) -> String {
@@ -476,7 +476,7 @@ struct ModelServerView: View {
         if let context = model.contextLength { parts.append(contextString(context)) }
         if let queue = model.queued { parts.append("queued \(queue)") }
         if let parallel = model.parallel { parts.append("parallel \(parallel)") }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: " - ")
     }
 
     private func byteString(_ bytes: Int64) -> String {
