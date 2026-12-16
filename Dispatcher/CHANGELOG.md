@@ -3,6 +3,17 @@
 All notable changes to the cowcat.ai dispatcher core are documented here.
 Versioning: SemVer, maintained independently from the cowcat.ai app.
 
+## v0.6.7 — 2026-12-16
+### Fixed
+- `QueueWatcher.__init__` leaked the directory file descriptor (and the kqueue
+  object) when `kqueue()` or the initial `control()` raised: ownership was
+  assigned only after setup succeeded, so teardown had nothing to close.
+  Handles are now released in a `finally` block unless the watcher took them.
+
+### Verified
+- New regression test forces `select.kqueue` to raise and asserts the fd count
+  is unchanged; 86 dispatcher tests green.
+
 ## v0.6.6 — 2026-12-16
 ### Changed
 - The idle queue runner blocks on a kqueue watch of the jobs directory instead

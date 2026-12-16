@@ -2398,6 +2398,50 @@ extension SelfTest {
         exit(checks.values.allSatisfy { $0 } ? 0 : 1)
     }
 
+    /// `--stream-tail-test`: the bridge must deliver a final SSE line that the
+    /// script emits without a trailing newline before exiting.
+    static func streamTailTest() -> Never {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cowcat.ai-stream-\(UUID().uuidString.prefix(8))")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = dir.appendingPathComponent("router.py")
+        let source = """
+        import sys
+        sys.stdout.write('data: {"candidates":[{"content":{"parts":[{"text":"tail-ok"}]}}]}')
+        sys.stdout.flush()
+        sys.exit(0)
+        """
+        try? source.write(to: script, atomically: true, encoding: .utf8)
+        var checks: [String: Bool] = [:]
+        guard let client = RouterClient(scriptURL: script) else {
+            emit(["status": "error", "checks": ["client": false]])
+            exit(1)
+        }
+        final class Box: @unchecked Sendable {
+            var text = ""
+            var error: String?
+        }
+        let box = Box()
+        let sem = DispatchSemaphore(value: 0)
+        Task {
+            do {
+                for try await chunk in client.streamText(model: "m", body: [:]) {
+                    box.text += chunk
+                }
+            } catch {
+                box.error = error.localizedDescription
+            }
+            sem.signal()
+        }
+        sem.wait()
+        checks["no_error"] = box.error == nil
+        checks["tail_delivered"] = box.text == "tail-ok"
+        emit(["status": checks.values.allSatisfy { $0 } ? "ok" : "error",
+              "checks": checks])
+        exit(checks.values.allSatisfy { $0 } ? 0 : 1)
+    }
+
     /// `--discovery-test`: network model discovery (pure logic).
     static func discoveryTest() -> Never {
         var checks: [String: Bool] = [:]

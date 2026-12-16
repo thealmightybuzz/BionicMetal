@@ -4142,6 +4142,8 @@ class QueueWatcher:
         self.poll_s = poll_s
         self._kq = None
         self._fd = None
+        fd = None
+        kq = None
         try:
             import select
             if hasattr(select, "kqueue"):
@@ -4154,9 +4156,21 @@ class QueueWatcher:
                     | select.KQ_NOTE_DELETE)
                 kq.control([event], 0)
                 self._kq, self._fd = kq, fd
+                kq = fd = None  # ownership transferred to the watcher
         except Exception:  # noqa: BLE001 - fall back to polling
-            self.close()
-            self._kq = self._fd = None
+            pass
+        finally:
+            # A failure before ownership was assigned must not leak the fd/kq.
+            if kq is not None:
+                try:
+                    kq.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
 
     def wait(self, timeout):
         if self._kq is None:

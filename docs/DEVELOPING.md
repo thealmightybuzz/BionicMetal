@@ -78,7 +78,7 @@ runs the full registered set:
 .build/debug/CowcatAI --dispatch-catalog-test
 .build/debug/CowcatAI --device-policy-test  --import-bionic-test
 .build/debug/CowcatAI --always-allow-test   --dispatcher-log-test
-.build/debug/CowcatAI --discovery-test
+.build/debug/CowcatAI --discovery-test      --stream-tail-test
 ```
 
 Live/networked checks are allowlisted in `scripts/release_check.sh` and run

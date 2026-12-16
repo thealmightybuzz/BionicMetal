@@ -1680,6 +1680,24 @@ class QueueWatcherTest(unittest.TestCase):
         watcher.wait(3.0)
         self.assertLess(time.time() - started, 1.5)
 
+    def test_fd_not_leaked_when_kqueue_is_unavailable(self):
+        import select
+        before = len(os.listdir("/dev/fd"))
+        original = select.kqueue
+
+        def boom():
+            raise OSError("kqueue exploded")
+
+        select.kqueue = boom
+        try:
+            watcher = self.mod.QueueWatcher(self.tmp)
+        finally:
+            select.kqueue = original
+        after = len(os.listdir("/dev/fd"))
+        watcher.close()
+        self.assertLessEqual(after, before,
+                             "a failed kqueue setup must not leak the directory fd")
+
     def test_missing_directory_falls_back_to_polling(self):
         watcher = self.mod.QueueWatcher(os.path.join(self.tmp, "missing"),
                                         poll_s=0.1)

@@ -24,6 +24,9 @@ struct CowcatAIApp: App {
         if args.contains("--discovery-test") {
             SelfTest.discoveryTest()
         }
+        if args.contains("--stream-tail-test") {
+            SelfTest.streamTailTest()
+        }
         if args.contains("--model-server-test") {
             SelfTest.modelServerTest()
         }
