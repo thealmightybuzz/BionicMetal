@@ -13,7 +13,7 @@ Single source of truth for choosing and budgeting LLM calls across **all workspa
 python3 <this-skill-folder>/router.py <command> [options]
 ```
 
-All state lives inside this skill folder (`state/`), so every session on every project shares one ledger. Writes are serialized by an advisory `flock` on `state/.lock`; files are written via unique per-PID temp files, `fsync`, then atomic rename. Corrupt state files are quarantined (`*.corrupt-<ts>`) with a loud warning instead of being silently overwritten.
+All state lives in the dispatcher home's `state/` — beside the script from a checkout, or `~/Library/Application Support/cowcat.ai/dispatcher/` when bundled in the app (`MODEL_ROUTER_HOME` overrides) — so every session on every project shares one ledger. Writes are serialized by an advisory `flock` on `state/.lock`; files are written via unique per-PID temp files, `fsync`, then atomic rename. Corrupt state files are quarantined (`*.corrupt-<ts>`) with a loud warning instead of being silently overwritten.
 
 ## Cost policy (user directives)
 

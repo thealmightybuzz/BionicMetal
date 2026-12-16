@@ -3,7 +3,7 @@
 | | |
 | --- | --- |
 | App version | 0.46.0 (dispatcher 0.6.4) |
-| Guide revision | 14 |
+| Guide revision | 15 |
 | Updated | 2026-12-16 |
 
 ## Welcome
@@ -26,13 +26,18 @@ and smart model routing on top. This guide explains how to use it.
 
 ## Install
 
-1. Download cowcat.ai from the
-   [releases page](https://github.com/maintainer/cowcat.ai/releases).
-2. Open the downloaded file and drag **cowcat.ai** into **Applications**.
-3. Launch it from Applications.
+1. Download the three files from the
+   [releases page](https://github.com/maintainer/cowcat.ai/releases):
+   `cowcat.ai-<version>.pkg`, `.sha256`, and `.txt`.
+2. Optional: verify the download with
+   `shasum -a 256 -c cowcat.ai-<version>.sha256`.
+3. Double-click the pkg (or run
+   `sudo installer -pkg cowcat.ai-<version>.pkg -target /`) and launch cowcat.ai
+   from Applications.
 
-If macOS blocks the first launch, open **System Settings → Privacy & Security**
-and allow cowcat.ai to run.
+Release builds are signed ad-hoc rather than notarized. If macOS blocks the
+first launch, right-click the app, choose **Open**, and confirm — or allow it
+under **System Settings → Privacy & Security**.
 
 ## Your first conversation
 
@@ -49,10 +54,12 @@ The model list refreshes automatically when you start the server or load a model
 - The **model menu** groups models by where they live: this Mac, a linked
   device, or a remote server. Cloud models get their own sections — Gemini's
   free tier, and LM Studio cloud models when the server offers them.
-- The **Single / Dispatch** switch in the chat toolbar chooses who picks the
-  model: **Single** uses the model you selected; **Dispatch** lets the
-  dispatcher choose a model per message (routing policy lives in the
-  dispatcher dashboard).
+- The **Single / Dispatch** switch in the chat toolbar picks the protocol.
+  **Single** sends every message to the model you selected. **Dispatch** adds
+  delegation: the agent can hand work to the dispatcher — policy-based model
+  choice, durable queue, retries — and keep chatting while it runs. The
+  dispatcher's policy and its **Dispatcher controls routing** switch live in
+  the Router Dashboard (⇧⌘D).
 - The dispatcher's model list can be refreshed on request: ask the assistant
   to update its models (it uses the registry-refresh tool), or run
   `refresh --probe --update-registry` in the dispatcher folder. It adds new
@@ -66,6 +73,14 @@ The model list refreshes automatically when you start the server or load a model
   Approval, Error, or Offline.
 - Very long conversations keep the most recent part and show an "earlier context
   trimmed" marker where older messages were dropped.
+- The transcript splits into two panes: the **conversation** (with tool
+  notices) on the left and streamed **thinking + tool output** on the right.
+  The divider is draggable (double-click to equalize), and each pane has its
+  own font size (L / R menu, 10–32 pt, remembered).
+- Drag files onto the prompt to insert their paths; the input bar shows an
+  approximate context estimate ("ctx 3.4k") for the next request.
+- ANSI colours from tool and shell output are rendered; other escape sequences
+  are stripped. This is a rich text view, not a terminal.
 
 ## The model server panel
 
@@ -73,11 +88,24 @@ Open it with the server icon in the top bar. It lets you:
 
 - **Start** and **Stop** the LM Studio server on this Mac.
 - See which models are currently **loaded**.
-- **Load** a downloaded model or **unload** one.
+- **Load** a downloaded model — with context length, GPU offload, and TTL
+  options — or **unload** one.
 
-Models are labelled by where they come from. You can load and unload models that
-live on **This Mac**; models on linked devices or remote servers are shown but
-must be managed on their own machine.
+Models are labelled by where they come from: **This Mac**, **LM Link ·
+device**, or **Remote endpoint · workspace**. Models on linked devices can be
+loaded and unloaded through the same panel; models on other remote servers are
+shown read-only and must be managed on their own machine.
+
+## Router dashboard (⇧⌘D)
+
+The Router Dashboard shows the dispatcher's state across all workspaces:
+quota per provider, queue counts and recent jobs (with cancel and retry),
+the model blacklist, and actual/notional cost from the shared ledger. The
+**Dispatcher controls routing** switch and the policy picker live here —
+`balanced`, `fastest`, `cheapest`, `best quality`, `private`, and
+`high stakes`. With routing control on, chat and Deep Research let the
+dispatcher choose models; with it off, your selected model leads and only
+delegated work follows dispatcher policy.
 
 ## Working with the agent
 
@@ -92,19 +120,36 @@ The **shield menu** lets you choose how careful it is:
 - **Model check** — have the model review each action and fall back to asking
   you if it's unsure.
 
+**Always allow.** The approval card offers *Always allow <tool>*, which
+approves the current call and stops future prompts for that tool. Settings
+lists always-allowed tools with a Revoke button. Dispatcher tools are approved
+automatically: they are broker calls governed by the dispatcher's own quota and
+billing gates.
+
 Safety rules:
 
 - The agent can only touch files inside your workspace folder.
 - It cannot read or write outside the workspace, and shortcuts that would escape
   it are blocked.
+- Approval is default-deny: **Esc** declines, and there is deliberately no
+  keyboard shortcut for Approve, so a stray Return cannot approve a call.
 - Never approve a command you don't trust.
 
 ## Deep Research
 
 Deep Research answers a multi-step question by planning a set of searches across
 your workspace and the web, running a team of worker agents, and writing a
-report with citations. You review and approve the plan before it runs, and you
-can set the number of workers.
+report with citations.
+
+- You review and edit the plan before it runs, and choose 1–8 workers.
+- Lead, worker, and verifier models are assigned by ability, and you can change
+  each role.
+- A source ledger and citation audit check every claim against fetched pages;
+  the report and its sources are kept with the research task.
+- Runs checkpoint as they go, so an interrupted or long task can resume, and
+  follow-up questions reuse the same sources.
+- Paid models stay off unless you enable them; per-project paid-token caps are
+  hard limits.
 
 ## Workspaces
 
@@ -116,6 +161,10 @@ cowcat.ai can switch between different contexts using the workspace menu:
   devices really changes where your chat runs. If a device has nothing loaded,
   load a model on it in LM Studio first.
 - **Remote servers** — another LM Studio-compatible server on your network.
+  Type the address with or without a scheme: public hosts resolve to `https`,
+  loopback and private addresses to `http`, and Settings shows what will be
+  saved. Servers discovered on the LAN must be explicitly trusted before they
+  can receive workspace content.
 - **Another Mac over SSH** — browse and edit files, run commands, and use the
   agent on a remote Mac.
 
@@ -124,8 +173,18 @@ up.
 
 ## Skills
 
-Skills add reusable abilities to the agent. Open the **Skills manager** to see
-what's installed and turn skills on or off.
+Skills add reusable abilities to the agent. Open the **Skills manager** (⇧⌘K)
+to see what's installed and turn skills on or off.
+
+cowcat.ai lists skills from `~/.lmstudio/skills`, the skills bundled with
+LM Studio, and project skills in `skills/` or `.agents/skills` inside the
+workspace folder. The list re-scans each time the manager opens.
+
+## Markdown viewer (⇧⌘M)
+
+Scans the workspace folder for Markdown files and renders the selected one
+read-only with the app's own renderer — handy for reading reports or notes the
+agent produced without leaving cowcat.ai.
 
 ## Privacy & security
 
@@ -149,12 +208,20 @@ what's installed and turn skills on or off.
   in Settings (the dispatcher stores it in a 0600 file outside the app).
 - **Loading a large model takes a long time** — this is normal; keep the panel
   open to watch progress.
+- **Dispatch work seems stuck** — open the Router Dashboard (⇧⌘D) and check the
+  queue; entries can be cancelled or retried there, and the protocol trace in
+  the right pane shows the last exchanges.
+- **"Gatekeeper will not open the pkg"** — right-click the pkg and choose
+  **Open**, or approve it under **System Settings → Privacy & Security**.
+- **Dispatcher says the key is missing** — set the Gemini key in Settings; it
+  is stored by the dispatcher in a 0600 file, outside the app bundle.
 
 ## Keyboard shortcuts
 
 | Shortcut | Action |
 | --- | --- |
-| `⌘T` | New window/tab |
+| `⌘T` | New tab |
+| `⌘,` | Settings |
 | `⇧⌘M` | Markdown viewer |
 | `⇧⌘K` | Skills manager |
 | `⇧⌘L` | Model server panel |
@@ -177,3 +244,9 @@ what's installed and turn skills on or off.
 | 7 | 0.27.1 | 2026-12-15 | Fixed source-build automation for the separate dispatcher-core dependency. |
 | 8 | 0.28.1 | 2026-12-15 | The dispatcher now ships inside the app; setup no longer needs a separate skill folder or checkout, and dispatcher state lives in Application Support. |
 | 9 | 0.28.2 | 2026-12-15 | Added the on-request model-registry refresh (tool and CLI) with live probing and model-assisted classification. |
+| 10 | 0.34.0 | 2026-12-15 | Self-contained bundled runtime; first-launch check; split panes with per-pane fonts; LM Link load/unload; session deletion; HTTPS endpoint handling. |
+| 11 | 0.36.0 | 2026-12-15 | License changed to GPL-2.0-only; third-party notices shipped with the app. |
+| 12 | 0.45.0 | 2026-12-16 | Amber phosphor theme, single activity banner, dispatcher protocol trace pane. |
+| 13 | 0.45.1 | 2026-12-16 | Dispatcher-owned Gemini key (no Keychain prompts); one support folder. |
+| 14 | 0.46.0 | 2026-12-16 | Installer is a pkg on the releases page; cowcat.ai naming throughout. |
+| 15 | 0.46.0 | 2026-12-16 | Feature sweep: dispatch delegation, router dashboard, drag-and-drop and context estimate, LAN endpoint trust, always-allow, updated shortcuts. |
