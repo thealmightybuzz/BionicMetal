@@ -4,6 +4,14 @@ All notable changes to cowcat.ai are documented here. Releases before
 v0.40.0 shipped as "BionicMetal"; entries below use the current name.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.40.4 — 2026-12-16
+### Fixed
+- **Typing lag.** The composer's context meter recomputed a BPE token estimate
+  over every message on each keystroke; with a 5,245-message session that pinned
+  a CPU core (measured 93-100% during 40 keystrokes). The message total is now
+  cached and refreshed with the transcript, and the in-progress text uses a
+  cheap characters/4 estimate: measured 2-19% for the same keystrokes, then
+  idle. The meter itself is unchanged (ctx 1,366,461 on the same session).
 ## v0.40.3 — 2026-12-16
 ### Changed
 - Verification pass on the 0.40.2 UI work: the last 9 pt icon (tool-policy menu
