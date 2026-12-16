@@ -394,6 +394,8 @@ struct ChatPaneView: View {
     @ObservedObject private var toolPrefs = ToolPreferences.shared
     @ObservedObject private var routerControl = RouterControlSettings.shared
     @State private var sessionPendingDelete: SessionIndexEntry?
+    /// Width of the right-hand activity panel; drag the divider to resize.
+    @State private var activityWidth: CGFloat = 420
     let isFocused: Bool
 
     private var activity: ChatActivity {
@@ -406,8 +408,30 @@ struct ChatPaneView: View {
     var body: some View {
         VStack(spacing: 8) {
             paneBar
-            MetalView(transcript: chat.transcript, isStreaming: chat.isStreaming)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // Split transcript: conversation/tool notices (amber) on the left,
+            // thinking and full tool output (green) on the right. Both panels
+            // scroll independently; the divider resizes them.
+            HStack(spacing: 0) {
+                MetalView(transcript: chat.transcript, isStreaming: chat.isStreaming)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .overlay(alignment: .topLeading) {
+                        panelTag("CONVERSATION",
+                                 color: Color(nsColor: MarkdownTheme.amberCRT.accent))
+                    }
+                SplitHandleView(onDrag: { dx in
+                    activityWidth = min(max(240, activityWidth - dx), 900)
+                }, onEnd: {}, onReset: { activityWidth = 420 })
+                    .frame(width: 10)
+                MetalView(transcript: chat.activityTranscript,
+                          isStreaming: chat.isStreaming)
+                    .frame(width: activityWidth)
+                    .frame(maxHeight: .infinity)
+                    .overlay(alignment: .topLeading) {
+                        panelTag("THINKING · TOOLS",
+                                 color: Color(nsColor: MarkdownTheme.greenCRT.accent))
+                    }
+            }
+            .frame(maxHeight: .infinity)
             if chat.isStreaming && chat.pendingApproval == nil {
                 thinkingPill
             }
@@ -428,6 +452,14 @@ struct ChatPaneView: View {
         .onChange(of: toolPrefs.showToolCalls) { _, value in
             chat.setShowToolCalls(value)
         }
+    }
+
+    private func panelTag(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.system(size: 8, weight: .semibold, design: .monospaced))
+            .foregroundStyle(color.opacity(0.55))
+            .padding(.horizontal, 4).padding(.vertical, 2)
+            .allowsHitTesting(false)
     }
 
     private var paneBar: some View {

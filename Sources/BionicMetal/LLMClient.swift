@@ -32,6 +32,7 @@ enum SSEParser {
     struct LineEvent {
         var isDone = false
         var text: String?
+        var reasoning: String?
         var tools: [ToolFragment] = []
         var error: String?
         var blockReason: String?
@@ -56,6 +57,9 @@ enum SSEParser {
             if let content = delta["content"] as? String, !content.isEmpty {
                 event.text = content
             }
+            if let reasoning = delta["reasoning_content"] as? String, !reasoning.isEmpty {
+                event.reasoning = reasoning
+            }
             if let calls = delta["tool_calls"] as? [[String: Any]] {
                 event.tools = calls.map { tc in
                     let fn = tc["function"] as? [String: Any]
@@ -71,7 +75,13 @@ enum SSEParser {
         if let candidates = obj["candidates"] as? [[String: Any]],
            let content = candidates.first?["content"] as? [String: Any],
            let parts = content["parts"] as? [[String: Any]] {
-            let texts = parts.compactMap { $0["text"] as? String }
+            let thoughts = parts.compactMap {
+                ($0["thought"] as? Bool) == true ? $0["text"] as? String : nil
+            }
+            if !thoughts.isEmpty { event.reasoning = thoughts.joined() }
+            let texts = parts.compactMap {
+                ($0["thought"] as? Bool) == true ? nil : $0["text"] as? String
+            }
             if !texts.isEmpty { event.text = texts.joined() }
         }
         if let feedback = obj["promptFeedback"] as? [String: Any],
@@ -101,6 +111,9 @@ enum SSEParser {
 
 enum StreamEvent {
     case text(String)
+    /// Provider "thinking" stream (LM Studio reasoning_content, Gemini
+    /// thought parts). Routed to the activity panel, never the conversation.
+    case reasoning(String)
     case toolCalls([ToolCall])
 }
 
@@ -264,6 +277,9 @@ enum ClientError: Error, LocalizedError {
                             throw ClientError.provider("request blocked by provider (\(block))")
                         }
                         if let u = event.usage { usage = u }
+                        if let r = event.reasoning, !r.isEmpty {
+                            continuation.yield(.reasoning(r))
+                        }
                         if let d = event.text, !d.isEmpty {
                             continuation.yield(.text(d))
                         }

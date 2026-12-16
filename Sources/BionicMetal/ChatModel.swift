@@ -92,6 +92,15 @@ final class ChatModel: ObservableObject {
     private var saveTask: Task<Void, Never>?
 
     @Published private(set) var transcript: NSAttributedString = NSAttributedString()
+    /// Right-hand activity panel: streamed thinking + full tool output (green).
+    @Published private(set) var activityTranscript = NSAttributedString()
+    /// Provider thinking stream for the current run.
+    @Published private(set) var thinking = ""
+
+    /// Both panels share the same face at 20 pt; colour only differs.
+    static let panelTextSize: CGFloat = 20
+    static let conversationTheme = MarkdownTheme.amberCRT
+    static let activityTheme = MarkdownTheme.greenCRT
     private var transcriptCache = NSMutableAttributedString()
     private var messageEstimateCache: [Int] = []
     private var lastEstimateRefresh = Date.distantPast
@@ -164,13 +173,53 @@ final class ChatModel: ObservableObject {
         var lastRange = NSRange(location: 0, length: 0)
         for message in window {
             let start = cache.length
-            cache.append(TranscriptBuilder.block(for: message))
+            cache.append(TranscriptBuilder.block(for: message,
+                                                 theme: Self.conversationTheme,
+                                                 size: Self.panelTextSize,
+                                                 panel: .conversation))
             lastRange = NSRange(location: start, length: cache.length - start)
         }
         transcriptCache = cache
         transcriptLastBlockRange = lastRange
         renderedMessageCount = messages.count
         transcript = transcriptCache
+        rebuildActivity()
+    }
+
+    /// Rebuilds the right-hand panel: current thinking text plus the tool log
+    /// (windowed by characters so the GPU texture stays within bounds).
+    private func rebuildActivity() {
+        let out = NSMutableAttributedString()
+        if !thinking.isEmpty {
+            out.append(NSAttributedString(string: "THINKING\n", attributes: [
+                .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .semibold),
+                .foregroundColor: Self.activityTheme.accent,
+            ]))
+            out.append(MarkdownRenderer.attributed(from: thinking,
+                                                   baseSize: Self.panelTextSize,
+                                                   theme: Self.activityTheme))
+            out.append(NSAttributedString(string: "\n", attributes: [
+                .font: NSFont.systemFont(ofSize: 6)]))
+        }
+        let tools = messages.filter { $0.role == .tool }
+        var kept: [Message] = []
+        var chars = 0
+        for message in tools.reversed() {
+            if !kept.isEmpty,
+               chars + message.text.count > TranscriptBuilder.characterBudget / 2 {
+                break
+            }
+            kept.append(message)
+            chars += message.text.count
+        }
+        if kept.count < tools.count { out.append(TranscriptBuilder.marker()) }
+        for message in kept.reversed() {
+            out.append(TranscriptBuilder.block(for: message,
+                                               theme: Self.activityTheme,
+                                               size: Self.panelTextSize,
+                                               panel: .activity))
+        }
+        activityTranscript = out
     }
 
     /// Only the last (streaming) message changed: re-render just that block.
@@ -189,7 +238,10 @@ final class ChatModel: ObservableObject {
         // While tokens stream in, render plain text: a full Markdown parse of the
         // growing message on every flush is quadratic. The finished message is
         // re-rendered with Markdown once streaming ends.
-        let block = TranscriptBuilder.block(for: last, markdown: !isStreaming)
+        let block = TranscriptBuilder.block(for: last, markdown: !isStreaming,
+                                           theme: Self.conversationTheme,
+                                           size: Self.panelTextSize,
+                                           panel: .conversation)
         transcriptCache.append(block)
         transcriptLastBlockRange = NSRange(location: range.location, length: block.length)
         transcript = transcriptCache
@@ -635,6 +687,8 @@ final class ChatModel: ObservableObject {
     }
 
     private func runAgent() {
+        thinking = ""
+        rebuildActivity()
         let modelId = selectedModel
         let (provider, modelName) = AppModel.parse(modelId)
         runToken = UUID()
@@ -850,6 +904,13 @@ final class ChatModel: ObservableObject {
                         lastFlush = now
                         refreshTranscript()
                     }
+                case .reasoning(let delta):
+                    // Provider thinking streams to the right panel only.
+                    thinking += delta
+                    if thinking.count > 200_000 {
+                        thinking = String(thinking.suffix(150_000))
+                    }
+                    rebuildActivity()
                 case .toolCalls(let c):
                     calls = c
                 }
@@ -1266,33 +1327,47 @@ enum TranscriptBuilder {
         ])
     }
 
+    /// Which half of the split pane a block is rendered for.
+    enum Panel { case conversation, activity }
+
     /// One message rendered as label + body + spacer. Rendering a single block
     /// lets the streaming path re-render only the growing message.
+    /// `.conversation` (left/amber) shows chat text plus a compact tool notice;
+    /// `.activity` (right/green) shows full tool output.
     static func block(for m: ChatModel.Message,
-                      markdown: Bool = true) -> NSAttributedString {
+                      markdown: Bool = true,
+                      theme: MarkdownTheme = .highContrast,
+                      size: CGFloat = MarkdownRenderer.baseSize,
+                      panel: Panel = .conversation) -> NSAttributedString {
         let out = NSMutableAttributedString()
+        if panel == .activity {
+            guard m.role == .tool else { return out }
+            appendLabel("TOOL · \(m.toolName ?? "?")", color: theme.accent, to: out)
+            out.append(NSAttributedString(styledTool: m.text, color: theme.body))
+            out.append(NSAttributedString(string: "\n", attributes: [
+                .font: NSFont.systemFont(ofSize: 6)]))
+            return out
+        }
         switch m.role {
         case .user:
-            appendLabel("YOU", color: NSColor(calibratedRed: 0.30, green: 0.95,
-                                              blue: 1.0, alpha: 1.0), to: out)
-            out.append(MarkdownRenderer.attributed(from: m.text))
+            appendLabel("YOU", color: theme.accent, to: out)
+            out.append(MarkdownRenderer.attributed(from: m.text, baseSize: size,
+                                                   theme: theme))
         case .assistant:
             if m.text.isEmpty && m.toolCalls.isEmpty { return out }
-            appendLabel("ASSISTANT", color: NSColor(calibratedWhite: 0.95, alpha: 1.0),
-                        to: out)
+            appendLabel("ASSISTANT", color: theme.body, to: out)
             if !m.text.isEmpty {
                 out.append(markdown
-                    ? MarkdownRenderer.attributed(from: m.text)
+                    ? MarkdownRenderer.attributed(from: m.text, baseSize: size,
+                                                  theme: theme)
                     : NSAttributedString(string: m.text + "\n", attributes: [
-                        .font: MarkdownRenderer.mono(MarkdownRenderer.baseSize),
-                        .foregroundColor: NSColor(calibratedWhite: 0.92, alpha: 1.0),
+                        .font: MarkdownRenderer.mono(size),
+                        .foregroundColor: theme.body,
                     ]))
             }
         case .tool:
-            appendLabel("TOOL · \(m.toolName ?? "?")",
-                        color: NSColor(calibratedRed: 1.0, green: 0.88,
-                                       blue: 0.20, alpha: 1.0), to: out)
-            out.append(NSAttributedString(styledTool: m.text))
+            // Compact notice only; the full output lives in the activity panel.
+            appendLabel("→ tool · \(m.toolName ?? "?")", color: theme.dim, to: out)
         case .system:
             return out
         }
@@ -1355,14 +1430,14 @@ enum TranscriptBuilder {
 // TokenEstimator lives in Tokenizer.swift (real BPE tokenizer + heuristic fallback).
 
 private extension NSAttributedString {
-    convenience init(styledTool text: String) {
+    convenience init(styledTool text: String, color: NSColor) {
         let style = NSMutableParagraphStyle()
         style.lineSpacing = 2
         style.headIndent = 12
         style.firstLineHeadIndent = 12
         self.init(string: String(text.prefix(4000)) + "\n", attributes: [
-            .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
-            .foregroundColor: NSColor(calibratedWhite: 0.90, alpha: 1.0),
+            .font: MarkdownRenderer.mono(14),
+            .foregroundColor: color,
             .paragraphStyle: style,
         ])
     }
