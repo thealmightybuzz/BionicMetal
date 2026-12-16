@@ -3,6 +3,20 @@
 All notable changes to BionicMetal are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.37.1 — 2026-12-15
+### Changed
+- Thinking indicators are terse: the top slot shows only a small "thinking"
+  capsule (the full status text is no longer duplicated there).
+- The user-region indicator (input bar) is now an ASCII tuxedo cat head with a
+  Borg ocular implant, shown while a reply streams:
+
+      /\_/\
+     (o+ o )=
+      > ^ <
+
+- The status strip stops repeating the status text during streaming (the badge
+  and the cat already say it) and still shows errors and idle states.
+
 ## v0.37.0 — 2026-12-15
 ### Added
 - docs/DELEGATION-PROTOCOL.md: how agents spawn processes in their workspace
