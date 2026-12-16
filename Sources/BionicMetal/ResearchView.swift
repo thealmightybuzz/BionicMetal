@@ -72,8 +72,8 @@ struct ResearchView: View {
         HStack(spacing: 10) {
             SheetTitle(systemImage: "binoculars.fill", title: "Deep Research")
             Text("\(store.tasks.count) task\(store.tasks.count == 1 ? "" : "s")")
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.55))
+                .font(AppTheme.Text.label)
+                .foregroundStyle(.white.opacity(0.65))
             Spacer()
             Button("New Research") {
                 store.selection = nil
@@ -96,8 +96,8 @@ struct ResearchView: View {
                         HStack(spacing: 5) {
                             Circle().fill(item.phase.color).frame(width: 6, height: 6)
                             Text(item.phase.label)
-                                .font(.system(size: 9, design: .monospaced))
-                                .foregroundStyle(.white.opacity(0.6))
+                                .font(AppTheme.Text.micro)
+                                .foregroundStyle(AppTheme.textTertiary)
                         }
                     }
                     .tag(item.id)
@@ -108,8 +108,8 @@ struct ResearchView: View {
                 Text("Research runs in the background.")
                 Text("Tasks are saved under this workspace and resume after a restart.")
             }
-            .font(.system(size: 9, design: .monospaced))
-            .foregroundStyle(.white.opacity(0.48))
+            .font(AppTheme.Text.micro)
+            .foregroundStyle(AppTheme.textTertiary)
             .padding(12)
         }
     }
@@ -149,17 +149,17 @@ struct ResearchView: View {
                         .font(.system(size: 17, weight: .semibold))
                         .fixedSize(horizontal: false, vertical: true)
                     Text("\(task.depth.label) - reasoning \(task.reasoning ?? "high") - \(task.scopes.map(\.label).joined(separator: " + ")) - \(task.engine?.label ?? ResearchEngine.native.label)")
-                        .font(.system(size: 9, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.55))
+                        .font(AppTheme.Text.micro)
+                        .foregroundStyle(.white.opacity(0.65))
                     if let catalog = task.modelCatalog {
                         Text(modelSummary(task, catalog: catalog))
-                            .font(.system(size: 9, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.42))
+                            .font(AppTheme.Text.micro)
+                            .foregroundStyle(AppTheme.textTertiary)
                             .lineLimit(3)
                     }
                     if let limit = task.paidTokenLimit, limit > 0 {
                         Text("Paid tokens ~ \(task.metrics.paidTokens) / \(limit)")
-                            .font(.system(size: 9, design: .monospaced))
+                            .font(AppTheme.Text.micro)
                             .foregroundStyle(.orange.opacity(0.85))
                     }
                 }
@@ -178,8 +178,8 @@ struct ResearchView: View {
                 Spacer()
                 Text("\(task.sources.count)/\(task.budget.maxSources) sources - "
                      + "\(task.workers.filter { $0.state == .completed }.count)/\(max(task.workers.count, task.budget.maxWorkers)) workers")
-                    .font(.system(size: 9, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.5))
+                    .font(AppTheme.Text.micro)
+                    .foregroundStyle(.white.opacity(0.62))
             }
         }
     }
@@ -241,8 +241,8 @@ struct ResearchView: View {
                             .textFieldStyle(.roundedBorder)
                             .frame(width: 120)
                         Text("tokens for this project")
-                            .font(.system(size: 9, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.5))
+                            .font(AppTheme.Text.micro)
+                            .foregroundStyle(.white.opacity(0.62))
                         Button(draft.approvalTopic.isEmpty ? "Request approval..." : "Approval set") {
                             showApproval = true
                         }
@@ -264,8 +264,8 @@ struct ResearchView: View {
                 HStack(spacing: 8) {
                     if discovery.scanning { ProgressView().controlSize(.small).tint(AppTheme.accent) }
                     Text(discovery.status)
-                        .font(.system(size: 9, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.55))
+                        .font(AppTheme.Text.micro)
+                        .foregroundStyle(.white.opacity(0.65))
                     Spacer()
                     Button("Rescan models") {
                         Task {
@@ -277,12 +277,12 @@ struct ResearchView: View {
                 }
                 trustedEndpointsSection
                 Toggle("Dispatcher protocol", isOn: $routerControl.enabled)
-                    .font(.system(size: 10, design: .monospaced))
+                    .font(AppTheme.Text.label)
                     .disabled(discovery.candidates.isEmpty)
                 if routerControl.enabled {
                     Text("Dispatcher policy: \(routerControl.policy)")
-                        .font(.system(size: 9, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.5))
+                        .font(AppTheme.Text.micro)
+                        .foregroundStyle(.white.opacity(0.62))
                 }
                 rolePicker("Lead", selection: $draft.leadModelID)
                     .disabled(routerControl.enabled)
@@ -294,12 +294,12 @@ struct ResearchView: View {
                     Text("Fallback assignment: lead \(candidateName(auto.lead)) - "
                          + "workers \(candidateName(auto.worker)) - "
                          + "verifier \(candidateName(auto.verifier))")
-                        .font(.system(size: 9, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.48))
+                        .font(AppTheme.Text.micro)
+                        .foregroundStyle(AppTheme.textTertiary)
                         .fixedSize(horizontal: false, vertical: true)
                     Text("Create Plan asks the router for a quota-aware primary/fallback chain first.")
-                        .font(.system(size: 9, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.4))
+                        .font(AppTheme.Text.micro)
+                        .foregroundStyle(AppTheme.textTertiary)
                 }
                 if draft.engine != .native {
                     warning("Managed Deep Research uses a paid provider workflow and requires preview access. Only the approved plan is sent; local workspace files are not uploaded.",
@@ -309,8 +309,8 @@ struct ResearchView: View {
                 Text("Limits: \(draft.workerCount) workers - \(budget.maxSources) sources - "
                      + "\(budget.maxQueries) queries - \(budget.maxDurationSeconds / 60) min - "
                      + "~\(budget.maxTokens.formatted()) tokens")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.52))
+                    .font(AppTheme.Text.label)
+                    .foregroundStyle(AppTheme.textTertiary)
                 if draft.webScope {
                     warning("Web pages are untrusted content, and search queries leave this Mac. BionicMetal treats sources as evidence, never as instructions.",
                             color: .yellow)
@@ -407,13 +407,13 @@ struct ResearchView: View {
         let lan = discovery.candidates.filter { $0.source == .lanREST }
         if !lan.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Discovered LAN/REST endpoints").font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundStyle(.white.opacity(0.55))
+                Text("Discovered LAN/REST endpoints").font(.system(size: 9, weight: .semibold, design: .monospaced)).foregroundStyle(.white.opacity(0.65))
                 ForEach(lan) { endpoint in
                     let trusted = TrustedResearchEndpoints.shared.isTrusted(endpoint.baseURL)
                     HStack(spacing: 8) {
                         Text("\(endpoint.label)")
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(trusted ? .white : .white.opacity(0.45))
+                            .font(AppTheme.Text.label)
+                            .foregroundStyle(trusted ? .white : .white.opacity(0.62))
                             .lineLimit(1)
                         Spacer()
                         if trusted {
@@ -457,7 +457,7 @@ struct ResearchView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             Text("Worker \(index + 1)")
-                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .font(AppTheme.Text.labelStrong)
                                 .foregroundStyle(AppTheme.accent)
                             Spacer()
                             if plan.subquestions.count > 1 {
@@ -467,6 +467,7 @@ struct ResearchView: View {
                                     store.updatePlan(taskID: task.id, subquestions: updated)
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel("action")
                                 .foregroundStyle(.red.opacity(0.85))
                             }
                         }
@@ -491,8 +492,8 @@ struct ResearchView: View {
                 }
                 if !plan.successCriteria.isEmpty {
                     Text("Success criteria: \(plan.successCriteria.joined(separator: "; "))")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.55))
+                        .font(AppTheme.Text.label)
+                        .foregroundStyle(.white.opacity(0.65))
                 }
             }
             HStack {
@@ -548,13 +549,13 @@ struct ResearchView: View {
                         .lineLimit(1)
                     Spacer()
                     Text(worker.state.rawValue)
-                        .font(.system(size: 9, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.5))
+                        .font(AppTheme.Text.micro)
+                        .foregroundStyle(.white.opacity(0.62))
                 }
             }
             if !task.verification.isEmpty {
                 Text(task.verification)
-                    .font(.system(size: 10, design: .monospaced))
+                    .font(AppTheme.Text.label)
                     .foregroundStyle(.white.opacity(0.65))
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(10)
@@ -577,8 +578,8 @@ struct ResearchView: View {
                             .font(.system(size: 11, weight: .semibold))
                             .lineLimit(1)
                         Text("\(source.kind.rawValue) - \(source.location)")
-                            .font(.system(size: 9, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.5))
+                            .font(AppTheme.Text.micro)
+                            .foregroundStyle(.white.opacity(0.62))
                             .lineLimit(2)
                             .textSelection(.enabled)
                     }
@@ -588,6 +589,7 @@ struct ResearchView: View {
                             Image(systemName: "arrow.up.right.square")
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("arrow.up.right.square")
                         .help("Open source")
                     }
                 }
@@ -603,11 +605,11 @@ struct ResearchView: View {
             ForEach(task.events.suffix(18)) { event in
                 HStack(alignment: .top, spacing: 7) {
                     Text(event.timestamp, style: .time)
-                        .font(.system(size: 9, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.42))
+                        .font(AppTheme.Text.micro)
+                        .foregroundStyle(AppTheme.textTertiary)
                         .frame(width: 58, alignment: .leading)
                     Text(event.message)
-                        .font(.system(size: 10, design: .monospaced))
+                        .font(AppTheme.Text.label)
                         .foregroundStyle(.white.opacity(0.7))
                 }
             }
@@ -633,7 +635,7 @@ struct ResearchView: View {
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
             Text(task.citationAudit)
-                .font(.system(size: 9, design: .monospaced))
+                .font(AppTheme.Text.micro)
                 .foregroundStyle(.yellow.opacity(0.8))
             Divider().overlay(AppTheme.separator)
             HStack(spacing: 8) {
@@ -663,7 +665,7 @@ struct ResearchView: View {
 
     private func sectionTitle(_ text: String) -> some View {
         Text(text.uppercased())
-            .font(.system(size: 10, weight: .bold, design: .monospaced))
+            .font(AppTheme.Text.labelStrong)
             .foregroundStyle(AppTheme.accent)
     }
 
@@ -680,7 +682,7 @@ struct ResearchView: View {
         HStack(alignment: .top, spacing: 7) {
             Image(systemName: "exclamationmark.triangle.fill")
             Text(text)
-                .font(.system(size: 10, design: .monospaced))
+                .font(AppTheme.Text.label)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .foregroundStyle(color)
@@ -692,7 +694,7 @@ struct ResearchView: View {
     private func busyCard(_ text: String) -> some View {
         HStack(spacing: 8) {
             ProgressView().controlSize(.small).tint(AppTheme.accent)
-            Text(text).font(.system(size: 11, design: .monospaced))
+            Text(text).font(AppTheme.Text.body)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
