@@ -1,11 +1,14 @@
 # Status and roadmap
 
 Current release: **0.46.0** (dispatcher **0.6.4**). The app is self-contained:
-it bundles its own Python runtime and needs only LM Studio installed.
+it bundles its own Python runtime. LM Studio is optional — models can come
+from any OpenAI-compatible server on the network, found through discovery in
+Settings; LM Link peers require the user-installed llmster.
 
 ## Working today
 
-Chat (local, LM Link, remote endpoints, Gemini), agent tools with approval,
+Chat (local, LM Link, remote endpoints, Gemini), network model discovery,
+agent tools with approval,
 deep research with citations, split transcript panes, per-pane font sizes,
 workspaces (folders, LM Link devices, SSH, remote HTTP), skills, model server
 management for linked devices, dispatcher routing with quota and cost tracking,

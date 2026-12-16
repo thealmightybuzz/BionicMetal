@@ -24,7 +24,10 @@ cowcat.ai is a fast, focused front end for models you already have running:
 - **Model control**: start/stop LM Studio, load and unload local models with
   context/GPU/TTL options, and manage linked devices — all from the app.
 - **Workspaces**: project folders (any number), LM Link devices, SSH hosts, and
-  remote LM Studio servers. Each keeps its own conversation history.
+  OpenAI-compatible servers. **Find models on the network** in Settings scans
+  the standard ports of the common local servers and turns a result into a
+  trusted workspace in one click. Each workspace keeps its own conversation
+  history. LM Link peers need llmster installed; it is detected, never bundled.
 - **Skills**: reusable abilities from `~/.lmstudio/skills`, `skills/`, or
   `.agents/skills` in the project.
 - **Gemini**: cloud models through the dispatcher, with the key held in a
@@ -74,8 +77,11 @@ Screenshots come from a throwaway demo workspace; no personal data is shown.
 
 - Apple silicon Mac, macOS 14 or later. Intel Macs and Windows are not
   supported.
-- [LM Studio](https://lmstudio.ai) with at least one downloaded model, or an
-  OpenAI-compatible endpoint on your network.
+- [LM Studio](https://lmstudio.ai) with a downloaded model, **or** any
+  OpenAI-compatible server on your network (Ollama, llama.cpp, vLLM,
+  text-generation-webui, KoboldCpp, Jan). cowcat.ai scans for them.
+- Optional: an LM Link peer — requires llmster (the headless LM Studio daemon;
+  cowcat.ai detects it but never bundles it).
 - Optional: a Gemini API key for cloud models.
 
 The app bundles its own Python runtime; you do not need Python, Xcode, or

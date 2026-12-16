@@ -3,7 +3,7 @@
 | | |
 | --- | --- |
 | App version | 0.46.0 (dispatcher 0.6.4) |
-| Guide revision | 15 |
+| Guide revision | 16 |
 | Updated | 2026-12-16 |
 
 ## Welcome
@@ -22,7 +22,9 @@ and smart model routing on top. This guide explains how to use it.
 ## What you need
 
 - A Mac with Apple silicon, running macOS 14 or later.
-- [LM Studio](https://lmstudio.ai) installed, with at least one model downloaded.
+- Models somewhere reachable: [LM Studio](https://lmstudio.ai) on this Mac, an
+  OpenAI-compatible server on your network (Ollama, llama.cpp, vLLM, and
+  others), or an LM Link peer (requires llmster). LM Studio is optional.
 
 ## Install
 
@@ -171,6 +173,23 @@ cowcat.ai can switch between different contexts using the workspace menu:
 Each workspace keeps its own conversation history, so switching never mixes them
 up.
 
+### Finding models on the network
+
+**Settings → Workspaces → Find models on the network** scans this Mac and your
+LAN for OpenAI-compatible servers on their standard ports — LM Studio (1234),
+Ollama (11434), llama.cpp (8080), vLLM (8000), text-generation-webui (5000),
+KoboldCpp (5001), Jan (1337). A server counts when `/v1/models` answers with at
+least one model.
+
+- **Scan** runs on demand; the app never scans at launch.
+- **Use** turns a result into a trusted remote workspace and switches to it.
+  You can also type an address under **Add remote**; a missing scheme is
+  resolved for you (`https` for public hosts, `http` for private ones).
+- LM Link peers appear in the Workspaces list when `lms`/llmster is installed.
+  Without it, the section shows the install requirement:
+  `curl -fsSL https://lmstudio.ai/install.sh | bash`, then `lms login` and
+  `lms link enable`. llmster is never bundled with cowcat.ai.
+
 ## Skills
 
 Skills add reusable abilities to the agent. Open the **Skills manager** (⇧⌘K)
@@ -250,3 +269,4 @@ agent produced without leaving cowcat.ai.
 | 13 | 0.45.1 | 2026-12-16 | Dispatcher-owned Gemini key (no Keychain prompts); one support folder. |
 | 14 | 0.46.0 | 2026-12-16 | Installer is a pkg on the releases page; cowcat.ai naming throughout. |
 | 15 | 0.46.0 | 2026-12-16 | Feature sweep: dispatch delegation, router dashboard, drag-and-drop and context estimate, LAN endpoint trust, always-allow, updated shortcuts. |
+| 16 | 0.47.0 | 2026-12-16 | Runs without LM Studio; network discovery on standard ports; LM Link requires llmster. |
