@@ -1,10 +1,9 @@
 .build/
 .DS_Store
 *.xcodeproj
+# legacy session-folder names, kept on purpose (persisted data)
 .bionic-metal/
 .metal-bionic/
-BionicMetal.app/
-/BionicMetal
 default.metallib
 *.zip
 *.dmg
@@ -19,5 +18,4 @@ Dispatcher/config.json
 
 # build outputs (never commit bundles)
 *.app/
-cowcat.ai.app/
 dist/
