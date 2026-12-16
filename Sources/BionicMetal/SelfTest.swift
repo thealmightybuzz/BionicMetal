@@ -86,7 +86,7 @@ enum SelfTest {
             ("127.0.0.1:1234/v1", "http"),
             ("localhost", "http"),
             ("my-mac.local", "http"),
-            ("192.168.1.5:1234", "http"),
+            ("10.0.0.5:1234", "http"),
             ("172.16.0.9:1234", "http"),
             ("172.32.0.9", "https"),
             ("10.0.0.4", "http"),
@@ -100,7 +100,7 @@ enum SelfTest {
         // HTTPS milestone M2: endpoint input normalization + transport hints.
         let normCases: [(String, String?)] = [
             ("host.example.com:1234", "https://host.example.com:1234/v1"),
-            ("192.168.1.5:1234", "http://192.168.1.5:1234/v1"),
+            ("10.0.0.5:1234", "http://10.0.0.5:1234/v1"),
             ("my-mac.local:1234", "http://my-mac.local:1234/v1"),
             ("127.0.0.1:1234/v1", "http://127.0.0.1:1234/v1"),
             ("https://box/v1/", "https://box/v1"),
@@ -109,7 +109,7 @@ enum SelfTest {
         let normOK = normCases.allSatisfy { EndpointInput.normalizedBase($0.0) == $0.1 }
         let atsErr = NSError(domain: NSURLErrorDomain, code: -1022, userInfo: nil)
         let hintOK = TransportHint.annotate(atsErr, baseURL: "http://api.example.com/v1").contains("try https://")
-            && !TransportHint.annotate(atsErr, baseURL: "http://192.168.1.5:1234/v1").contains("try https")
+            && !TransportHint.annotate(atsErr, baseURL: "http://10.0.0.5:1234/v1").contains("try https")
             && TransportHint.annotate(atsErr, baseURL: nil) == atsErr.localizedDescription
 
         // Works on machines without a local tokenizer file (heuristic fallback).
