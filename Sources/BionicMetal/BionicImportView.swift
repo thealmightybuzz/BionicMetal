@@ -119,7 +119,7 @@ struct BionicImportView: View {
         }
         .frame(minWidth: 760, minHeight: 520)
         .background(AppTheme.surface)
-        .tint(.cyan)
+        .tint(AppTheme.accent)
         .task { model.scan() }
     }
 

@@ -157,7 +157,7 @@ struct MarkdownViewerView: View {
         }
         .frame(minWidth: 780, minHeight: 520)
         .background(AppTheme.surface)
-        .tint(.cyan)
+        .tint(AppTheme.accent)
     }
 }
 

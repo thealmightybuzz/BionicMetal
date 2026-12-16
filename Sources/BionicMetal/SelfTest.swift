@@ -337,7 +337,8 @@ enum SelfTest {
                     let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
                     sum += lum
                     sumSq += lum * lum
-                    if a > 200, lum < 10 { blackPixels += 1 }
+                    // Near-black theme: count "dark" rather than pure black.
+                    if a > 200, lum < 24 { blackPixels += 1 }
                     if lum > 140 {
                         brightPixels += 1
                         let y = i / frame.width
@@ -425,7 +426,7 @@ enum SelfTest {
                     "pixels": n,
                     "luminance_mean": round(mean * 100) / 100,
                     "luminance_variance": round(variance * 100) / 100,
-                    "black_fraction": round(blackFraction * 1000) / 1000,
+                    "dark_fraction": round(blackFraction * 1000) / 1000,
                     "bright_pixels": brightPixels,
                     "pipelines": ["solid_black", "coretext_quad"],
                     "shader_library": MetalPipelineCache.lastLibrarySource,

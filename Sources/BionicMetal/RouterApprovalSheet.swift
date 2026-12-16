@@ -101,7 +101,7 @@ struct RouterApprovalSheet: View {
         .background(AppTheme.surface)
         .foregroundStyle(.white)
         .preferredColorScheme(.dark)
-        .tint(.cyan)
+        .tint(AppTheme.accent)
         .onChange(of: topic) { _, _ in
             approvedTopic = nil
             approvals = 0

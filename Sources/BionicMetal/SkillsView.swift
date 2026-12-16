@@ -73,7 +73,7 @@ struct SkillsView: View {
         }
         .frame(minWidth: 940, minHeight: 600)
         .background(AppTheme.surface)
-        .tint(.cyan)
+        .tint(AppTheme.accent)
         .onAppear { store.reload() }
         .onChange(of: store.selection) { _, _ in
             if let skill = selectedSkill { editor.load(skill) }
