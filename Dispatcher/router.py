@@ -2445,11 +2445,45 @@ def _evals_by_model():
     return by
 
 
+def _norm_model(text):
+    """Loose model identity: lowercase alphanumerics only."""
+    return "".join(ch for ch in str(text).lower() if ch.isalnum())
+
+
+def _is_primary(ident, primary):
+    """True when the dispatcher candidate is the user's conversation model.
+    Compares exact ids, then a loose key/path match (e.g.
+    local:lmstudio-community/Qwen3-14B-MLX-4bit vs lmstudio:qwen3-14b-mlx)."""
+    if ident == primary:
+        return True
+    a = _norm_model(ident.split(":")[-1].split("/")[-1])
+    b = _norm_model(primary.split(":")[-1].split("/")[-1])
+    if not a or not b:
+        return False
+    return a == b or a.startswith(b) or b.startswith(a)
+
+
+def _primary_model_ident():
+    """The primary interaction model, exported by the app (ChatModel) so the
+    dispatcher never hands subtasks back to the conversation model."""
+    raw = os.environ.get("MODEL_ROUTER_PRIMARY_MODEL", "").strip()
+    if not raw:
+        return None
+    if raw.startswith("models/"):
+        return raw
+    if raw.startswith("gemini:"):
+        return "models/" + raw.split(":", 1)[1]
+    if raw.startswith("lmstudio:"):
+        return "local:" + raw.split(":", 1)[1]
+    return raw
+
+
 def cmd_dispatch(args):
     reg = load_registry_strict()
     state = load_state()
     rt = load_runtime()
     mine = args.workspace or workspace_label()
+    primary = _primary_model_ident()
     blacklisted = {b.get("model") for b in rt.get("blacklist", [])}
     excluded = excluded_devices(reg)
     evals = _evals_by_model()
@@ -2503,6 +2537,9 @@ def cmd_dispatch(args):
             tier = m.get("tier", "free")
             if tier in ("paid", "gated") and not paid_enabled():
                 rejected[ident] = "paid disabled (shared toggle off)"
+                continue
+            if primary and _is_primary(ident, primary):
+                rejected[ident] = "primary conversation model"
                 continue
             if provider == "gemini":
                 lim = effective_limits(reg, fam)

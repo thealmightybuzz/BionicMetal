@@ -3,6 +3,18 @@
 All notable changes to the BionicMetal dispatcher core are documented here.
 Versioning: SemVer, maintained independently from the BionicMetal app.
 
+## v0.6.0 — 2026-12-15
+### Changed
+- **The primary interaction model owns the conversation.** The app exports
+  `MODEL_ROUTER_PRIMARY_MODEL`; `dispatch` rejects that model as "primary
+  conversation model" so delegated subtasks never bounce back to the model the
+  user is talking to. The dispatcher is now strictly a delegation backend.
+- SKILL documents the contract: Single mode = the primary model executes
+  everything (dispatcher tools unavailable); Dispatch mode = the primary model
+  splits the task and submits subtasks, which the queue runner executes
+  concurrently (ThreadPoolExecutor, `--workers`).
+- New test: dispatch honours the primary-model exclusion.
+
 ## v0.5.6 — 2026-12-15
 ### Fixed
 - Dispatch no longer selects LM Studio models when the local server is not

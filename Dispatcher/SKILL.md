@@ -82,6 +82,22 @@ router.py queue run [--workers 4] [--idle-timeout 120]
 
 **Machine contract:** read commands accept `--json`; success payloads go to stdout (with `"schema": 1` where applicable), and every failure is one JSON object on stderr: `{"error": KIND, "code": N, "detail": "…"}`. Use `stream` when a client needs SSE but must not hold the Gemini key.
 
+## Role of the dispatcher in BionicMetal
+
+The **app's chat pane owns the primary interaction model**: the user picks it
+from the model dropdown and it always answers the conversation. Dispatch mode
+only adds delegation tools to that model — it never swaps the model.
+
+- **Single mode** — the primary model executes every step itself. Dispatcher
+tools are not exposed.
+- **Dispatch mode** — the primary model keeps the conversation and splits the
+work into independent subtasks, calling `dispatcher_interact` once per
+subtask. Consecutive calls run **in parallel** (each is a queued job); the
+model polls `dispatcher_result` / `dispatcher_updates` and synthesises.
+- The app exports `MODEL_ROUTER_PRIMARY_MODEL`; `dispatch` rejects that model
+as "primary conversation model" so subtasks never bounce back to the model
+that is already talking to the user.
+
 ## Standard dispatch workflow
 
 1. `status` → see other workspaces' usage/activity/open tasks.
