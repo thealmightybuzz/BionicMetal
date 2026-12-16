@@ -1,14 +1,15 @@
 # Status and roadmap
 
-Current release: **0.46.0** (dispatcher **0.6.4**). The app is self-contained:
+Current release: **0.47.5** (dispatcher **0.6.8**). The app is self-contained:
 it bundles its own Python runtime. LM Studio is optional — models can come
 from any OpenAI-compatible server on the network, found through discovery in
 Settings; LM Link peers require the user-installed llmster.
 
 ## Working today
 
-Chat (local, LM Link, remote endpoints, Gemini), network model discovery,
-agent tools with approval,
+Chat (local, LM Link, remote endpoints, Gemini), first-run without LM Studio,
+network model discovery, wake-local-models (server start + JIT queries before
+dispatch), agent tools with approval,
 deep research with citations, split transcript panes, per-pane font sizes,
 workspaces (folders, LM Link devices, SSH, remote HTTP), skills, model server
 management for linked devices, dispatcher routing with quota and cost tracking,
@@ -32,7 +33,7 @@ does not have yet.
 
 Already delivered ahead of the requests: SSH workspaces, per-workspace folders
 (no single-directory lock), model load/unload with context/GPU/TTL controls,
-open-source MIT license, no account or telemetry, file drag-and-drop into the
+GPL-2.0-only licensing, no account or telemetry, file drag-and-drop into the
 prompt, and a context-size estimate in the input bar.
 
 ## Pending
@@ -45,7 +46,7 @@ prompt, and a context-size estimate in the input bar.
 | Bionic parity milestones | Proposed | Workflow parity list (migration, capabilities); not scheduled |
 | Open-network providers | Inactive | Endpoints for 8 providers are defined but disabled with zero models; enable with your own keys |
 | Intel / Windows builds | Declined | Apple silicon only; documented as unsupported |
-| Release 0.46.0 | **Shipped** | `v0.46.0` is the current release: completes the BionicMetal -> cowcat.ai code rename; installer in Drive `dist/0.46.0` and attached to the GitHub release |
+| Release 0.47.5 | **Shipped** | `v0.47.5` is the current release: runs without LM Studio, LAN discovery, dispatcher review fixes, wake local models, new icon; installer in Drive `dist/0.47.5` and attached to the GitHub release |
 
 ## Security posture
 
