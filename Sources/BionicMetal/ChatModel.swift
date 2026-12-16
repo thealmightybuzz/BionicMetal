@@ -241,12 +241,21 @@ final class ChatModel: ObservableObject {
         // While tokens stream in, render plain text: a full Markdown parse of the
         // growing message on every flush is quadratic. The finished message is
         // re-rendered with Markdown once streaming ends.
-        let block = TranscriptBuilder.block(for: last, markdown: !isStreaming,
-                                           theme: Self.conversationTheme,
-                                           size: Self.panelTextSize,
-                                           panel: .conversation,
-                                           toolOrdinal: TranscriptBuilder
-                                               .toolOrdinals(messages)[last.id])
+        let block = NSMutableAttributedString(attributedString:
+            TranscriptBuilder.block(for: last, markdown: !isStreaming,
+                                    theme: Self.conversationTheme,
+                                    size: Self.panelTextSize,
+                                    panel: .conversation,
+                                    toolOrdinal: TranscriptBuilder
+                                        .toolOrdinals(messages)[last.id]))
+        // Terminal-style block cursor: a single blinking underscore while the
+        // model is streaming (the flush cadence supplies the redraws).
+        if isStreaming, Int(Date().timeIntervalSince1970 * 2).isMultiple(of: 2) {
+            block.append(NSAttributedString(string: "_", attributes: [
+                .font: MarkdownRenderer.mono(Self.panelTextSize),
+                .foregroundColor: Self.conversationTheme.body,
+            ]))
+        }
         transcriptCache.append(block)
         transcriptLastBlockRange = NSRange(location: range.location, length: block.length)
         transcript = transcriptCache
@@ -1412,10 +1421,15 @@ private extension NSAttributedString {
         style.lineSpacing = 2
         style.headIndent = 12
         style.firstLineHeadIndent = 12
-        self.init(string: String(text.prefix(4000)) + "\n", attributes: [
-            .font: MarkdownRenderer.mono(14),
-            .foregroundColor: color,
-            .paragraphStyle: style,
-        ])
+        let body = NSMutableAttributedString(
+            attributedString: MarkdownRenderer.ansiAttributed(
+                String(text.prefix(4000)) + "\n",
+                font: MarkdownRenderer.mono(14),
+                defaultColor: color))
+        if body.length > 0 {
+            body.addAttribute(.paragraphStyle, value: style,
+                              range: NSRange(location: 0, length: body.length))
+        }
+        self.init(attributedString: body)
     }
 }
