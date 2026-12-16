@@ -7,6 +7,15 @@ description: Route work to free/paid models (Gemini API + LM Studio cloud/local)
 
 # Model Router & Quota Hub
 
+**Local models before dispatch.** Before any dispatch decision (`dispatch`,
+`interact`, `queue run`, and `openai-call` for `local:`/`cloud:` models) the
+router wakes the LM Studio server when it is down (`lms server start`) and
+queries `GET /v1/models`. With JIT loading on, that listing covers every
+downloaded local and LM Link model, and inference loads the chosen one on the
+right device. This is best-effort — a dead server never blocks dispatch — and
+can be turned off with `COWCAT_AI_WAKE_LOCAL_MODELS=0` (the app's **Wake local
+models** switch sets exactly that). No model is preloaded here.
+
 Single source of truth for choosing and budgeting LLM calls across **all workspaces**. Replaces the `google-gemini-connector` functions (list/filter/call Gemini) and adds LM Studio cloud + local models, atomic quota reservations, cost accounting, latency telemetry, a cross-workspace task store with duplicate-work leases, quality feedback, caching, and compaction. Stdlib-only Python:
 
 ```bash

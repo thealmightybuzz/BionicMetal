@@ -1983,6 +1983,96 @@ def _lmstudio_base():
     return (cfg.get("lmstudio_base_url") or LMSTUDIO_DEFAULT_BASE).rstrip("/")
 
 
+_WAKE_CACHE = {"at": 0.0, "status": None}
+_WAKE_FALSE_VALUES = ("0", "false", "off", "no")
+
+
+def wake_local_enabled(environment=None):
+    """The app's "Wake local models" switch. Unset means enabled."""
+    env = os.environ if environment is None else environment
+    value = env.get("COWCAT_AI_WAKE_LOCAL_MODELS")
+    if value is None:
+        return True
+    return value.strip().lower() not in _WAKE_FALSE_VALUES
+
+
+def _lms_path(environment=None):
+    env = os.environ if environment is None else environment
+    explicit = (env.get("LMS_BIN") or "").strip()
+    home = env.get("HOME") or os.path.expanduser("~")
+    candidates = []
+    if explicit:
+        candidates.append(explicit)
+    candidates += [os.path.join(home, ".lmstudio/bin/lms"),
+                   "/opt/homebrew/bin/lms",
+                   "/usr/local/bin/lms"]
+    for directory in (env.get("PATH") or "").split(os.pathsep):
+        if directory:
+            candidates.append(os.path.join(directory, "lms"))
+    for path in candidates:
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return None
+
+
+def _probe_local_models():
+    """GET /v1/models and count ids (JIT lists every downloaded model)."""
+    try:
+        req = urllib.request.Request(_lmstudio_base() + "/models")
+        with urllib.request.urlopen(req, timeout=2) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception:  # noqa: BLE001 - a count is optional detail
+        return None
+    rows = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        return None
+    return sum(1 for row in rows if isinstance(row, dict) and row.get("id"))
+
+
+def wake_local(environment=None, start_timeout=25):
+    """Make sure the LM Studio server answers before dispatch, so local and
+    LM Link models are visible to a JIT-loading server. Never raises.
+
+    With JIT on, GET /v1/models lists every downloaded model and inference
+    loads the chosen one on the right device. No model is loaded here."""
+    env = os.environ if environment is None else environment
+    if not wake_local_enabled(env):
+        return {"status": "disabled"}
+    now = time.time()
+    if _WAKE_CACHE["status"] is not None and now - _WAKE_CACHE["at"] < 10:
+        return _WAKE_CACHE["status"]
+    if _lmstudio_reachable():
+        status = {"status": "ready", "models": _probe_local_models()}
+    else:
+        lms = _lms_path(env)
+        if not lms:
+            status = {"status": "unavailable", "reason": "lms not found"}
+        else:
+            run_env = dict(os.environ)
+            run_env.update(environment or {})
+            try:
+                subprocess.run([lms, "server", "start"],
+                               capture_output=True, text=True,
+                               timeout=start_timeout, env=run_env)
+            except Exception as e:  # noqa: BLE001 - wake is best-effort
+                status = {"status": "unavailable",
+                          "reason": "server start failed: %s" % e}
+            else:
+                _LMS_REACH_CACHE.update(at=0.0, ok=None)
+                ready = False
+                for _ in range(3):
+                    if _lmstudio_reachable():
+                        ready = True
+                        break
+                    time.sleep(0.5)
+                status = ({"status": "ready", "models": _probe_local_models()}
+                          if ready else
+                          {"status": "unavailable",
+                           "reason": "server did not answer after start"})
+    _WAKE_CACHE.update(at=time.time(), status=status)
+    return status
+
+
 def _openai_message(data):
     """Extract (content, finish_reason, tool_calls) from an OpenAI-style body.
 
@@ -2007,6 +2097,8 @@ def cmd_openai_call(args):
         fail(EXIT_POLICY, "unknown_model",
              "openai-call requires a registry cloud, local, or open-net model",
              model=args.model)
+    if provider in ("lmstudio-cloud", "lmstudio-local"):
+        wake_local()  # the OpenAI adapter needs the server up; JIT loads
     if entry.get("tier") in ("paid", "gated") and not paid_enabled():
         fail(EXIT_POLICY, "paid_disabled",
              "paid models are disabled (shared toggle defaults off; enable from "
@@ -2597,6 +2689,9 @@ def _primary_model_ident():
 
 
 def cmd_dispatch(args):
+    # Local and LM Link models must be visible (and JIT-loadable) before any
+    # routing decision is made. Best-effort: a dead server never blocks this.
+    local_wake = wake_local()
     reg = load_registry_strict()
     state = load_state()
     rt = load_runtime()
@@ -2862,6 +2957,7 @@ def cmd_dispatch(args):
     if primary.get("capability_class") == "lite" and args.complexity == "high":
         warnings.append("capability floor overridden: lite model on high-complexity task")
     result = {"schema": 1, "protocol": "dispatcher",
+              "local_wake": local_wake,
               "generated": now_iso(), "workspace": mine,
               "task": args.task[:300], "complexity": args.complexity,
               "priority": args.priority, "latency_sensitive": args.latency_sensitive,
@@ -4545,6 +4641,7 @@ def cmd_queue_run(args):
         except BlockingIOError:
             print("queue runner already active")
             return 0
+        wake_local()  # jobs may target local/LM Link models; JIT loads them
         # Single runner owns the queue. Any running job from a previous runner
         # is requeued so it survives crashes/restarts; its orphaned worker (if
         # the old runner died without cleaning up) is stopped first.
@@ -4684,6 +4781,7 @@ def cmd_queue_purge(args):
 
 def cmd_interact(args):
     """Dispatch and enqueue an external-model interaction asynchronously."""
+    local_wake = wake_local()
     if args.model:
         dispatch = {"primary": {"model": args.model}, "fallbacks": [],
                     "policy": args.policy, "profile": {"task_class": classify_task(args.task)},
@@ -4743,6 +4841,7 @@ def cmd_interact(args):
         "status": qjob.get("status", "queued"),
         "state": qjob.get("status", "queued"),
         "model": primary, "fallbacks": fallbacks, "why": why,
+        "local_wake": local_wake,
         "policy": dispatch.get("policy", args.policy),
         "profile": dispatch.get("profile", {}),
         "warnings": dispatch.get("warnings", []),

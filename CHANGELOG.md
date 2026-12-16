@@ -4,6 +4,22 @@ All notable changes to cowcat.ai are documented here. Releases before
 v0.40.0 shipped as "BionicMetal"; entries below use the current name.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.47.4 — 2026-12-16
+### Added
+- **Wake local models** switch in Settings, on by default: before the
+  dispatcher routes or enqueues work it now starts the LM Studio server when it
+  is down and queries `/v1/models`, so local and LM Link models are visible and
+  JIT-load on first use. Best-effort — an unreachable server never blocks
+  dispatch; the dispatch result reports `local_wake`.
+- Dispatcher **0.6.8**: `wake_local()` with a per-process cache,
+  `COWCAT_AI_WAKE_LOCAL_MODELS` opt-out, and integration in `dispatch`,
+  `interact`, `queue run`, and `openai-call` for `local:`/`cloud:` models.
+
+### Verified
+- 8 new dispatcher tests (enabled semantics, ready probe, server start, missing
+  `lms`, disabled no-op, dispatch reporting, openai-call wake) and app checks
+  for the default-on switch and env mapping; 94 dispatcher tests green.
+
 ## v0.47.3 — 2026-12-16
 ### Fixed
 - **Streamed replies no longer lose their last chunk.** The dispatcher bridge

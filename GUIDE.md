@@ -2,8 +2,8 @@
 
 | | |
 | --- | --- |
-| App version | 0.47.3 (dispatcher 0.6.7) |
-| Guide revision | 19 |
+| App version | 0.47.4 (dispatcher 0.6.8) |
+| Guide revision | 20 |
 | Updated | 2026-12-16 |
 
 ## Welcome
@@ -105,9 +105,16 @@ quota per provider, queue counts and recent jobs (with cancel and retry),
 the model blacklist, and actual/notional cost from the shared ledger. The
 **Dispatcher controls routing** switch and the policy picker live here —
 `balanced`, `fastest`, `cheapest`, `best quality`, `private`, and
-`high stakes`. With routing control on, chat and Deep Research let the
-dispatcher choose models; with it off, your selected model leads and only
-delegated work follows dispatcher policy.
+`high stakes`.
+
+With routing control on, chat and Deep Research let the dispatcher choose
+models; with it off, your selected model leads and only delegated work follows
+dispatcher policy.
+
+**Wake local models** (Settings, on by default) starts the LM Studio server
+when it is down and queries `/v1/models` before the dispatcher acts, so local
+and LM Link models are visible and load just in time on first use. Turn it off
+to keep the machine from starting a server on its own.
 
 ## Working with the agent
 
@@ -273,3 +280,4 @@ agent produced without leaving cowcat.ai.
 | 17 | 0.47.1 | 2026-12-16 | Dispatcher 0.6.5: idempotent quota settlements, durable state saves. |
 | 18 | 0.47.2 | 2026-12-16 | Dispatcher 0.6.6: queue wakeups, worker isolation and teardown; duplicate-endpoint fix. |
 | 19 | 0.47.3 | 2026-12-16 | Dispatcher 0.6.7: stream tail delivery, watcher fd fix. |
+| 20 | 0.47.4 | 2026-12-16 | Wake local models switch: server start + JIT-ready models before dispatch. |

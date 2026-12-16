@@ -2502,6 +2502,13 @@ extension SelfTest {
             for: "HTTP://10.0.0.9:11434/v1/", in: wsList) == "remote-a"
         checks["ws_dedupe_misses"] = ChatModel.matchingWorkspaceID(
             for: "http://10.0.0.9:1234/v1", in: wsList) == nil
+        let wakeSuite = UserDefaults(suiteName: "cowcat_ai.wake.test")!
+        wakeSuite.removePersistentDomain(forName: "cowcat_ai.wake.test")
+        checks["wake_default_on"] = RouterControlSettings.wakeLocalModelsEnabled(defaults: wakeSuite)
+        wakeSuite.set(false, forKey: RouterControlSettings.wakeLocalKey)
+        checks["wake_off_persists"] = !RouterControlSettings.wakeLocalModelsEnabled(defaults: wakeSuite)
+        checks["wake_env_maps_on"] = RouterClient.wakeLocalEnvironmentValue(true) == "1"
+        checks["wake_env_maps_off"] = RouterClient.wakeLocalEnvironmentValue(false) == "0"
         emit(["status": checks.values.allSatisfy { $0 } ? "ok" : "error",
               "checks": checks])
         exit(checks.values.allSatisfy { $0 } ? 0 : 1)
