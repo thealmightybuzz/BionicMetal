@@ -32,4 +32,11 @@ Run these steps in order. The release gate enforces most of them automatically.
 8. **Tag and push:** `git tag -a v<version>-rcN -m "..."` and
    `git push origin main --tags`. Promote to a final tag on the user's
    sign-off.
+
+   A GitHub release (with the installer attached) is published **only on the
+   user's direct order** — never automatically as part of this flow. When
+   ordered: `gh release create v<version>
+   dist/cowcat.ai-<version>.{pkg,sha256,txt} --title "cowcat.ai v<version>"
+   --notes-file <the CHANGELOG entry>`. GitHub marks *Latest* by publish
+   time, so when backfilling several versions publish oldest first.
 9. **Confirm CI:** the Actions run for the pushed commit must be green.
