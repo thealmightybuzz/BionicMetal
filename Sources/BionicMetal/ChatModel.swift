@@ -1312,10 +1312,15 @@ enum TranscriptBuilder {
         let out = NSMutableAttributedString()
         if panel == .activity {
             guard m.role == .tool else { return out }
-            let number = toolOrdinal.map { "\($0) " } ?? ""
-            appendLabel("== TOOL: \(number)\(m.toolName ?? "?") ==",
+            let name = m.toolName ?? "?"
+            let badge = toolOrdinal.map { "[\($0)] " } ?? ""
+            // Banner rules make the start (and end) of every tool block
+            // unmistakable in the activity pane, matching the left notice.
+            appendLabel("\(badge)======== \(name) ========",
                         color: theme.accent, to: out)
             out.append(NSAttributedString(styledTool: m.text, color: theme.body))
+            appendLabel("-------- end \(badge)\(name) --------",
+                        color: theme.dim, to: out)
             out.append(NSAttributedString(string: "\n", attributes: [
                 .font: NSFont.systemFont(ofSize: 6)]))
             return out
@@ -1339,8 +1344,8 @@ enum TranscriptBuilder {
             }
         case .tool:
             // Compact notice only; the full output lives in the activity panel.
-            let number = toolOrdinal.map { "\($0) " } ?? ""
-            appendLabel("> TOOL: \(number)\(m.toolName ?? "?")",
+            let badge = toolOrdinal.map { "[\($0)] " } ?? ""
+            appendLabel("> TOOL \(badge)\(m.toolName ?? "?")  -> right pane",
                         color: theme.dim, to: out)
         case .system:
             return out
