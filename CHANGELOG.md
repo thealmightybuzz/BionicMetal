@@ -3,6 +3,18 @@
 All notable changes to BionicMetal are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.38.1 — 2026-12-15
+### Fixed
+- Keychain access prompts flooded the app because every dispatcher call shelled
+  out to `security`, and ad-hoc rebuilds changed the app identity that "Always
+  Allow" binds to. Now:
+  - the app reads the key once per launch and caches it in memory;
+  - the item is written through `security add-generic-password -A`, which
+    allows any application, so neither rebuilds nor helper processes re-prompt;
+  - the dispatcher's own Keychain lookup is opt-in
+    (`MODEL_ROUTER_KEYCHAIN=1`); the app supplies the key via environment.
+- The existing item was re-written with the permissive ACL, so prompts stop
+  immediately without waiting for a rebuild.
 ## v0.38.0 — 2026-12-15
 ### Changed
 - Default colour scheme is now amber phosphor (#FFB000) on very dark grey
