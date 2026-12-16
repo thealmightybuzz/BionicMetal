@@ -2,8 +2,8 @@
 
 | | |
 | --- | --- |
-| App version | 0.47.2 (dispatcher 0.6.6) |
-| Guide revision | 18 |
+| App version | 0.47.3 (dispatcher 0.6.7) |
+| Guide revision | 19 |
 | Updated | 2026-12-16 |
 
 ## Welcome
@@ -272,3 +272,4 @@ agent produced without leaving cowcat.ai.
 | 16 | 0.47.0 | 2026-12-16 | Runs without LM Studio; network discovery on standard ports; LM Link requires llmster. |
 | 17 | 0.47.1 | 2026-12-16 | Dispatcher 0.6.5: idempotent quota settlements, durable state saves. |
 | 18 | 0.47.2 | 2026-12-16 | Dispatcher 0.6.6: queue wakeups, worker isolation and teardown; duplicate-endpoint fix. |
+| 19 | 0.47.3 | 2026-12-16 | Dispatcher 0.6.7: stream tail delivery, watcher fd fix. |

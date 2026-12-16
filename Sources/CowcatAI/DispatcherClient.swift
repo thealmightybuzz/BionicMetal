@@ -4,7 +4,7 @@ import Foundation
 /// the repository `VERSION` file by `scripts/bump_version.sh` and is surfaced
 /// in the cowcat.ai status strip.
 public enum DispatcherCoreInfo {
-    public static let version = "0.6.6"
+    public static let version = "0.6.7"
 }
 
 /// Thin Swift bridge to the dispatcher (`Dispatcher/router.py`).
@@ -225,15 +225,13 @@ public struct RouterClient: Sendable {
             process.standardError = errPipe
 
             let state = StreamState()
-            outPipe.fileHandleForReading.readabilityHandler = { handle in
-                let data = handle.availableData
-                if data.isEmpty { return }
-                state.buffer.append(data)
-                while let newline = state.buffer.firstIndex(of: 0x0A) {
-                    let lineData = state.buffer[state.buffer.startIndex..<newline]
-                    state.buffer.removeSubrange(state.buffer.startIndex...newline)
-                    let line = String(decoding: lineData, as: UTF8.self)
-                    guard let event = Self.parseStreamLine(line) else { continue }
+
+            func emit(_ data: Data, isFinal: Bool) {
+                state.lock.lock()
+                defer { state.lock.unlock() }
+                if !data.isEmpty { state.buffer.append(data) }
+                func handle(_ line: String) {
+                    guard let event = Self.parseStreamLine(line) else { return }
                     if let error = event.error {
                         continuation.finish(throwing: Failure(code: 1, kind: "stream", detail: error))
                         return
@@ -242,10 +240,30 @@ public struct RouterClient: Sendable {
                         continuation.yield(text)
                     }
                 }
+                while let newline = state.buffer.firstIndex(of: 0x0A) {
+                    let lineData = state.buffer[state.buffer.startIndex..<newline]
+                    state.buffer.removeSubrange(state.buffer.startIndex...newline)
+                    handle(String(decoding: lineData, as: UTF8.self))
+                }
+                if isFinal, !state.buffer.isEmpty {
+                    // The last line arrived without a trailing newline; it is
+                    // still a line. Without this the final text chunk is lost.
+                    let last = String(decoding: state.buffer, as: UTF8.self)
+                    state.buffer.removeAll()
+                    handle(last)
+                }
+            }
+
+            outPipe.fileHandleForReading.readabilityHandler = { handle in
+                let data = handle.availableData
+                if data.isEmpty { return }
+                emit(data, isFinal: false)
             }
 
             process.terminationHandler = { finished in
                 outPipe.fileHandleForReading.readabilityHandler = nil
+                // Deliver anything still queued in the pipe before finishing.
+                emit(outPipe.fileHandleForReading.readDataToEndOfFile(), isFinal: true)
                 try? FileManager.default.removeItem(at: bodyFile)
                 if finished.terminationStatus != 0 {
                     let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
@@ -575,6 +593,7 @@ public struct RouterClient: Sendable {
     /// Shared mutable buffer for the readability handler.
     private final class StreamState: @unchecked Sendable {
         var buffer = Data()
+        let lock = NSLock()
     }
 
     private struct StreamLine {

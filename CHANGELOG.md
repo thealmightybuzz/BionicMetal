@@ -4,6 +4,22 @@ All notable changes to cowcat.ai are documented here. Releases before
 v0.40.0 shipped as "BionicMetal"; entries below use the current name.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.47.3 — 2026-12-16
+### Fixed
+- **Streamed replies no longer lose their last chunk.** The dispatcher bridge
+  dropped a final SSE line that arrived without a trailing newline, and it
+  stopped reading the pipe as soon as the process exited. It now drains the
+  pipe at termination, parses the unterminated last line, and serialises
+  buffer access between the reader and the exit handler.
+- Dispatcher **0.6.7**: a failed `kqueue` setup in the queue watcher leaked the
+  watched directory's file descriptor; ownership is now handed over only after
+  setup succeeds.
+
+### Verified
+- New `--stream-tail-test` (stub router emits an unterminated SSE line) wired
+  into CI; new kqueue-failure fd test; 86 dispatcher tests and the full app
+  self-test sweep green.
+
 ## v0.47.2 — 2026-12-16
 ### Fixed
 - Dispatcher **0.6.6**: the idle queue runner waits on the jobs directory
