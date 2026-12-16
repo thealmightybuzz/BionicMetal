@@ -112,6 +112,7 @@ final class ToolPreferences: ObservableObject {
 
     private static let policyKey = "BionicMetalToolExecutionPolicy"
     private static let showCallsKey = "BionicMetalShowToolCalls"
+    private static let alwaysAllowKey = "BionicMetalAlwaysAllowedTools"
 
     @Published var executionPolicy: ToolExecutionPolicy {
         didSet {
@@ -126,7 +127,28 @@ final class ToolPreferences: ObservableObject {
         }
     }
 
+    /// Tools the user chose to always allow. Persisted, so an "always allow"
+    /// decision holds across sessions and never re-prompts.
+    @Published private(set) var alwaysAllowed: Set<String> {
+        didSet {
+            UserDefaults.standard.set(Array(alwaysAllowed).sorted(),
+                                      forKey: Self.alwaysAllowKey)
+        }
+    }
+
+    func isAlwaysAllowed(_ tool: String) -> Bool { alwaysAllowed.contains(tool) }
+
+    func allowAlways(_ tool: String) {
+        alwaysAllowed.insert(tool)
+    }
+
+    func revokeAlwaysAllow(_ tool: String) {
+        alwaysAllowed.remove(tool)
+    }
+
     init(defaults: UserDefaults = .standard) {
+        let stored = defaults.stringArray(forKey: Self.alwaysAllowKey) ?? []
+        alwaysAllowed = Set(stored)
         executionPolicy = ToolExecutionPolicy(
             rawValue: defaults.string(forKey: Self.policyKey) ?? "")
             ?? .askEveryTime
