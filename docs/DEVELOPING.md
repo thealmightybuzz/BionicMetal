@@ -33,14 +33,14 @@ swift build -c release
 Self-tests (all take `--flag`, print JSON, exit non-zero on failure):
 
 ```sh
-.build/release/CowcatAI --selftest
-.build/release/CowcatAI --ws-switch-test
-.build/release/CowcatAI --model-server-test
-.build/release/CowcatAI --model-selection-test
-.build/release/CowcatAI --dispatch-catalog-test
-.build/release/CowcatAI --server-launcher-test
-.build/release/CowcatAI --device-policy-test
-.build/release/CowcatAI --import-bionic-test
+.build/release/BionicMetal --selftest
+.build/release/BionicMetal --ws-switch-test
+.build/release/BionicMetal --model-server-test
+.build/release/BionicMetal --model-selection-test
+.build/release/BionicMetal --dispatch-catalog-test
+.build/release/BionicMetal --server-launcher-test
+.build/release/BionicMetal --device-policy-test
+.build/release/BionicMetal --import-bionic-test
 ```
 
 Dispatcher tests:
@@ -56,9 +56,14 @@ the app and the dispatcher selftest enforces they match their Swift constants.
 
 ## Security notes for contributors
 
-- Never commit API keys or personal paths; the dispatcher key lives in the
-  user's Keychain.
+- Never commit API keys or personal paths. The dispatcher owns the Gemini key
+  in its `config.json` (mode 0600) and writes it from stdin with
+  `router.py key set`; the app never reads the secret. The legacy login-Keychain
+  item is imported once and removed.
 - State under `~/Library/Application Support/cowcat.ai` is owner-only; any
   new file written there must be created 0600 and its directory 0700.
 - Peer/LAN features are LAN-only by design; do not add internet-facing
   listeners.
+- Never let Python write `__pycache__` inside the app bundle: it invalidates
+  the code signature. The Swift bridge passes `-B` and sets
+  `PYTHONDONTWRITEBYTECODE=1`; the router propagates it to child processes.

@@ -2,8 +2,8 @@
 
 | | |
 | --- | --- |
-| App version | 0.45.0 (dispatcher 0.6.2) |
-| Guide revision | 12 |
+| App version | 0.45.1 (dispatcher 0.6.3) |
+| Guide revision | 13 |
 | Updated | 2026-12-16 |
 
 ## Welcome
@@ -145,7 +145,8 @@ what's installed and turn skills on or off.
   device; load or unload it there.
 - **Can't connect to another Mac** — make sure that Mac has Remote Login (SSH)
   enabled and your key is set up.
-- **Cloud models don't appear** — check that your Gemini key is configured.
+- **Cloud models don't appear** — check that your Gemini key is configured
+  in Settings (the dispatcher stores it in a 0600 file outside the app).
 - **Loading a large model takes a long time** — this is normal; keep the panel
   open to watch progress.
 

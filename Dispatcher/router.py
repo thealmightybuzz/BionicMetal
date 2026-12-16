@@ -43,20 +43,27 @@ SKILL_DIR = os.path.dirname(os.path.abspath(__file__))
 REGISTRY_PATH = os.path.join(SKILL_DIR, "registry.json")
 
 
+APP_SUPPORT_DIR = os.path.join(os.path.expanduser("~/Library/Application Support"))
+# One product name wins everywhere: the app bundle, the Swift support files and
+# this dispatcher. BionicMetal is the pre-rename folder; it is merged once below.
+APP_HOME = os.path.join(APP_SUPPORT_DIR, "cowcat.ai", "dispatcher")
+PRE_RENAME_HOME = os.path.join(APP_SUPPORT_DIR, "BionicMetal", "dispatcher")
+
+
 def _home_dir():
     """Where mutable state and secrets live.
 
     A checkout (and the test suite) keeps them beside the script, which is what
     people expect when hacking on it. Running from inside an .app bundle must
     not: bundle contents are replaced on upgrade, can be read-only, and must not
-    hold an API key. There, state moves to Application Support and the key is
-    migrated once from the legacy skill copy."""
+    hold an API key. There, state moves to Application Support - one canonical
+    folder shared by every copy of the app - and the key is migrated once from
+    the legacy skill copy or the pre-rename folder."""
     explicit = (os.environ.get("MODEL_ROUTER_HOME") or "").strip()
     if explicit:
         return os.path.expanduser(explicit)
     if ".app/Contents/" in SKILL_DIR:
-        return os.path.join(os.path.expanduser("~/Library/Application Support"),
-                            "BionicMetal", "dispatcher")
+        return APP_HOME
     return SKILL_DIR
 
 
@@ -70,14 +77,32 @@ def _migrate_legacy_home():
     used to live next to the skill copy, so routing history is not lost."""
     if HOME_DIR == SKILL_DIR:
         return
+    # Only a real app home owns the machine-wide app folders. A
+    # MODEL_ROUTER_HOME override (or a test) must never move them.
+    if os.path.abspath(HOME_DIR) == os.path.abspath(APP_HOME):
+        _merge_legacy_app_home()
+        _migrate_device_policy()
     try:
-        os.makedirs(HOME_DIR, exist_ok=True)
+        os.makedirs(HOME_DIR, mode=0o700, exist_ok=True)
+        if os.path.abspath(HOME_DIR) == os.path.abspath(APP_HOME):
+            try:
+                os.chmod(HOME_DIR, 0o700)  # older builds made it 0755
+            except OSError:
+                pass
         if os.path.isdir(LEGACY_HOME):
             # Adopt the API key left by a copy installed as a Bionic skill.
             src = os.path.join(LEGACY_HOME, "config.json")
-            if os.path.isfile(src) and not _config_has_key(CONFIG_PATH):
+            # Only adopt on the very first run. Copying whenever the canonical
+            # config lacks a key would resurrect a key the user just cleared.
+            if os.path.isfile(src) and not os.path.exists(CONFIG_PATH):
                 shutil.copy2(src, CONFIG_PATH)
                 os.chmod(CONFIG_PATH, 0o600)
+                # Retire the legacy copy: a later manual delete of the
+                # canonical config must not resurrect a key the user cleared.
+                try:
+                    os.replace(src, src + ".imported")
+                except OSError:
+                    pass
             src_state = os.path.join(LEGACY_HOME, "state")
             if os.path.isdir(src_state) and not os.path.isdir(STATE_DIR):
                 shutil.copytree(src_state, STATE_DIR, dirs_exist_ok=True)
@@ -94,19 +119,59 @@ def _migrate_legacy_home():
         pass
 
 
-def _config_has_key(path):
-    """Runs at import time, before the JSON helpers below are defined."""
+def _merge_legacy_app_home(old=None, new=None):
+    """Adopt the pre-rename support folder (BionicMetal -> cowcat.ai) once.
+
+    The canonical folder always wins for a file that exists in both, so a fresh
+    ledger can never shadow real history; files only the old folder has (queue
+    jobs, bodies, learned state) are copied across. The old folder is archived
+    with a timestamp rather than deleted, and its disappearance makes this
+    one-shot. Returns a short note, or None when there was nothing to do."""
+    old = old or PRE_RENAME_HOME
+    new = new or APP_HOME
+    if os.path.abspath(old) == os.path.abspath(new) or not os.path.isdir(old):
+        return None
     try:
-        with open(path, encoding="utf-8") as f:
-            cfg = json.load(f)
-    except (OSError, ValueError):
-        return False
-    return isinstance(cfg, dict) and bool((cfg.get("api_key") or "").strip())
-# Machine-local BionicMetal device policy shared with the app. The env override
-# exists for tests; production always uses the shared default path.
+        os.makedirs(os.path.dirname(new), exist_ok=True)
+        if not os.path.exists(new):
+            os.replace(old, new)  # same volume: atomic
+            return "moved %s -> %s" % (old, new)
+        copied = 0
+        for root, _dirs, files in os.walk(old):
+            rel = os.path.relpath(root, old)
+            dest_dir = new if rel == "." else os.path.join(new, rel)
+            os.makedirs(dest_dir, exist_ok=True)
+            for name in files:
+                src = os.path.join(root, name)
+                dst = os.path.join(dest_dir, name)
+                if os.path.exists(dst):
+                    continue
+                shutil.copy2(src, dst)
+                copied += 1
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        os.replace(old, "%s.merged-%s" % (old, stamp))
+        return "merged %d file(s)" % copied
+    except OSError:
+        return None
+
+
+# Machine-local device policy shared with the app. The env override exists for
+# tests; production uses the same canonical folder as the app.
 DEVICE_POLICY_PATH = os.environ.get("BIONICMETAL_DEVICE_POLICY") or os.path.join(
-    os.path.expanduser("~/Library/Application Support/BionicMetal"),
-    "device-policy.json")
+    APP_SUPPORT_DIR, "cowcat.ai", "device-policy.json")
+
+
+def _migrate_device_policy():
+    """Adopt the pre-rename device policy so exclusions survive the rename."""
+    if os.environ.get("BIONICMETAL_DEVICE_POLICY"):
+        return
+    legacy = os.path.join(APP_SUPPORT_DIR, "BionicMetal", "device-policy.json")
+    if os.path.exists(legacy) and not os.path.exists(DEVICE_POLICY_PATH):
+        try:
+            os.makedirs(os.path.dirname(DEVICE_POLICY_PATH), exist_ok=True)
+            shutil.move(legacy, DEVICE_POLICY_PATH)
+        except OSError:
+            pass
 STATE_DIR = os.path.join(HOME_DIR, "state")
 STATE_PATH = os.path.join(STATE_DIR, "usage.json")
 RES_PATH = os.path.join(STATE_DIR, "reservations.json")
@@ -181,9 +246,12 @@ def load_json(path, default):
 def save_json(path, data):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = "%s.%d.tmp" % (path, os.getpid())
-    with open(tmp, "w", encoding="utf-8") as f:
+    # Create with 0600 from the first byte: open() leaves the temp file at the
+    # process umask until fchmod runs, which is a readable window.
+    fd = os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         try:
-            os.fchmod(f.fileno(), 0o600)
+            os.fchmod(f.fileno(), 0o600)  # repair files from older builds
         except OSError:
             pass
         json.dump(data, f, indent=2)
@@ -1553,6 +1621,9 @@ def cmd_call(args):
         idem_finish(idem_key, "succeeded", cache_target,
                     note="reconciled %s -> %s" % (fam, actual_family)
                     if actual_family != fam else "")
+    truncated = str(finish or "").upper() in ("MAX_TOKENS", "MAX_OUTPUT_TOKENS")
+    warnings = (["reply truncated at the output-token limit (%s)" % finish]
+                if truncated else [])
     if args.json:
         print(json.dumps({"model": actual_model, "family": actual_family,
                           "requested_family": fam,
@@ -1562,10 +1633,13 @@ def cmd_call(args):
                           "tokens_in": usage.get("promptTokenCount"),
                           "tokens_out": usage.get("candidatesTokenCount"),
                           "paid": tier in ("paid", "gated"),
+                          "truncated": truncated, "warnings": warnings,
                           "cost_usd": cost_actual, "notional_usd": cost_notional,
                           "reservation": rid}, indent=2))
     else:
         print(reply)
+        for warning in warnings:
+            print("warning: " + warning, file=sys.stderr)
     return 0
 
 
@@ -2017,10 +2091,14 @@ def cmd_openai_call(args):
                     cost_actual=cost_actual, cost_notional=cost_notional,
                     ws=ws)
         save_json(STATE_PATH, state)
+    truncated = finish == "length"
+    warnings = (["reply truncated at max_output_tokens (finish_reason=length)"]
+                if truncated else [])
     if args.json:
         print(json.dumps({"model": data.get("model") or api_model,
                           "family": fam, "provider": provider, "reply": reply,
                           "finish_reason": finish,
+                          "truncated": truncated, "warnings": warnings,
                           "usage": usage, "duration_s": duration,
                           "tokens_in": (usage or {}).get("prompt_tokens"),
                           "tokens_out": (usage or {}).get("completion_tokens"),
@@ -2029,6 +2107,8 @@ def cmd_openai_call(args):
                           "notional_usd": cost_notional}, indent=2))
     else:
         print(reply)
+        for warning in warnings:
+            print("warning: " + warning, file=sys.stderr)
     return 0
 
 
@@ -3412,6 +3492,85 @@ def merge_open_networks(reg, results, limit_per_endpoint=12):
     return added
 
 
+def _config_write_locked(mutate):
+    """Read-modify-write the dispatcher config under the state lock.
+
+    Shares the lock with the paid toggle so two app instances (or a CLI) can
+    never interleave and drop each other's settings. Always leaves it 0600."""
+    with state_lock():
+        cfg = load_json(CONFIG_PATH, {})
+        if not isinstance(cfg, dict):
+            cfg = {}
+        mutate(cfg)
+        save_json(CONFIG_PATH, cfg)
+        try:
+            os.chmod(CONFIG_PATH, 0o600)
+        except OSError:
+            pass
+        return cfg
+
+
+def cmd_key(args):
+    """Store, clear or inspect the Gemini API key.
+
+    The key is read from stdin, never argv, so it cannot leak through `ps` or
+    shell history, and it is never echoed back. The dispatcher owns a 0600
+    config file outside the app bundle, so the app never has to hold the secret
+    (or ask the login Keychain for it after every rebuild)."""
+    env_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+    action = getattr(args, "action", "status") or "status"
+    if action == "set":
+        key = sys.stdin.read().strip()
+        if not key:
+            fail(EXIT_FAIL, "empty_key",
+                 "no key on stdin (try: pbpaste | router.py key set)")
+        if any(ch in key for ch in " \t\r\n"):
+            fail(EXIT_FAIL, "bad_key",
+                 "the key must be a single token with no whitespace")
+
+        def _store(cfg):
+            cfg["api_key"] = key
+
+        _config_write_locked(_store)
+        payload = {"schema": 1, "stored": True, "path": CONFIG_PATH,
+                   "env_override": bool(env_key)}
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print("stored in %s" % CONFIG_PATH)
+            if env_key:
+                print("note: GEMINI_API_KEY in the environment still wins",
+                      file=sys.stderr)
+        return 0
+    if action == "clear":
+        def _clear(cfg):
+            cfg["api_key"] = ""
+
+        _config_write_locked(_clear)
+        payload = {"schema": 1, "stored": False, "path": CONFIG_PATH}
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print("cleared %s" % CONFIG_PATH)
+        return 0
+    cfg = load_json(CONFIG_PATH, {})
+    stored = bool((((cfg or {}).get("api_key")) or "").strip())
+    payload = {"schema": 1,
+               "configured": bool(env_key) or stored,
+               "source": "env" if env_key else ("config" if stored else "none"),
+               "env_override": bool(env_key),
+               "stored": stored,
+               "path": CONFIG_PATH}
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print("source  : %s" % payload["source"])
+        print("config  : %s" % CONFIG_PATH)
+        if env_key:
+            print("note    : GEMINI_API_KEY is set in the environment and wins")
+    return 0
+
+
 def cmd_paid(args):
     """Shared paid-model toggle: one setting for every BionicMetal instance."""
     reg = load_registry_strict()
@@ -3915,11 +4074,12 @@ def _queue_run_job(job):
             result = json.loads(out)
         except ValueError:
             result = {"reply": out}
+        payload = result if isinstance(result, dict) else {}
         _queue_update(job_id, status="succeeded", result=result,
                       error=None, finished=now_iso(), pid=None,
-                      heartbeat=None)
+                      heartbeat=None,
+                      truncated=bool(payload.get("truncated")))
         try:
-            payload = result if isinstance(result, dict) else {}
             reply = payload.get("reply")
             fitness_record(job.get("model"), job_task_class(job), True,
                            latency_s=payload.get("duration_s"),
@@ -4401,6 +4561,9 @@ def cmd_interact(args):
 
 
 def main():
+    # Children (queue runner, interact) inherit this. Bytecode written into a
+    # signed app bundle invalidates its code signature.
+    os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
     p = argparse.ArgumentParser(
         description="model-router: unified model routing + shared quota ledger")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -4608,6 +4771,12 @@ def main():
                     choices=["status", "enable", "disable"])
     sp.add_argument("--json", action="store_true")
     sp.set_defaults(func=cmd_paid)
+
+    sp = sub.add_parser("key", help="store/clear/inspect the Gemini API key")
+    sp.add_argument("action", nargs="?", default="status",
+                    choices=["status", "set", "clear"])
+    sp.add_argument("--json", action="store_true")
+    sp.set_defaults(func=cmd_key)
 
     sp = sub.add_parser("probe-open-net",
                         help="probe OpenAI-compatible public endpoints (free /models GET)")

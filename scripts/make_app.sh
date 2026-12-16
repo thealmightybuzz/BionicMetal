@@ -53,6 +53,7 @@ cp -R .build/python-runtime/python "$PY_DST"
 # Strip code signatures/quarantine from the copied tree; the app bundle is
 # signed as a whole afterwards.
 find "$PY_DST" -name "*.pyc" -delete 2>/dev/null || true
+find "$PY_DST" -name "__pycache__" -type d -prune -exec rm -rf {} + 2>/dev/null || true
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT

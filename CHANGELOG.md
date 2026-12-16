@@ -4,6 +4,27 @@ All notable changes to cowcat.ai are documented here. Releases before
 v0.40.0 shipped as "BionicMetal"; entries below use the current name.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.45.1 — 2026-12-16
+### Fixed
+- **Keychain prompts after every rebuild are gone.** The Gemini key is owned by
+  the dispatcher (`router.py key set`, a 0600 config outside the bundle); the
+  app asks it for status and never reads the secret itself. An existing
+  Keychain item is imported once with an explanation, then deleted. Settings
+  also offers "Import from Keychain" if you chose "Not Now".
+- **The app and the dispatcher agree on one support folder**
+  (`Application Support/cowcat.ai`). The dispatcher had kept writing to
+  `BionicMetal`, splitting the ledger/queue and silently resetting the Gemini
+  quota counters after the rename. The old folder is merged once — missing
+  files only — and archived.
+- `Keychain.save` no longer reports success when the write failed, and the
+  config-key migration can no longer blank the key when the Keychain write
+  fails first.
+- A non-empty reply cut off at the token limit is marked `truncated` in the
+  dispatcher result instead of passing as a complete answer.
+- The bundled Python no longer writes `__pycache__` into the app bundle at
+  runtime (`-B` + `PYTHONDONTWRITEBYTECODE`), which had been invalidating the
+  code signature and the notarization seal after the first dispatch call.
+
 ## v0.45.0 — 2026-12-16
 ### Changed (UI)
 - Removed the thinking capsule above the panes, the toolbar spinner and the

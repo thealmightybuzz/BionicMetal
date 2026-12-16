@@ -407,7 +407,11 @@ final class ChatModel: ObservableObject {
         if active.kind == .ssh, let config = active.sshConfig {
             tools = ToolRegistry(ssh: config)
         }
-        Keychain.migrateLegacyConfigKey()
+        // One-time move of the old Keychain item into the dispatcher's 0600
+        // file. Deferred so the app is fully up before the explanation appears.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            APIKeyStore.migrateLegacyKeychainIfNeeded()
+        }
         migrateLegacyBaseDirectoryIfNeeded()
         migrateLegacySessionsIfNeeded()
         loadIndex()

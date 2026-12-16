@@ -1,6 +1,6 @@
 # Status and roadmap
 
-Current release line: **0.34.x** (release candidate). The app is self-contained:
+Current release: **0.45.1** (dispatcher **0.6.3**). The app is self-contained:
 it bundles its own Python runtime and needs only LM Studio installed.
 
 ## Working today
@@ -9,7 +9,8 @@ Chat (local, LM Link, remote endpoints, Gemini), agent tools with approval,
 deep research with citations, split transcript panes, per-pane font sizes,
 workspaces (folders, LM Link devices, SSH, remote HTTP), skills, model server
 management for linked devices, dispatcher routing with quota and cost tracking,
-Keychain API keys, automatic server recovery.
+a dispatcher-owned 0600 Gemini key (no Keychain prompts), automatic server
+recovery.
 
 ## Requested by users in public discussion
 
@@ -41,10 +42,11 @@ prompt, and a context-size estimate in the input bar.
 | Bionic parity milestones | Proposed | Workflow parity list (migration, capabilities); not scheduled |
 | Open-network providers | Inactive | Endpoints for 8 providers are defined but disabled with zero models; enable with your own keys |
 | Intel / Windows builds | Declined | Apple silicon only; documented as unsupported |
-| Release 0.40.x | **Shipped** | `v0.40.2` is the current release: installer in Drive `dist/0.40.2`, tag on GitHub |
+| Release 0.45.x | **Shipped** | `v0.45.1` is the current release: installer in Drive `dist/0.45.1`, tag on GitHub |
 
 ## Security posture
 
-No listening ports, no telemetry, no idle network traffic. State under
-`~/Library/Application Support/cowcat.ai` is owner-only (0700/0600). The API
-key lives in the login Keychain. LAN peer features, when added, stay LAN-only.
+No listening ports, no telemetry, no idle network traffic. State and the
+dispatcher's key file live under `~/Library/Application Support/cowcat.ai`
+(owner-only 0700/0600); the app never reads the key. LAN peer features, when
+added, stay LAN-only.

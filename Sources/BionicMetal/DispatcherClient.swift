@@ -4,7 +4,7 @@ import Foundation
 /// the repository `VERSION` file by `scripts/bump_version.sh` and is surfaced
 /// in the BionicMetal status strip.
 public enum DispatcherCoreInfo {
-    public static let version = "0.6.2"
+    public static let version = "0.6.3"
 }
 
 /// Thin Swift bridge to the dispatcher (`Dispatcher/router.py`).
@@ -213,10 +213,10 @@ public struct RouterClient: Sendable {
             process.arguments = args
             var env = ProcessInfo.processInfo.environment
             env["MODEL_ROUTER_WORKSPACE"] = Self.workspaceID
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
             if let primary = RouterPrimaryModel.identifier {
                 env["MODEL_ROUTER_PRIMARY_MODEL"] = primary
             }
-            if let key = Keychain.read() { env["GEMINI_API_KEY"] = key }
             process.environment = env
 
             let outPipe = Pipe()
@@ -445,6 +445,26 @@ public struct RouterClient: Sendable {
         return obj
     }
 
+    // MARK: - API key
+
+    /// The dispatcher owns the key. The app only asks it to store, clear or
+    /// report one; the secret travels on stdin, never in argv.
+    public func storeKey(_ value: String) throws {
+        _ = try runBlocking(["key", "set", "--json"], stdin: value)
+    }
+
+    public func clearKey() throws {
+        _ = try runBlocking(["key", "clear", "--json"])
+    }
+
+    public func keyStatus() throws -> [String: Any] {
+        let data = try runBlocking(["key", "status", "--json"])
+        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw Failure(code: 1, kind: "decode", detail: "key status is not an object")
+        }
+        return obj
+    }
+
     // MARK: - Process plumbing
 
     private func run(_ args: [String]) async throws -> Data {
@@ -453,20 +473,28 @@ public struct RouterClient: Sendable {
         }.value
     }
 
-    private func runBlocking(_ args: [String]) throws -> Data {
+    private func runBlocking(_ args: [String], stdin: String? = nil) throws -> Data {
         let process = Process()
         process.executableURL = pythonURL
         process.arguments = commandArguments(args)
         var env = ProcessInfo.processInfo.environment
         env["MODEL_ROUTER_WORKSPACE"] = Self.workspaceID
-        if let key = Keychain.read() { env["GEMINI_API_KEY"] = key }
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
         process.environment = env
 
         let outPipe = Pipe()
         let errPipe = Pipe()
+        let inPipe = Pipe()
         process.standardOutput = outPipe
         process.standardError = errPipe
+        if stdin != nil { process.standardInput = inPipe }
         try process.run()
+        if let stdin {
+            // Throwing variant: a child that exits early yields an error, not
+            // an Objective-C exception.
+            try? inPipe.fileHandleForWriting.write(contentsOf: Data(stdin.utf8))
+            try? inPipe.fileHandleForWriting.close()
+        }
 
         var stderrData = Data()
         let group = DispatchGroup()
@@ -500,10 +528,13 @@ public struct RouterClient: Sendable {
 
     private static func commandArguments(script: URL, python: URL,
                                          args: [String]) -> [String] {
+        // -B: never write __pycache__ into the app bundle. The bundled Python
+        // lives inside the signed bundle, and bytecode written at runtime
+        // invalidates the code signature (and the notarization seal later).
         if python.path == "/usr/bin/env" {
-            return ["python3", script.path] + args
+            return ["python3", "-B", script.path] + args
         }
-        return [script.path] + args
+        return ["-B", script.path] + args
     }
 
     private static func readAll(_ handle: FileHandle) async throws -> Data {

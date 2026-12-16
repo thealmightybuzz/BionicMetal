@@ -3,6 +3,37 @@
 All notable changes to the BionicMetal dispatcher core are documented here.
 Versioning: SemVer, maintained independently from the BionicMetal app.
 
+## v0.6.3 — 2026-12-16
+### Fixed
+- **One canonical support folder.** Inside an app the dispatcher used
+  `Application Support/BionicMetal/dispatcher` while the app's Swift code
+  (device policy, key migration, the rename migration) used `cowcat.ai`. After
+  the rename that split the ledger, queue, dispatch log, fitness and circuit
+  state in two and reset the Gemini quota counters the dispatcher uses to
+  refuse over-budget calls. Everything now uses `cowcat.ai`, and the pre-rename
+  folder is merged once — missing files only; canonical history wins — then
+  archived rather than deleted.
+- **The device policy is read from the folder the app writes**, so exclusions
+  configured in the app actually reach `dispatch`.
+- **`key clear` is durable.** The legacy skill-copy config is adopted only on
+  the very first run, so a cleared key is not resurrected on the next launch.
+- **`MODEL_ROUTER_HOME` is inert for machine-wide state.** An override (or a
+  test) no longer triggers the app-folder merge or the device-policy move.
+- **The app home is 0700 and the adopted legacy config is moved aside**
+  (`config.json.imported`), so a stale skill copy can never restore a key.
+- **State files are created 0600 from the first byte.** The temp file used by
+  `save_json` no longer exists at the process umask before `fchmod` runs.
+- **Child processes never write bytecode into a signed bundle.** `main()` sets
+  `PYTHONDONTWRITEBYTECODE=1`, covering the queue runner and `interact`.
+- **Truncated replies are labelled.** A non-empty reply that stopped at
+  `max_output_tokens` / `MAX_TOKENS` returns `truncated: true` plus a warning
+  instead of an unqualified success. The queue copies the flag onto the job.
+### Added
+- `router.py key status|set|clear`: the dispatcher owns the Gemini key in its
+  0600 `config.json`. `set` reads stdin (never argv), never echoes the value,
+  and takes the same lock as the paid toggle. This lets the app stop reading
+  the login Keychain, which macOS re-prompts for after every ad-hoc rebuild.
+
 ## v0.6.2 — 2026-12-15
 ### Added
 - API keys may live in the login Keychain (checked after the environment and

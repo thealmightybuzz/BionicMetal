@@ -20,8 +20,8 @@ The dispatcher is the model-selection, quota, accounting, queueing, and task-dis
 | Model/policy registry | `registry.json` |
 | Runtime state | `state/` |
 | Swift bridge | `Sources/BionicMetal/DispatcherClient.swift` |
-| App bundle copy | `BionicMetal.app/Contents/Resources/Dispatcher/` |
-| Runtime home (app) | `~/Library/Application Support/BionicMetal/dispatcher/` |
+| App bundle copy | `cowcat.ai.app/Contents/Resources/Dispatcher/` |
+| Runtime home (app) | `~/Library/Application Support/cowcat.ai/dispatcher/` |
 | Runtime home (checkout) | this directory (`MODEL_ROUTER_HOME` overrides) |
 
 The Python core is stdlib-only and requires Python 3.9+.
@@ -35,7 +35,10 @@ The Python core is stdlib-only and requires Python 3.9+.
 | `MODEL_ROUTER_SCRIPT` | Explicit `router.py` path for the Swift bridge |
 | `MODEL_ROUTER_PYTHON` | Explicit Python interpreter |
 
-`config.json` may contain `api_key` for Gemini. The repository copy is intentionally sanitized; the live installed copy can hold the key.
+`config.json` may contain `api_key` for Gemini and is always written mode 0600.
+The repository copy is intentionally sanitized; the live copy lives in the
+dispatcher home. Precedence is `GEMINI_API_KEY`, then the (opt-in) login
+Keychain, then `config.json` — the app passes no key and never reads one.
 
 ---
 
@@ -44,7 +47,7 @@ The Python core is stdlib-only and requires Python 3.9+.
 ```text
 router.py list status blacklist note-running call stream http log cost
           optimize dispatch announce decision feedback quality compact
-          refresh capabilities openai-call interact queue
+          refresh capabilities key openai-call interact queue
 ```
 
 ### Read / discovery
@@ -58,6 +61,7 @@ router.py list status blacklist note-running call stream http log cost
 | `cost [--days N] [--json]` | Actual vs notional spend |
 | `optimize [--json]` | Quota/latency/cache/reservation/circuit recommendations |
 | `quality [--json]` | Aggregate model quality/success feedback |
+| `key status\|set\|clear [--json]` | Gemini key: `set` reads stdin into `config.json` (0600); `status` names the source (`env`/`config`/`none`) |
 
 ### Model execution
 
@@ -247,6 +251,14 @@ Retryable failures use backoff. `--fallback-models` rotates to the next model on
 run through the OpenAI-compatible `openai-call` adapter (default base
 `http://127.0.0.1:1234/v1`, override with `LMSTUDIO_BASE_URL`).
 
+### Truncated replies
+
+A completion that stopped at the token limit is returned with `"truncated": true`
+and a human-readable `warnings` array. The text is usable, but it is not a whole
+answer: the queue copies the flag onto the job and records it in fitness, which
+penalises models that keep truncating. An *empty* truncated reply still fails
+(`truncated` error, retryable) so callers never get a silent blank success.
+
 ### Async interaction protocol
 
 ```bash
@@ -286,6 +298,7 @@ block) or read the file directly. No model participates in scoring.
 
 | Path | Contents |
 |---|---|
+| `config.json` | API key + paid toggle (mode 0600) |
 | `state/usage.json` | Daily quota/cost ledger |
 | `state/reservations.json` | Quota reservation journal |
 | `state/idempotency.json` | Idempotency journal |
@@ -370,7 +383,8 @@ Session introspection ergonomics: `wait_for_session` requires
 
 ## 11. Security and limits
 
-- API keys remain in Python/config or the environment.
+- API keys remain in Python/config or the environment; the dispatcher config
+  is mode 0600 and `key set` reads the secret from stdin, never argv.
 - State and cache files are private (`0600`).
 - Paid Gemini requires billing verification and an approval poll.
 - `gemini-pro` is currently disabled by registry directive.
