@@ -34,6 +34,14 @@ cp Dispatcher/router.py Dispatcher/registry.json Dispatcher/VERSION \
 mkdir -p "$DISPATCHER_DST/docs"
 cp Dispatcher/docs/*.md "$DISPATCHER_DST/docs/" 2>/dev/null || true
 
+# Legal texts travel with the binary: GPL-2.0 requires the license to accompany
+# distributed builds, and the bundled CPython needs its PSF license shipped.
+LEGAL_DST="$APP/Contents/Resources/legal"
+mkdir -p "$LEGAL_DST"
+cp LICENSE "$LEGAL_DST/GPL-2.0.txt"
+cp docs/THIRD-PARTY.md "$LEGAL_DST/THIRD-PARTY.md"
+cp docs/licenses/PYTHON-3.12.txt "$LEGAL_DST/PYTHON-PSF-2.0.txt"
+
 # Bundled Python runtime: the dispatcher must run on machines without Python
 # or Xcode tools. Fetched once into .build (see scripts/fetch_python.sh).
 if [[ ! -x .build/python-runtime/python/bin/python3 ]]; then

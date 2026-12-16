@@ -3,6 +3,24 @@
 All notable changes to BionicMetal are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.36.1 — 2026-12-15
+### Fixed (external compliance audit findings)
+- Every build now ships the license texts inside the app bundle
+  (`Contents/Resources/legal/`: GPL-2.0, third-party notices, Python PSF-2.0
+  text). The bundled CPython previously shipped without its license, which the
+  audit models flagged as the top defect.
+- docs/licenses/PYTHON-3.12.txt added; THIRD-PARTY.md documents source
+  availability, the shipped texts, a trademark note for the "Bionic" name, and
+  the warranty disclaimer. README states the GPL source obligation and links
+  the notices.
+- THIRD-PARTY.md records the python-build-standalone release and upstream CPython
+  source locations (audit recommendation for the source offer); README states
+  the non-affiliation disclaimer for the LM Studio / Bionic trademarks.
+- Dispatcher registry: peer model ids exposed to the OpenAI-compatible API now
+  keep their publisher directory (`nvidia/nemotron-3.5-super-vl`,
+  `google/gemma-4-e4b`), fixing queue calls that failed with
+  `model_not_found`.
+
 ## v0.36.0 — 2026-12-15
 ### Changed
 - License changed from MIT to **GPL-2.0-only** as directed. LICENSE now carries

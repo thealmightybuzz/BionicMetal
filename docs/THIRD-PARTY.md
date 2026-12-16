@@ -8,7 +8,7 @@ states the provenance of the code in this repository.
 
 | Component | Version | License | Notes |
 | --- | --- | --- | --- |
-| CPython | 3.12.7 (macOS arm64, python-build-standalone 2024-10-16) | Python Software Foundation License 2.0 | Ships as `Contents/Resources/python` (interpreter, `libpython3.12.dylib`, standard library, a few extension modules such as `_crypt`). Unmodified; the runtime is only used to execute this project's own dispatcher script |
+| CPython | 3.12.7 (macOS arm64, python-build-standalone release 20241016, https://github.com/astral-sh/python-build-standalone; upstream CPython source: https://github.com/python/cpython at v3.12.7) | Python Software Foundation License 2.0 | Ships as `Contents/Resources/python` (interpreter, `libpython3.12.dylib`, standard library, a few extension modules such as `_crypt`). Unmodified; the runtime is only used to execute this project's own dispatcher script |
 | Statically linked components inside that CPython build | as shipped upstream | OpenSSL (Apache-2.0), zlib (zlib license), expat (MIT), bzip2 (BSD-style), xz/liblzma (public domain), libffi (MIT), ncurses (MIT-style) | Not modified; included by the upstream standalone build |
 
 No other binaries, libraries, fonts, images, or models are bundled. The
@@ -48,7 +48,23 @@ directed). Verification performed for this release:
   files, archives, fonts, or binaries are tracked;
 - no LM Studio or Bionic SDK identifiers appear anywhere in the sources.
 
-## 5. Licensing of derivative use
+## 5. Source availability and license texts
+
+- GPL-2.0 obliges anyone distributing binaries to make the corresponding source
+  available. The complete source for every release is the public repository at
+  https://github.com/thealmightybuzz/BionicMetal at the matching tag.
+- Shipped with every build (in `Contents/Resources/legal/`): the full
+  `GPL-2.0.txt`, this notice file, and the full Python Software Foundation
+  License 2.0 text (`PYTHON-PSF-2.0.txt`). The same texts live in the
+  repository under `LICENSE` and `docs/licenses/`.
+- Names: "LM Studio", "Bionic" and "LM Link" are trademarks of their owner.
+  This project is an independent, unaffiliated work; the name "BionicMetal" is
+  descriptive of the interface it provides and does not claim endorsement. If
+  that is judged too close to the "Bionic" product name, rename the project
+  before wide distribution - it is a branding change, not a code change.
+- No warranty: the GPL-2.0 warranty disclaimer in LICENSE applies in full.
+
+## 6. Licensing of derivative use
 
 BionicMetal is distributed under GPL-2.0-only, which is compatible with the
 PSF-2.0 licensed runtime it bundles. If you redistribute the application
