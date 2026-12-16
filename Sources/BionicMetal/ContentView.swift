@@ -489,6 +489,7 @@ struct ChatPaneView: View {
                     .frame(width: 10)
                 VStack(spacing: 0) {
                     // Upper half: dispatcher <-> model protocol trace.
+                    paneLabel("DISPATCHER")
                     MetalView(transcript: chat.dispatcherTranscript,
                               isStreaming: chat.isStreaming)
                         .frame(maxHeight: .infinity)
@@ -496,6 +497,7 @@ struct ChatPaneView: View {
                         .fill(AppTheme.separator)
                         .frame(height: 1)
                     // Lower half: thinking + full tool output.
+                    paneLabel("THINKING + TOOLS")
                     MetalView(transcript: chat.activityTranscript,
                               isStreaming: chat.isStreaming)
                         .frame(maxHeight: .infinity)
@@ -537,6 +539,19 @@ struct ChatPaneView: View {
         .onChange(of: toolPrefs.showToolCalls) { _, value in
             chat.setShowToolCalls(value)
         }
+    }
+
+    /// Pinned, readable header for a transcript pane. Scrolls independently of
+    /// the Metal text below it so the pane's identity is always visible.
+    private func paneLabel(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+            .foregroundStyle(AppTheme.accent.opacity(0.85))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2)
+            .background(AppTheme.elevated)
+            .accessibilityAddTraits(.isHeader)
     }
 
     private func panelTag(_ text: String, color: Color) -> some View {

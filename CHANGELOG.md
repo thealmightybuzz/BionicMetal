@@ -3,6 +3,12 @@
 All notable changes to BionicMetal are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.39.1 — 2026-12-15
+### Added
+- Pinned, readable headers on both right-hand panes: "DISPATCHER" above the
+  protocol trace and "THINKING + TOOLS" above the activity pane. 11 pt
+  monospaced amber on the elevated surface, outside the scrolling Metal text so
+  each pane is always identifiable.
 ## v0.39.0 — 2026-12-15
 ### Added
 - The right-hand pane is split in half horizontally. The upper half shows
