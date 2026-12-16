@@ -17,7 +17,19 @@ Run these steps in order. The release gate enforces most of them automatically.
 6. **Build and verify:** `./scripts/make_app.sh`, install to `/Applications`,
    then run the selftests from the installed bundle and smoke test chat,
    workspaces and the model server.
-7. **Tag and push:** `git tag -a v<version>-rcN -m "..."` and
+7. **Build the installer and publish it (every version change):**
+
+   ```sh
+   ./scripts/make_dist.sh        # dist/cowcat.ai-<version>.{pkg,sha256,txt}
+   ```
+
+   Upload the three files to Google Drive, folder `dist/<version>` in the
+   maintainer account (drive id `9990c181`, `dist` folder id
+   `1svpAeKAzYC2h-9CQii-cqGuxntsXaONB`). The Drive connector cannot read the
+   repository directory, so copy the files to the session scratchpad first and
+   upload from there. Create `dist/<version>` if it does not exist; never
+   overwrite a published version folder.
+8. **Tag and push:** `git tag -a v<version>-rcN -m "..."` and
    `git push origin main --tags`. Promote to a final tag on the user's
    sign-off.
-8. **Confirm CI:** the Actions run for the pushed commit must be green.
+9. **Confirm CI:** the Actions run for the pushed commit must be green.

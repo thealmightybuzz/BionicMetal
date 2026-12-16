@@ -20,3 +20,4 @@ Dispatcher/config.json
 # build outputs (never commit bundles)
 *.app/
 cowcat.ai.app/
+dist/
