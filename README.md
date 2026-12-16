@@ -77,6 +77,10 @@ Privacy & Security**.
 - Agent file and shell actions require explicit approval unless you change the
   tool policy.
 
+## Contact
+
+thebigbigbuzz [at] gmail [dot] com (obfuscated to keep scrapers away; translate the bracketed words).
+
 ## License and source
 
 cowcat.ai is GPL-2.0-only. The corresponding source for every release is this
