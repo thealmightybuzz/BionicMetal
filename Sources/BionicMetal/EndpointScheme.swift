@@ -99,13 +99,22 @@ enum TransportHint {
 
     static func annotate(_ error: Error, baseURL: String?) -> String {
         let message = error.localizedDescription
-        guard let base = baseURL?.lowercased(), base.hasPrefix("http://"),
-              let host = URL(string: base)?.host else { return message }
-        guard EndpointSchemeResolver.classify(host: host) == .publicInternet else {
+        guard let base = baseURL?.lowercased(), let host = URL(string: base)?.host else {
             return message
         }
         let ns = error as NSError
         guard ns.domain == NSURLErrorDomain, transportCodes.contains(ns.code) else {
+            return message
+        }
+        // Loopback/LAN: the usual cause is the LM Studio server not running -
+        // linked-device models are bridged through it.
+        let hostClass = EndpointSchemeResolver.classify(host: host)
+        if hostClass == .loopback || hostClass == .privateNetwork
+            || hostClass == .localDomain {
+            return message + " - is the LM Studio server running? (lms server start)"
+        }
+        guard base.hasPrefix("http://"),
+              EndpointSchemeResolver.classify(host: host) == .publicInternet else {
             return message
         }
         return message + " - endpoint uses http; try https://\(host)"
