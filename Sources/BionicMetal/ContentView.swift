@@ -470,6 +470,27 @@ struct ChatPaneView: View {
             .allowsHitTesting(false)
     }
 
+    /// Compact per-pane size selector (size only; the face is fixed).
+    private func fontSizeMenu(_ side: String, size: Binding<CGFloat>) -> some View {
+        Menu {
+            ForEach(ChatModel.textSizes, id: \.self) { value in
+                Button("\(value) pt") { size.wrappedValue = CGFloat(value) }
+            }
+        } label: {
+            Text("\(side) \(Int(size.wrappedValue))")
+                .font(.system(size: 10, design: .monospaced))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(.white.opacity(0.08), in: Capsule())
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help(side == "L" ? "Left (conversation) pane text size"
+                          : "Right (activity) pane text size")
+        .accessibilityLabel(side == "L" ? "Conversation pane font size"
+                                        : "Activity pane font size")
+    }
+
     private var paneBar: some View {
         HStack(spacing: 8) {
             Menu {
@@ -570,6 +591,10 @@ struct ChatPaneView: View {
             .font(.system(size: 9, design: .monospaced))
             .help("Single: the chosen model executes everything itself. Dispatch: the chosen model stays your conversation partner and can split the task into parallel subtasks through the dispatcher.")
             .accessibilityLabel("Dispatcher control")
+
+            // Independent text sizes: L = conversation pane, R = activity pane.
+            fontSizeMenu("L", size: $chat.conversationTextSize)
+            fontSizeMenu("R", size: $chat.activityTextSize)
 
             toolModeMenu
 
