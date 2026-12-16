@@ -450,6 +450,7 @@ struct ChatPaneView: View {
     @ObservedObject private var toolPrefs = ToolPreferences.shared
     @ObservedObject private var routerControl = RouterControlSettings.shared
     @State private var sessionPendingDelete: SessionIndexEntry?
+    @State private var dropActive = false
     /// Width of the right-hand activity panel; drag the divider to resize.
     @State private var activityWidth: CGFloat = 420
     let isFocused: Bool
@@ -811,6 +812,11 @@ struct ChatPaneView: View {
                 .textFieldStyle(.plain)
                 .font(.system(size: 14))
                 .onSubmit { chat.send() }
+            // Context estimate: rough tokens in the prompt that will be sent.
+            Text("ctx " + TechnicalFormat.count(chat.contextEstimate))
+                .font(.system(size: 9, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.45))
+                .help("Estimated tokens in the next request (heuristic)")
             Button("Send") { chat.send() }
                 .keyboardShortcut(.return, modifiers: [.command])
                 .disabled(chat.isStreaming || chat.input.isEmpty)
@@ -818,7 +824,23 @@ struct ChatPaneView: View {
         .padding(12)
         .background(AppTheme.elevated, in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10)
-            .stroke(AppTheme.separator, lineWidth: 1))
+            .stroke(dropActive ? AppTheme.focus.opacity(0.8) : AppTheme.separator,
+                    lineWidth: dropActive ? 2 : 1))
+        // Files dropped on the input are added to the prompt as workspace
+        // paths, so the agent can read them (requested on the launch thread).
+        .onDrop(of: [.fileURL], isTargeted: $dropActive) { providers in
+            for provider in providers {
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                    guard let url else { return }
+                    DispatchQueue.main.async {
+                        let path = url.path
+                        let quoted = path.contains(" ") ? "\"" + path + "\"" : path
+                        chat.input += (chat.input.isEmpty ? "" : " ") + quoted
+                    }
+                }
+            }
+            return true
+        }
     }
 }
 

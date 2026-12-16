@@ -544,6 +544,14 @@ final class ChatModel: ObservableObject {
 
     var geminiKeyAvailable: Bool { RouterClient.isAvailable }
 
+    /// Rough prompt size for the next request, shown in the input bar. Uses the
+    /// same estimator the transcript window uses, so the number moves with the
+    /// conversation without a second tokenizer pass.
+    var contextEstimate: Int {
+        let history = messages.reduce(0) { $0 + TokenEstimator.estimate($1.text) + 6 }
+        return history + TokenEstimator.estimate(input)
+    }
+
     func refreshModels() async {
         clientGeneration += 1
         let generation = clientGeneration

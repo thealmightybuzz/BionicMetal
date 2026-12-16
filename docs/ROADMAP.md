@@ -11,6 +11,26 @@ workspaces (folders, LM Link devices, SSH, remote HTTP), skills, model server
 management for linked devices, dispatcher routing with quota and cost tracking,
 Keychain API keys, automatic server recovery.
 
+## Requested by users in public discussion
+
+Gathered from the LM Studio Bionic launch threads (Hacker News, r/LocalLLM) and
+similar projects. These are the capabilities people asked for that BionicMetal
+does not have yet.
+
+| Request | State | Notes |
+| --- | --- | --- |
+| Local web search for models | Next | Most repeated explicit ask. The research stack already fetches and extracts pages; needs a search provider plus a `web_search` tool exposed to the agent |
+| Telegram / Discord bridge | Planned | "If they add telegram it will become my main harness" - remote control of a running session |
+| Phone companion (Android / iPhone) | Planned | Chat with the machine's models from a phone; must stay LAN-only |
+| Scheduled jobs (cron) | Planned | Run an agent task on a schedule without the window open |
+| Model load progress percentage | Nice to have | Loads report start/finish today; a percentage needs the CLI's TTY stream |
+| Multi-user auth | Not planned | Deliberately single-user and LAN-only; conflicting goals |
+
+Already delivered ahead of the requests: SSH workspaces, per-workspace folders
+(no single-directory lock), model load/unload with context/GPU/TTL controls,
+open-source MIT license, no account or telemetry, file drag-and-drop into the
+prompt, and a context-size estimate in the input bar.
+
 ## Pending
 
 | Item | State | Notes |
