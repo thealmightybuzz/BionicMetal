@@ -1,6 +1,6 @@
 # Status and roadmap
 
-Current release: **0.45.1** (dispatcher **0.6.3**). The app is self-contained:
+Current release: **0.46.0** (dispatcher **0.6.4**). The app is self-contained:
 it bundles its own Python runtime and needs only LM Studio installed.
 
 ## Working today
