@@ -262,6 +262,16 @@ def save_json(path, data):
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp, path)
+    # Commit the directory entry too: os.replace is atomic, but without a
+    # directory fsync a power loss can leave the new name unlinked on APFS.
+    try:
+        dir_fd = os.open(os.path.dirname(path) or ".", os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except OSError:
+        pass
 
 
 def load_registry_strict():
@@ -619,8 +629,8 @@ def settle_failed(rid, note=""):
         st = load_state()
         rf = load_reservations()
         item = rf["items"].get(rid)
-        if not item:
-            return
+        if not item or item.get("status") != "pending":
+            return  # a reservation settles once; late repeats are no-ops
         fe = day_family(st, item["day"], item["family"])
         fe["requests"] = max(0, fe["requests"] - 1)
         try:
@@ -647,8 +657,8 @@ def settle_unknown(rid, note=""):
     with state_lock():
         rf = load_reservations()
         item = rf["items"].get(rid)
-        if not item:
-            return
+        if not item or item.get("status") != "pending":
+            return  # already settled: keep the first outcome
         item["status"] = "unknown"
         item["note"] = note[:200]
         item["finished"] = now_iso()
@@ -660,7 +670,9 @@ def settle_success(rid, in_tok, out_tok, cost_actual, cost_notional,
     with state_lock():
         st = load_state()
         rf = load_reservations()
-        item = rf["items"].get(rid) or {}
+        item = rf["items"].get(rid)
+        if not item or item.get("status") != "pending":
+            return  # a late success after reconcile must not double-count
         day = item.get("day", pacific_today())
         requested_fam = item.get("family", "gemini-other")
         fam = actual_family or requested_fam
