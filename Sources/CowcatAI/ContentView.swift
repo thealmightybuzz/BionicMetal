@@ -151,6 +151,16 @@ private final class UIState: ObservableObject {
 
 // MARK: - App shell
 
+/// What blocks first launch. LM Studio is optional — models can come from the
+/// network — but a missing router means the app bundle is incomplete.
+enum SetupCheck {
+    static func issues(lmsAvailable: Bool, routerAvailable: Bool) -> [String] {
+        guard !routerAvailable else { return [] }
+        return ["The model router is missing from the app bundle. "
+                + "Reinstall cowcat.ai from the releases page."]
+    }
+}
+
 struct ContentView: View {
     @StateObject private var panes = PaneStore()
     @StateObject private var ui = UIState()
@@ -257,19 +267,11 @@ struct ContentView: View {
         }
     }
 
-    /// First-launch environment check: name the missing prerequisite instead of
-    /// failing mid-request.
+    /// First-launch environment check. LM Studio is optional (models can come
+    /// from the network); only an incomplete app bundle blocks startup.
     private func checkSetup() {
-        var issues: [String] = []
-        if LMSExecutable.locate() == nil {
-            issues.append("LM Studio was not found. Install it from lmstudio.ai, "
-                          + "open it once, then click Recheck.")
-        }
-        if RouterClient.locateScript() == nil {
-            issues.append("The model router is missing from the app bundle. "
-                          + "Reinstall cowcat.ai from the releases page.")
-        }
-        setupIssues = issues
+        setupIssues = SetupCheck.issues(lmsAvailable: LMSExecutable.locate() != nil,
+                                        routerAvailable: RouterClient.locateScript() != nil)
     }
 
     private var setupOverlay: some View {
@@ -325,6 +327,7 @@ struct ContentView: View {
                 Divider()
                 Button("Refresh project list") { panes.refreshBionicProjects() }
                 Button("Import from Bionic...") { ui.showBionicImport = true }
+                Button("Find models on the network...") { ui.showSettings = true }
                 Button("Choose another folder...") { ui.showSettings = true }
                 Button("Reveal in Finder") {
                     NSWorkspace.shared.open(panes.primary.workspaceURL)

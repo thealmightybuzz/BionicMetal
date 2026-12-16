@@ -695,9 +695,8 @@ final class ChatModel: ObservableObject {
             AppModel.lmStudio(name: $0, origin: origins[$0] ?? .unknown)
         }
         status = live == nil
-            ? (RouterClient.isAvailable
-                ? "LM Studio offline - Gemini via router"
-                : "offline - start the LM Studio server")
+            ? ChatModel.offlineStatus(workspaceKind: workspace.kind,
+                                      routerAvailable: RouterClient.isAvailable)
             : (workspace.kind == .linkDevice && catalog.isEmpty
                 ? "no models loaded on \(workspace.name) - load one in LM Studio"
                 : "connected")
@@ -1600,5 +1599,21 @@ private extension NSAttributedString {
                               range: NSRange(location: 0, length: body.length))
         }
         self.init(attributedString: body)
+    }
+}
+
+extension ChatModel {
+    /// Status line when the active endpoint cannot be listed. A remote
+    /// workspace has no LM Studio to restart, so it gets its own wording.
+    nonisolated static func offlineStatus(workspaceKind: WorkspaceKind,
+                                          routerAvailable: Bool) -> String {
+        switch workspaceKind {
+        case .remoteHTTP:
+            return "endpoint unreachable - check the address in Settings"
+        case .local, .linkDevice, .ssh:
+            return routerAvailable
+                ? "LM Studio offline - Gemini via router"
+                : "no model server - find one in Settings"
+        }
     }
 }

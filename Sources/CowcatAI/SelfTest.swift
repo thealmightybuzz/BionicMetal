@@ -2421,6 +2421,14 @@ extension SelfTest {
             environment: ["COWCAT_AI_DISABLE_LAN_SCAN": "1"])
         checks["scan_disabled_legacy"] = !ModelEndpointDiscovery.isScanEnabled(
             environment: ["BIONIC_METAL_DISABLE_LAN_SCAN": "1"])
+        checks["setup_ok_without_lms"] = SetupCheck.issues(lmsAvailable: false, routerAvailable: true).isEmpty
+        checks["setup_blocks_missing_router"] = SetupCheck.issues(lmsAvailable: true, routerAvailable: false).count == 1
+        checks["offline_remote_wording"] = ChatModel.offlineStatus(workspaceKind: .remoteHTTP, routerAvailable: false)
+            == "endpoint unreachable - check the address in Settings"
+        checks["offline_local_wording"] = ChatModel.offlineStatus(workspaceKind: .local, routerAvailable: false)
+            == "no model server - find one in Settings"
+        checks["offline_local_router"] = ChatModel.offlineStatus(workspaceKind: .local, routerAvailable: true)
+            == "LM Studio offline - Gemini via router"
         emit(["status": checks.values.allSatisfy { $0 } ? "ok" : "error",
               "checks": checks])
         exit(checks.values.allSatisfy { $0 } ? 0 : 1)
