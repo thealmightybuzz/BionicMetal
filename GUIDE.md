@@ -2,8 +2,8 @@
 
 | | |
 | --- | --- |
-| App version | 0.47.4 (dispatcher 0.6.8) |
-| Guide revision | 20 |
+| App version | 0.47.5 (dispatcher 0.6.8) |
+| Guide revision | 21 |
 | Updated | 2026-12-16 |
 
 ## Welcome
@@ -281,3 +281,4 @@ agent produced without leaving cowcat.ai.
 | 18 | 0.47.2 | 2026-12-16 | Dispatcher 0.6.6: queue wakeups, worker isolation and teardown; duplicate-endpoint fix. |
 | 19 | 0.47.3 | 2026-12-16 | Dispatcher 0.6.7: stream tail delivery, watcher fd fix. |
 | 20 | 0.47.4 | 2026-12-16 | Wake local models switch: server start + JIT-ready models before dispatch. |
+| 21 | 0.47.5 | 2026-12-16 | New amber cat app icon. |

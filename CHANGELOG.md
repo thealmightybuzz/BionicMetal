@@ -4,6 +4,14 @@ All notable changes to cowcat.ai are documented here. Releases before
 v0.40.0 shipped as "BionicMetal"; entries below use the current name.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.47.5 — 2026-12-16
+### Changed
+- **New app icon.** The purple gradient with a generic bolt is replaced by an
+  amber cat on a dark tile, with a soft glow and whiskers —
+  the product the app is named for, in the same amber phosphor as the UI. Drawn
+  in code (`IconExport`) and rendered into the bundle's `AppIcon.icns` by
+  `make_app.sh`.
+
 ## v0.47.4 — 2026-12-16
 ### Added
 - **Wake local models** switch in Settings, on by default: before the
