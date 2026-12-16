@@ -669,7 +669,7 @@ struct ChatPaneView: View {
                 ProgressView().controlSize(.small).tint(.cyan)
             }
             statusBadge
-            if activity != .ready {
+            if activity != .ready && !chat.isStreaming {
                 Text(chat.status)
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundStyle(activity.color)
@@ -754,20 +754,18 @@ struct ChatPaneView: View {
     }
 
     private var thinkingPill: some View {
-        HStack(spacing: 8) {
+        // Deliberately terse: the detailed state lives in the status strip, so
+        // this only signals "work in progress".
+        HStack(spacing: 6) {
             ThinkingDots()
-            Text("thinking...")
-                .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                .foregroundStyle(.cyan)
-            Text(chat.status)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.8))
-                .lineLimit(1)
+            Text("thinking")
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(.cyan.opacity(0.85))
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 3)
         .background(AppTheme.elevated, in: Capsule())
-        .overlay(Capsule().stroke(Color.cyan.opacity(0.7), lineWidth: 1))
+        .overlay(Capsule().stroke(Color.cyan.opacity(0.5), lineWidth: 1))
     }
 
     private func approvalCard(_ pending: ChatModel.PendingApproval) -> some View {
@@ -808,8 +806,25 @@ struct ChatPaneView: View {
         .frame(maxWidth: 560)
     }
 
+    /// User-region activity indicator: an ASCII tuxedo cat head with a Borg
+    /// ocular implant. Plain ASCII only, tinted with the pane accent.
+    private var borgCat: some View {
+        Text("""
+           /\\_/\\
+          (o+ o )=
+           > ^ <
+        """)
+        .font(.system(size: 9, design: .monospaced))
+        .foregroundStyle(.cyan.opacity(0.9))
+        .lineSpacing(0)
+        .help("The swarm is thinking")
+        .transition(.opacity)
+        .accessibilityLabel("Thinking")
+    }
+
     private var inputBar: some View {
         HStack(spacing: 10) {
+            if chat.isStreaming { borgCat }
             TextField("Message...", text: $chat.input)
                 .textFieldStyle(.plain)
                 .font(.system(size: 14))
