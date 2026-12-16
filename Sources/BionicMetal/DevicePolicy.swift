@@ -57,10 +57,21 @@ enum DevicePolicyStore {
     /// Shared policy file location. All BionicMetal instances on the machine
     /// read and write this same path.
     static var defaultPath: URL {
-        let base = FileManager.default
+        let support = FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("BionicMetal", isDirectory: true)
-        return base.appendingPathComponent("device-policy.json")
+        let current = support.appendingPathComponent("cowcat.ai", isDirectory: true)
+        let legacy = support.appendingPathComponent("BionicMetal", isDirectory: true)
+        let legacyFile = legacy.appendingPathComponent("device-policy.json")
+        let currentFile = current.appendingPathComponent("device-policy.json")
+        // One-time move from the pre-rename directory so exclusions and paired
+        // peers survive the rename.
+        if !FileManager.default.fileExists(atPath: currentFile.path),
+           FileManager.default.fileExists(atPath: legacyFile.path) {
+            try? FileManager.default.createDirectory(at: current,
+                                                    withIntermediateDirectories: true)
+            try? FileManager.default.moveItem(at: legacyFile, to: currentFile)
+        }
+        return currentFile
     }
 
     // MARK: - JSON plumbing (snake_case keys, ISO8601 dates with fractions)

@@ -207,6 +207,9 @@ struct ContentView: View {
             await panes.refreshAll()
             await serverRefresh.value
         }
+        .onReceive(NotificationCenter.default.publisher(for: .showSettingsSheet)) { _ in
+            ui.showSettings = true
+        }
         .onReceive(NotificationCenter.default.publisher(for: .showMarkdownViewer)) { _ in
             ui.showMarkdown = true
         }

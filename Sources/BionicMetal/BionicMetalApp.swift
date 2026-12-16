@@ -133,6 +133,10 @@ struct BionicMetalApp: App {
                     NSApp.newWindowForTab(nil)
                 }
                 .keyboardShortcut("t", modifiers: .command)
+                Button("Settings...") {
+                    NotificationCenter.default.post(name: .showSettingsSheet, object: nil)
+                }
+                .keyboardShortcut(",", modifiers: .command)
                 Button("Markdown Viewer...") {
                     NotificationCenter.default.post(name: .showMarkdownViewer, object: nil)
                 }
