@@ -2282,3 +2282,42 @@ extension SelfTest {
         exit((box.payload["status"] as? String) == "ok" && box.done ? 0 : 1)
     }
 }
+
+
+extension SelfTest {
+    /// `--server-launcher-test`: stops the LM Studio server, then verifies the
+    /// auto-start helper brings it back (the retry path used when a send fails
+    /// with a connection error). Leaves the server running.
+    static func serverLauncherTest() -> Never {
+        final class Box: @unchecked Sendable {
+            var done = false
+            var payload: [String: Any] = [:]
+        }
+        let box = Box()
+        Task { @MainActor in
+            var checks: [String: Bool] = [:]
+            if let executable = LMSExecutable.locate() {
+                let runner = LMSProcessRunner(executableURL: executable)
+                _ = try? await runner.run(.serverStop, timeout: 60)
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                checks["server_stopped"] = !(await LMSServerStore.httpServerReachable())
+                checks["launcher_reports_up"] = await LMSServerLauncher.ensureRunning()
+                checks["server_reachable_after_start"] =
+                    await LMSServerStore.httpServerReachable()
+            } else {
+                checks["lms_available"] = false
+            }
+            box.payload["checks"] = checks
+            box.payload["status"] = checks.values.allSatisfy { $0 } ? "ok" : "error"
+            box.done = true
+        }
+        let deadline = Date().addingTimeInterval(90)
+        while !box.done, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        emit(box.payload.merging(["status": box.done
+                                  ? box.payload["status"] as? String ?? "error"
+                                  : "timeout"]) { $1 })
+        exit((box.payload["status"] as? String) == "ok" && box.done ? 0 : 1)
+    }
+}

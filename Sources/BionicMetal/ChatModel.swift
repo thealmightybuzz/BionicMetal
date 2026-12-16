@@ -832,7 +832,8 @@ final class ChatModel: ObservableObject {
     }
 
 
-    private func streamOnce(modelId: String, token: UUID) async -> [ToolCall] {
+    private func streamOnce(modelId: String, token: UUID,
+                            serverRetried: Bool = false) async -> [ToolCall] {
         // The user's chosen model always runs the conversation. Dispatch mode
         // only adds delegation tools; it never swaps the model.
         let effectiveModelId = modelId
@@ -915,6 +916,14 @@ final class ChatModel: ObservableObject {
             }
         } catch {
             guard token == runToken else { return [] }
+            // Local and linked-device models ride on the LM Studio server. If
+            // it is down, start it once and retry instead of failing the turn.
+            if provider == .lmstudio, !serverRetried, !Task.isCancelled,
+               await LMSServerLauncher.ensureRunning() {
+                status = "started the LM Studio server - retrying"
+                return await streamOnce(modelId: modelId, token: token,
+                                        serverRetried: true)
+            }
             status = "error: \(TransportHint.annotate(error, baseURL: serverURLString))"
             if let last = messages.last, last.role == .assistant, last.text.isEmpty {
                 messages.removeLast()

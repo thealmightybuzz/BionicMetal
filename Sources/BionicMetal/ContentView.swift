@@ -416,6 +416,15 @@ struct ChatPaneView: View {
     var body: some View {
         VStack(spacing: 8) {
             paneBar
+            // Thinking indicator lives ABOVE the transcripts in a fixed-height
+            // slot, so appearing/disappearing never reflows the window.
+            ZStack {
+                if chat.isStreaming && chat.pendingApproval == nil {
+                    thinkingPill
+                }
+            }
+            .frame(height: 18)
+            .frame(maxWidth: .infinity, alignment: .leading)
             // Split transcript: conversation/tool notices (amber) on the left,
             // thinking and full tool output (green) on the right. Both panels
             // scroll independently; the divider resizes them.
@@ -440,9 +449,6 @@ struct ChatPaneView: View {
                     }
             }
             .frame(maxHeight: .infinity)
-            if chat.isStreaming && chat.pendingApproval == nil {
-                thinkingPill
-            }
             if let pending = chat.pendingApproval {
                 approvalCard(pending)
             }

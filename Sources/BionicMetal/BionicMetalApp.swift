@@ -74,6 +74,9 @@ struct BionicMetalApp: App {
         if args.contains("--dispatch-catalog-test") {
             SelfTest.dispatchCatalogTest()
         }
+        if args.contains("--server-launcher-test") {
+            SelfTest.serverLauncherTest()
+        }
         if args.contains("--model-selection-test") {
             SelfTest.modelSelectionTest()
         }
