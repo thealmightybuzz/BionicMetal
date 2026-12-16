@@ -4,6 +4,19 @@ All notable changes to cowcat.ai are documented here. Releases before
 v0.40.0 shipped as "BionicMetal"; entries below use the current name.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.47.2 — 2026-12-16
+### Fixed
+- Dispatcher **0.6.6**: the idle queue runner waits on the jobs directory
+  (kqueue) instead of polling every 0.5 s, waking immediately on a submit.
+- Dispatcher **0.6.6**: queue workers now run with a whitelisted environment —
+  the router's own settings and provider overrides, nothing else (no unrelated
+  tokens or proxy variables).
+- Dispatcher **0.6.6**: queue workers are stopped when the runner receives
+  SIGTERM/SIGINT, and a worker orphaned by a crashed runner is reaped on the
+  next start (verified by its command line) before the job is requeued.
+- A discovered endpoint that is already a workspace resolves to it instead of
+  creating a duplicate on a double-click.
+
 ## v0.47.1 — 2026-12-16
 ### Fixed
 - Dispatcher **0.6.5**: quota reservations settle exactly once. A late provider

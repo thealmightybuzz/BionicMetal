@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -1562,6 +1563,130 @@ class LegacyKeyMigrationTest(unittest.TestCase):
         self.assertTrue(os.path.exists(old),
                         "MODEL_ROUTER_HOME must not trigger the app-folder merge")
         self.assertFalse(os.path.exists(app))
+
+
+def load_router_module(home, name):
+    prev = os.environ.get("MODEL_ROUTER_HOME")
+    os.environ["MODEL_ROUTER_HOME"] = home
+    try:
+        spec = importlib.util.spec_from_file_location(
+            name, os.path.join(ROOT, "router.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    finally:
+        if prev is None:
+            os.environ.pop("MODEL_ROUTER_HOME", None)
+        else:
+            os.environ["MODEL_ROUTER_HOME"] = prev
+    return mod
+
+
+class QueueRunnerSignalTest(unittest.TestCase):
+    """The runner stops cleanly on SIGTERM instead of ignoring the signal."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="router-sigterm-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        for name in ("router.py", "registry.json"):
+            shutil.copy(os.path.join(ROOT, name), self.tmp)
+        with open(os.path.join(self.tmp, "config.json"), "w") as f:
+            json.dump({"api_key": "dummy"}, f)
+
+    def test_sigterm_stops_idle_runner(self):
+        env = dict(os.environ, MODEL_ROUTER_HOME=self.tmp)
+        proc = subprocess.Popen(
+            [sys.executable, os.path.join(self.tmp, "router.py"),
+             "queue", "run", "--idle-timeout", "60"],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        time.sleep(1.0)  # let the runner take its lock and enter the loop
+        proc.send_signal(signal.SIGTERM)
+        out, err = proc.communicate(timeout=20)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertIn("queue runner stopped", out)
+
+
+class WorkerEnvironmentTest(unittest.TestCase):
+    """Queue workers get a whitelisted environment: no unrelated secrets or
+    proxy overrides, but everything the router itself needs."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="router-env-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.mod = load_router_module(self.tmp, "router_env_%d" % id(self))
+
+    def test_whitelist_excludes_unrelated_secrets(self):
+        env = self.mod.worker_env(
+            environment={"PATH": "/bin", "HOME": "/Users/x",
+                         "GEMINI_API_KEY": "k",
+                         "AWS_SECRET_ACCESS_KEY": "nope",
+                         "HTTP_PROXY": "http://evil"},
+            workspace="ws-1")
+        self.assertEqual(env.get("PATH"), "/bin")
+        self.assertEqual(env.get("GEMINI_API_KEY"), "k")
+        self.assertNotIn("AWS_SECRET_ACCESS_KEY", env)
+        self.assertNotIn("HTTP_PROXY", env)
+        self.assertEqual(env.get("MODEL_ROUTER_WORKSPACE"), "ws-1")
+
+    def test_home_override_is_propagated(self):
+        env = self.mod.worker_env(
+            environment={"MODEL_ROUTER_HOME": "/tmp/home"}, workspace="w")
+        self.assertEqual(env.get("MODEL_ROUTER_HOME"), "/tmp/home")
+
+
+class WorkerReapingTest(unittest.TestCase):
+    """A previous runner's orphaned worker is stopped when the runner
+    restarts; unrelated processes are never touched."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="router-reap-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.mod = load_router_module(self.tmp, "router_reap_%d" % id(self))
+
+    def spawn(self, extra_args):
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"] + extra_args)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        return proc
+
+    def test_terminates_verified_router_worker(self):
+        proc = self.spawn(["router.py"])
+        self.assertTrue(self.mod._terminate_worker(proc.pid, grace=5))
+        self.assertIsNotNone(proc.poll())
+
+    def test_leaves_unrelated_process_alone(self):
+        proc = self.spawn([])
+        self.assertFalse(self.mod._terminate_worker(proc.pid, grace=1))
+        self.assertIsNone(proc.poll())
+
+
+class QueueWatcherTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="router-watch-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.mod = load_router_module(self.tmp, "router_watch_%d" % id(self))
+
+    def test_wakes_promptly_on_new_file(self):
+        watcher = self.mod.QueueWatcher(self.tmp)
+        self.addCleanup(watcher.close)
+
+        def touch():
+            time.sleep(0.15)
+            with open(os.path.join(self.tmp, "job.json"), "w") as f:
+                f.write("{}")
+
+        threading.Thread(target=touch, daemon=True).start()
+        started = time.time()
+        watcher.wait(3.0)
+        self.assertLess(time.time() - started, 1.5)
+
+    def test_missing_directory_falls_back_to_polling(self):
+        watcher = self.mod.QueueWatcher(os.path.join(self.tmp, "missing"),
+                                        poll_s=0.1)
+        self.addCleanup(watcher.close)
+        started = time.time()
+        watcher.wait(0.5)
+        self.assertGreaterEqual(time.time() - started, 0.1)
 
 
 class SettlementIdempotencyTest(unittest.TestCase):

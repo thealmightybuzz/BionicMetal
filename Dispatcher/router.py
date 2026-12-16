@@ -4036,17 +4036,163 @@ def _queue_job_command(job):
     return cmd
 
 
+# Queue workers get only what the router itself needs. Everything else in the
+# parent environment (unrelated tokens, proxy overrides, DYLD_* tricks) stays out.
+_WORKER_ENV_KEYS = (
+    "PATH", "HOME", "TMPDIR", "TZ", "LANG", "LC_ALL", "LC_CTYPE",
+    "PYTHONPATH", "PYTHONHOME", "PYTHONDONTWRITEBYTECODE",
+    "PYTHONIOENCODING", "SSL_CERT_FILE", "SSL_CERT_DIR",
+    "GEMINI_API_KEY", "MODEL_ROUTER_HOME", "MODEL_ROUTER_SCRIPT",
+    "MODEL_ROUTER_PYTHON", "MODEL_ROUTER_WORKSPACE",
+    "MODEL_ROUTER_KEYCHAIN", "MODEL_ROUTER_PRIMARY_MODEL",
+    "LMSTUDIO_BASE_URL", "LMSTUDIO_API_KEY",
+    "BIONIC_PROJECTS_DIR", "BIONICMETAL_DEVICE_POLICY",
+    "COWCAT_AI_DEVICE_POLICY", "COWCAT_AI_WORKSPACE",
+)
+
+
+def worker_env(environment=None, workspace=None):
+    env = os.environ if environment is None else environment
+    out = {k: env[k] for k in _WORKER_ENV_KEYS if k in env}
+    out["MODEL_ROUTER_WORKSPACE"] = workspace or workspace_label()
+    return out
+
+
+# Active workers of THIS runner process, for teardown on SIGTERM/SIGINT.
+_ACTIVE_WORKERS = {}
+_ACTIVE_WORKERS_LOCK = threading.Lock()
+_STOP_REQUESTED = threading.Event()
+
+
+def _register_worker(proc):
+    with _ACTIVE_WORKERS_LOCK:
+        _ACTIVE_WORKERS[proc.pid] = proc
+
+
+def _prune_workers():
+    with _ACTIVE_WORKERS_LOCK:
+        for pid in [p for p, proc in _ACTIVE_WORKERS.items()
+                    if proc.poll() is not None]:
+            _ACTIVE_WORKERS.pop(pid, None)
+
+
+def _terminate_active_workers(grace=5.0):
+    with _ACTIVE_WORKERS_LOCK:
+        procs = [p for p in _ACTIVE_WORKERS.values() if p.poll() is None]
+    for proc in procs:
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+    deadline = time.time() + grace
+    for proc in procs:
+        try:
+            proc.wait(timeout=max(0.1, deadline - time.time()))
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+
+def _process_is_router_worker(pid):
+    try:
+        result = subprocess.run(["ps", "-o", "command=", "-p", str(int(pid))],
+                                capture_output=True, text=True, timeout=5)
+    except Exception:  # noqa: BLE001 - best-effort check
+        return False
+    return result.returncode == 0 and "router.py" in (result.stdout or "")
+
+
+def _terminate_worker(pid, grace=10.0):
+    """Stop an orphaned worker left by a crashed runner. Only processes whose
+    command line is a router worker are touched."""
+    try:
+        pid = int(pid or 0)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 1 or not _process_is_router_worker(pid):
+        return False
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        return False
+    deadline = time.time() + grace
+    while time.time() < deadline:
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return True
+        time.sleep(0.1)
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
+    return True
+
+
+class QueueWatcher:
+    """Wait for queue directory changes without a polling loop.
+
+    macOS kqueue reports entry changes in the jobs directory, so a submit wakes
+    the runner immediately. Anywhere kqueue is unavailable (or the directory
+    cannot be watched) this falls back to a bounded sleep."""
+
+    def __init__(self, path, poll_s=0.5):
+        self.poll_s = poll_s
+        self._kq = None
+        self._fd = None
+        try:
+            import select
+            if hasattr(select, "kqueue"):
+                fd = os.open(path, os.O_RDONLY)
+                kq = select.kqueue()
+                event = select.kevent(
+                    fd, filter=select.KQ_FILTER_VNODE,
+                    flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR,
+                    fflags=select.KQ_NOTE_WRITE | select.KQ_NOTE_RENAME
+                    | select.KQ_NOTE_DELETE)
+                kq.control([event], 0)
+                self._kq, self._fd = kq, fd
+        except Exception:  # noqa: BLE001 - fall back to polling
+            self.close()
+            self._kq = self._fd = None
+
+    def wait(self, timeout):
+        if self._kq is None:
+            time.sleep(min(timeout, self.poll_s))
+            return
+        try:
+            self._kq.control(None, 1, timeout)
+        except Exception:  # noqa: BLE001 - never let the watcher kill the runner
+            time.sleep(min(timeout, self.poll_s))
+
+    def close(self):
+        if self._kq is not None:
+            try:
+                self._kq.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self._kq = None
+        if self._fd is not None:
+            try:
+                os.close(self._fd)
+            except OSError:
+                pass
+            self._fd = None
+
+
 def _queue_run_job(job):
     job_id = job["id"]
     try:
         proc = subprocess.Popen(
             _queue_job_command(job), stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True,
-            env=dict(os.environ,
-                     MODEL_ROUTER_WORKSPACE=job.get("workspace") or workspace_label()))
+            env=worker_env(workspace=job.get("workspace") or workspace_label()))
     except Exception as e:  # noqa: BLE001
         _queue_update(job_id, status="failed", error=str(e), finished=now_iso())
         return
+    _register_worker(proc)
     _queue_update(job_id, pid=proc.pid, heartbeat=now_iso())
     started = time.time()
     timeout = max(10, int(job.get("timeout", 600)))
@@ -4386,9 +4532,11 @@ def cmd_queue_run(args):
             print("queue runner already active")
             return 0
         # Single runner owns the queue. Any running job from a previous runner
-        # is requeued so it survives crashes/restarts.
+        # is requeued so it survives crashes/restarts; its orphaned worker (if
+        # the old runner died without cleaning up) is stopped first.
         for job in queue_all():
             if job.get("status") == "running":
+                _terminate_worker(job.get("pid"))
                 if int(job.get("attempts", 0)) >= int(job.get("max_attempts", 3)):
                     job["status"] = "failed"
                     job["error"] = "runner restarted after maximum attempts"
@@ -4403,27 +4551,46 @@ def cmd_queue_run(args):
                 queue_save(job)
         idle_until = time.time() + args.idle_timeout
         active = set()
-        with concurrent.futures.ThreadPoolExecutor(
-                max_workers=max(1, args.workers)) as pool:
-            while True:
-                while len(active) < args.workers:
-                    job = _queue_claim()
-                    if not job:
+        _STOP_REQUESTED.clear()
+
+        def _on_stop(signum, frame):
+            # Signal-safe: just flag the loop; workers are stopped there.
+            _STOP_REQUESTED.set()
+
+        previous_term = signal.signal(signal.SIGTERM, _on_stop)
+        previous_int = signal.signal(signal.SIGINT, _on_stop)
+        watcher = QueueWatcher(QUEUE_JOBS_DIR)
+        try:
+            with concurrent.futures.ThreadPoolExecutor(
+                    max_workers=max(1, args.workers)) as pool:
+                while True:
+                    if _STOP_REQUESTED.is_set():
+                        _terminate_active_workers()
                         break
-                    active.add(pool.submit(_queue_run_job, job))
-                if active:
-                    done, active = concurrent.futures.wait(
-                        active, timeout=1,
-                        return_when=concurrent.futures.FIRST_COMPLETED)
-                    if done:
-                        idle_until = time.time() + args.idle_timeout
-                    continue
-                if time.time() >= idle_until:
-                    if queue_summary().get("queued", 0) > 0:
-                        idle_until = time.time() + args.idle_timeout
+                    _prune_workers()
+                    while len(active) < args.workers:
+                        job = _queue_claim()
+                        if not job:
+                            break
+                        active.add(pool.submit(_queue_run_job, job))
+                    if active:
+                        done, active = concurrent.futures.wait(
+                            active, timeout=1,
+                            return_when=concurrent.futures.FIRST_COMPLETED)
+                        if done:
+                            idle_until = time.time() + args.idle_timeout
                         continue
-                    break
-                time.sleep(0.5)
+                    if time.time() >= idle_until:
+                        if queue_summary().get("queued", 0) > 0:
+                            idle_until = time.time() + args.idle_timeout
+                            continue
+                        break
+                    # Idle: sleep until a job file appears (kqueue) or 0.5 s.
+                    watcher.wait(0.5)
+        finally:
+            watcher.close()
+            signal.signal(signal.SIGTERM, previous_term)
+            signal.signal(signal.SIGINT, previous_int)
         print("queue runner stopped")
         return 0
     finally:

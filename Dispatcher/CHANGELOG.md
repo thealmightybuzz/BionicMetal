@@ -3,6 +3,27 @@
 All notable changes to the cowcat.ai dispatcher core are documented here.
 Versioning: SemVer, maintained independently from the cowcat.ai app.
 
+## v0.6.6 — 2026-12-16
+### Changed
+- The idle queue runner blocks on a kqueue watch of the jobs directory instead
+  of polling every 0.5 s; a submit wakes it immediately. Non-macOS hosts (or an
+  unwatchable directory) fall back to the bounded sleep.
+- Queue workers receive a whitelisted environment: PATH/HOME/TMPDIR/locale,
+  Python settings, the router's own `MODEL_ROUTER_*` settings, and provider
+  overrides (`GEMINI_API_KEY`, `LMSTUDIO_BASE_URL`, `LMSTUDIO_API_KEY`).
+  Unrelated variables (other tokens, proxy overrides) no longer reach workers.
+
+### Fixed
+- `queue run` handles SIGTERM/SIGINT: active workers are terminated (then
+  killed after a grace period) and the runner exits 0.
+- A worker orphaned by a crashed runner is stopped on the next runner start —
+  only after `ps` confirms the pid is a router worker — before its job is
+  requeued.
+
+### Verified
+- Six new tests (environment whitelist, orphan reaping, watcher wake/fallback,
+  SIGTERM shutdown); 85 dispatcher tests green.
+
 ## v0.6.5 — 2026-12-16
 ### Fixed
 - Reservations settle exactly once. `settle_success`, `settle_failed` and

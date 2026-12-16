@@ -2450,6 +2450,14 @@ extension SelfTest {
             trust.setTrusted("http://10.0.0.3:1234/v1", trusted: false)
             checks["trust_revoke"] = !trust.isTrusted("http://10.0.0.3:1234/v1")
         }
+        let wsList = [Workspace(id: "remote-a", name: "A", kind: .remoteHTTP,
+                                baseURL: "http://10.0.0.9:11434/v1",
+                                deviceIdentifier: nil, loadedModels: [],
+                                online: nil, modelCount: nil)]
+        checks["ws_dedupe_matches"] = ChatModel.matchingWorkspaceID(
+            for: "HTTP://10.0.0.9:11434/v1/", in: wsList) == "remote-a"
+        checks["ws_dedupe_misses"] = ChatModel.matchingWorkspaceID(
+            for: "http://10.0.0.9:1234/v1", in: wsList) == nil
         emit(["status": checks.values.allSatisfy { $0 } ? "ok" : "error",
               "checks": checks])
         exit(checks.values.allSatisfy { $0 } ? 0 : 1)
