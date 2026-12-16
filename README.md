@@ -55,7 +55,7 @@ install Python or developer tools.
 
 1. Install LM Studio and download a model.
 2. Download cowcat.ai from the
-   [releases page](https://github.com/thealmightybuzz/cowcat.ai/releases) and
+   [releases page](https://github.com/thebigbigbuzz/cowcat.ai/releases) and
    drag it into **Applications**.
 3. Open cowcat.ai, choose a workspace folder, start the local server, pick a
    model, and type.

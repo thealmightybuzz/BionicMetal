@@ -27,7 +27,7 @@ and smart model routing on top. This guide explains how to use it.
 ## Install
 
 1. Download cowcat.ai from the
-   [releases page](https://github.com/thealmightybuzz/cowcat.ai/releases).
+   [releases page](https://github.com/thebigbigbuzz/cowcat.ai/releases).
 2. Open the downloaded file and drag **cowcat.ai** into **Applications**.
 3. Launch it from Applications.
 
