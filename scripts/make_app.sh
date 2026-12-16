@@ -34,6 +34,18 @@ cp Dispatcher/router.py Dispatcher/registry.json Dispatcher/VERSION \
 mkdir -p "$DISPATCHER_DST/docs"
 cp Dispatcher/docs/*.md "$DISPATCHER_DST/docs/" 2>/dev/null || true
 
+# Bundled Python runtime: the dispatcher must run on machines without Python
+# or Xcode tools. Fetched once into .build (see scripts/fetch_python.sh).
+if [[ ! -x .build/python-runtime/python/bin/python3 ]]; then
+  ./scripts/fetch_python.sh
+fi
+PY_DST="$APP/Contents/Resources/python"
+rm -rf "$PY_DST"
+cp -R .build/python-runtime/python "$PY_DST"
+# Strip code signatures/quarantine from the copied tree; the app bundle is
+# signed as a whole afterwards.
+find "$PY_DST" -name "*.pyc" -delete 2>/dev/null || true
+
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 .build/release/BionicMetal --export-icon "$TMP/icon-1024.png"

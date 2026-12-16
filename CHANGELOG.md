@@ -3,6 +3,40 @@
 All notable changes to BionicMetal are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.34.0 — 2026-12-15 (release candidate)
+### Added
+- Split chat pane: conversation with tool notices (amber) beside streamed
+  thinking and full tool output (green); independently scrolling, hover-reveal
+  divider, per-pane font sizes (L/R, 10-32 pt, persisted).
+- Terminal emulation in the renderer: ANSI SGR colours (16/256/24-bit) are
+  honoured, other escapes stripped, blinking block cursor while streaming.
+- Cross-pane tool trace: matched [n] badges plus banner and end rules.
+- Session deletion, LM Link model load/unload with load options
+  (context/GPU/TTL), preferred-device picker, LM Studio server auto-start with
+  one retry, stream stall watchdog, dispatcher failover.
+- Bundled CPython 3.12 runtime inside the app; no Python or Xcode tools needed.
+- First-launch environment check naming missing prerequisites (Reinstall /
+  Recheck / Continue anyway).
+- Gemini API key stored in the login Keychain (Settings Save/Clear), with
+  automatic migration of keys previously written to config.json. The app hands
+  the key to the dispatcher via environment; nothing is written to disk.
+- Tool approval is now a modal overlay (no layout shift); thinking indicator
+  sits in a fixed slot above the panes.
+- Primary interaction model always chosen by the user; Dispatch mode adds
+  parallel delegation tools, never swaps the model.
+
+### Security
+- Release-candidate hardening: 0700 support/dispatcher directories, 0600 queue
+  bodies/locks/logs with repair for legacy files, sanitized workspace ids,
+  secrets and PII scans clean (key never committed, absent from the bundle),
+  crash logs contain no prompt content, no listening ports or idle egress.
+
+### QA
+- 13 app selftests and 63 dispatcher tests green, including server-launcher,
+  dispatch-catalog, folder-switch and render probes (margins, orientation,
+  centering, scroll anchor).
+- Model-pool review of security-critical paths included; findings triaged.
+
 ## v0.28.2 — 2026-12-15
 ### Added
 - Model-registry refresh for the dispatcher, available to the active model as

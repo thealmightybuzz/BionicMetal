@@ -256,8 +256,25 @@ def model_excluded(m, rules):
     return False
 
 
+def _keychain_api_key():
+    """Read the Gemini key from the login Keychain (written by the app)."""
+    try:
+        proc = subprocess.run(
+            ["/usr/bin/security", "find-generic-password",
+             "-s", "BionicMetalGeminiKey", "-w"],
+            capture_output=True, text=True, timeout=5)
+        if proc.returncode == 0:
+            return (proc.stdout or "").strip() or None
+    except Exception:  # noqa: BLE001 - keychain absent is normal on CI
+        pass
+    return None
+
+
 def load_api_key():
     key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+    if key:
+        return key
+    key = _keychain_api_key()
     if key:
         return key
     for path in (CONFIG_PATH,
