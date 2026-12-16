@@ -36,6 +36,19 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     /// how much text fits - never the glyph size.
     private var layoutWidthPixels = 0
     private var layoutScale: CGFloat = 2
+
+    /// CoreText rasterisation runs here, not on the main thread: with a 24k-char
+    /// window at 12 Hz a flush can take several milliseconds, and doing that
+    /// inside draw() was the remaining frame-drop source while streaming.
+    private let rasterQueue = DispatchQueue(label: "cowcat.ai.Raster",
+                                            qos: .userInitiated)
+    private var rasterGeneration = 0
+    private var rasterInFlight = false
+    private var backTexture: MTLTexture?
+    private var backHeight = 0
+    private var backWidth = 0
+    /// Offscreen/self-test renders must be synchronous and deterministic.
+    var synchronousRaster = false
     private var pendingTranscript: NSAttributedString?
     private var transcriptDirty = true
     private var lastTranscriptHash = ""
@@ -161,7 +174,37 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         let digest = transcriptDigest(attr.string)
         if digest == lastTranscriptHash, transcriptTexture != nil { return }
         lastTranscriptHash = digest
-        transcriptTexture = renderTranscriptTexture(attr)
+        if synchronousRaster {
+            transcriptTexture = renderTranscriptTexture(attr)
+            return
+        }
+        requestRaster(attr)
+    }
+
+    /// Queues a background rasterisation. The previous texture keeps drawing
+    /// meanwhile, so a slow raster can never block a frame; results that were
+    /// superseded while in flight are dropped.
+    private func requestRaster(_ attr: NSAttributedString) {
+        rasterGeneration += 1
+        let generation = rasterGeneration
+        let snapshot = NSAttributedString(attributedString: attr)
+        let width = layoutWidthPixels > 0 ? layoutWidthPixels : Self.transcriptWidth
+        let scale = layoutWidthPixels > 0 ? layoutScale : 1
+        rasterInFlight = true
+        rasterQueue.async { [weak self] in
+            guard let self else { return }
+            let result = self.rasterize(snapshot, width: width, scale: scale)
+            DispatchQueue.main.async {
+                guard generation == self.rasterGeneration else { return }
+                self.rasterInFlight = false
+                if let (texture, w, h) = result {
+                    self.transcriptTexture = texture
+                    self.backWidth = w
+                    self.backHeight = h
+                    self.attachedView?.needsDisplay = true
+                }
+            }
+        }
     }
 
     private func transcriptDigest(_ s: String) -> String {
@@ -174,6 +217,80 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
+
+    /// Off-main-thread rasterisation: builds the bitmap and its Metal texture on
+    /// the raster queue. Touches only queue-confined state plus the MTLDevice,
+    /// which is thread-safe; the result is published on the main thread by the
+    /// caller, so nothing half-drawn is ever sampled.
+    private func rasterize(_ attr: NSAttributedString, width: Int,
+                           scale: CGFloat) -> (MTLTexture, Int, Int)? {
+        let widthPoints = CGFloat(width) / scale
+        let inset = Self.transcriptInset
+        let framesetter = CTFramesetterCreateWithAttributedString(attr)
+        var fitRange = CFRange()
+        let constraint = CGSize(width: widthPoints - inset * 2,
+                                height: CGFloat(Self.transcriptMaxHeight) - inset * 2)
+        let suggested = CTFramesetterSuggestFrameSizeWithConstraints(
+            framesetter, CFRange(location: 0, length: 0), nil, constraint, &fitRange)
+        if fitRange.length > 0 && fitRange.length < attr.length {
+            // Overflow: keep the newest lines (same contract as the sync path).
+            let start = max(0, attr.length - fitRange.length)
+            let tail = NSMutableAttributedString(string: TranscriptBuilder.trimMarker,
+                                                 attributes: attr.length > start
+                                                    ? attr.attributes(at: start, effectiveRange: nil)
+                                                    : nil)
+            tail.append(attr.attributedSubstring(
+                from: NSRange(location: start, length: attr.length - start)))
+            return rasterize(tail, width: width, scale: scale)
+        }
+        let height = max(64, min(Self.transcriptMaxHeight,
+                                 Int(ceil((suggested.height + inset * 2) * scale))))
+
+        let ctx: CGContext
+        if let cached = rasterContext, rasterContextHeight == height,
+           rasterContextWidth == width {
+            ctx = cached
+            ctx.clear(CGRect(x: 0, y: 0, width: width, height: height))
+        } else {
+            guard let created = CGContext(
+                data: nil, width: width, height: height,
+                bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return nil }
+            ctx = created
+            rasterContext = created
+            rasterContextHeight = height
+            rasterContextWidth = width
+            ctx.clear(CGRect(x: 0, y: 0, width: width, height: height))
+            ctx.textMatrix = .identity
+            ctx.translateBy(x: 0, y: CGFloat(height))
+            ctx.scaleBy(x: scale, y: -scale)
+        }
+
+        let heightPoints = CGFloat(height) / scale
+        let path = CGPath(rect: CGRect(x: inset, y: inset,
+                                       width: widthPoints - inset * 2,
+                                       height: heightPoints - inset * 2),
+                          transform: nil)
+        CTFrameDraw(CTFramesetterCreateFrame(framesetter,
+                                             CFRange(location: 0, length: 0),
+                                             path, nil), ctx)
+        guard let data = ctx.data else { return nil }
+
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba8Unorm, width: width, height: height, mipmapped: false)
+        desc.usage = [.shaderRead]
+        desc.storageMode = device.hasUnifiedMemory ? .shared : .managed
+        guard let tex = device.makeTexture(descriptor: desc) else { return nil }
+        tex.replace(region: MTLRegionMake2D(0, 0, width, height),
+                    mipmapLevel: 0, withBytes: data, bytesPerRow: width * 4)
+        return (tex, width, height)
+    }
+
+    private var rasterContext: CGContext?
+    private var rasterContextWidth = 0
+    private var rasterContextHeight = 0
 
     private func renderTranscriptTexture(_ attr: NSAttributedString,
                                          allowTailRetry: Bool = true) -> MTLTexture? {
@@ -354,6 +471,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         let savedScale = layoutScale
         layoutWidthPixels = width
         layoutScale = 1
+        synchronousRaster = true
         transcriptTexture = nil
         lastTranscriptHash = ""
 
@@ -370,6 +488,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
 
         layoutWidthPixels = savedWidth
         layoutScale = savedScale
+        synchronousRaster = false
         transcriptTexture = nil
         lastTranscriptHash = ""
 

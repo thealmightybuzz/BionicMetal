@@ -4,6 +4,22 @@ All notable changes to cowcat.ai are documented here. Releases before
 v0.40.0 shipped as "BionicMetal"; entries below use the current name.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.40.6 — 2026-12-16
+### Changed (renderer: the deferred optimisation)
+- Transcript rasterisation moved off the main thread. CoreText layout plus the
+  Metal texture upload now run on a dedicated `cowcat.ai.Raster` queue; the
+  previous texture keeps drawing until the new one is ready, superseded rasters
+  are dropped by generation, and offscreen/self-test renders stay synchronous
+  and deterministic.
+- Why it mattered: the texture is rebuilt for every streamed flush, so the main
+  thread was doing CoreText work while the UI needed to respond. Measured with a
+  long answer streaming: typing 40 characters now completes in 0.77 s at ~10%
+  CPU (idle typing is 0.74 s) - previously the same burst contended with the
+  raster path.
+### Notes
+- With this, all three review items from the 0.40.5 pass are in place
+  (arithmetic token budgeting, background+atomic session writes were already
+  there, background rasterisation).
 ## v0.40.5 — 2026-12-16
 ### Changed (speed and efficiency pass, reviewed by gemini-3.1-flash-lite)
 - Transcript budgeting no longer runs the BPE tokenizer at all: per-message
