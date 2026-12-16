@@ -2,8 +2,8 @@
 
 | | |
 | --- | --- |
-| App version | 0.47.1 (dispatcher 0.6.5) |
-| Guide revision | 17 |
+| App version | 0.47.2 (dispatcher 0.6.6) |
+| Guide revision | 18 |
 | Updated | 2026-12-16 |
 
 ## Welcome
@@ -271,3 +271,4 @@ agent produced without leaving cowcat.ai.
 | 15 | 0.46.0 | 2026-12-16 | Feature sweep: dispatch delegation, router dashboard, drag-and-drop and context estimate, LAN endpoint trust, always-allow, updated shortcuts. |
 | 16 | 0.47.0 | 2026-12-16 | Runs without LM Studio; network discovery on standard ports; LM Link requires llmster. |
 | 17 | 0.47.1 | 2026-12-16 | Dispatcher 0.6.5: idempotent quota settlements, durable state saves. |
+| 18 | 0.47.2 | 2026-12-16 | Dispatcher 0.6.6: queue wakeups, worker isolation and teardown; duplicate-endpoint fix. |

@@ -612,6 +612,12 @@ final class ChatModel: ObservableObject {
             status = "invalid remote URL (host[:port] or http(s)://host:port)"
             return nil
         }
+        // Double-click / double-submit: an endpoint that is already a workspace
+        // resolves to that workspace instead of a duplicate entry.
+        if let existing = ChatModel.matchingWorkspaceID(for: base, in: workspaces) {
+            switchWorkspace(existing)
+            return existing
+        }
         var custom = WorkspaceStore.customWorkspaces()
         let ws = Workspace(id: "remote-" + String(UUID().uuidString.prefix(8)).lowercased(),
                            name: name.trimmingCharacters(in: .whitespaces).isEmpty
@@ -1603,6 +1609,20 @@ private extension NSAttributedString {
 }
 
 extension ChatModel {
+    /// Normalized base URL used to recognise the same endpoint across entries.
+    nonisolated static func normalizedWorkspaceBase(_ url: String) -> String? {
+        EndpointInput.normalizedBase(url).map(ModelEndpointDiscovery.normalizedKey)
+    }
+
+    /// Existing workspace (if any) pointing at the same normalized endpoint.
+    nonisolated static func matchingWorkspaceID(for url: String,
+                                                in list: [Workspace]) -> String? {
+        guard let base = normalizedWorkspaceBase(url) else { return nil }
+        return list.first {
+            normalizedWorkspaceBase($0.baseURL) == base
+        }?.id
+    }
+
     /// Status line when the active endpoint cannot be listed. A remote
     /// workspace has no LM Studio to restart, so it gets its own wording.
     nonisolated static func offlineStatus(workspaceKind: WorkspaceKind,
