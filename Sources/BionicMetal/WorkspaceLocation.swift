@@ -23,6 +23,16 @@ enum WorkspaceLocation {
             let url = URL(fileURLWithPath: stored).standardizedFileURL
             if isUsableDirectory(url) { return url }
         }
+        // A stale stored path (for example after the workspace folder was
+        // renamed) used to fall through to "any project with .bionic-metal",
+        // which could silently adopt an unrelated folder. Prefer the app-named
+        // project directory when it exists.
+        let named = fm.homeDirectoryForCurrentUser
+            .appendingPathComponent("Documents/cowcat.ai", isDirectory: true)
+        if isUsableDirectory(named) {
+            setPath(named)
+            return named
+        }
         let cwd = URL(fileURLWithPath: fm.currentDirectoryPath).standardizedFileURL
         if isUsableDirectory(cwd) {
             // Remember GUI-less project launches, but never let a flag-only run

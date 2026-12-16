@@ -16,3 +16,7 @@ Dispatcher/state/
 __pycache__/
 *.pyc
 Dispatcher/config.json
+
+# build outputs (never commit bundles)
+*.app/
+cowcat.ai.app/
