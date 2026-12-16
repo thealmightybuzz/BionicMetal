@@ -2371,3 +2371,29 @@ extension SelfTest {
         exit((box.payload["status"] as? String) == "ok" && box.done ? 0 : 1)
     }
 }
+
+
+extension SelfTest {
+    /// `--dispatcher-log-test`: the upper-right pane renders compact submit /
+    /// poll lines for dispatcher traffic and ignores other tools.
+    static func dispatcherLogTest() -> Never {
+        var checks: [String: Bool] = [:]
+        let submit = DispatcherLog.line(
+            toolName: "dispatcher_interact",
+            text: "{\"job_id\":\"q1\",\"status\":\"queued\","
+                + "\"model\":\"models/gemini-3.1-flash-lite\"}")
+        checks["submit_line"] = submit == "> submit q1 @gemini-3.1-flash-lite queued"
+        let result = DispatcherLog.line(
+            toolName: "dispatcher_result",
+            text: "{\"id\":\"q1\",\"status\":\"succeeded\","
+                + "\"result\":{\"reply\":\"hello\"}}")
+        checks["result_line"] = result == "< q1 succeeded 5c"
+        checks["ignores_other_tools"] =
+            DispatcherLog.line(toolName: "run_shell", text: "{}") == nil
+        checks["jobs_line"] = DispatcherLog.line(
+            toolName: "dispatcher_jobs", text: "q1:running\nq2:queued") == "* jobs 2"
+        emit(["status": checks.values.allSatisfy { $0 } ? "ok" : "error",
+              "checks": checks])
+        exit(checks.values.allSatisfy { $0 } ? 0 : 1)
+    }
+}

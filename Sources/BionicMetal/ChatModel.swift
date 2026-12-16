@@ -93,6 +93,8 @@ final class ChatModel: ObservableObject {
     @Published private(set) var transcript: NSAttributedString = NSAttributedString()
     /// Right-hand activity panel: streamed thinking + full tool output (green).
     @Published private(set) var activityTranscript = NSAttributedString()
+    /// Upper-right panel: compact dispatcher<->model protocol trace.
+    @Published private(set) var dispatcherTranscript = NSAttributedString()
     /// Provider thinking stream for the current run.
     @Published private(set) var thinking = ""
 
@@ -245,6 +247,37 @@ final class ChatModel: ObservableObject {
                                                toolOrdinal: ordinals[message.id]))
         }
         activityTranscript = out
+        rebuildDispatcherTranscript()
+    }
+
+    /// Compact trace of dispatcher exchanges: submit / poll / result lines.
+    private func rebuildDispatcherTranscript() {
+        let exchanges = messages.filter {
+            $0.role == .tool && DispatcherLog.isDispatcherTool($0.toolName)
+        }
+        let out = NSMutableAttributedString()
+        if exchanges.isEmpty {
+            out.append(NSAttributedString(
+                string: "no dispatcher traffic yet\n",
+                attributes: [.font: MarkdownRenderer.mono(12),
+                             .foregroundColor: Self.activityTheme.dim]))
+            dispatcherTranscript = out
+            return
+        }
+        // Bound the trace: the last 60 exchanges are plenty to see flow.
+        let recent = exchanges.suffix(60)
+        if recent.count < exchanges.count {
+            out.append(TranscriptBuilder.marker(size: 12))
+        }
+        for message in recent {
+            guard let line = DispatcherLog.line(toolName: message.toolName,
+                                                text: message.text) else { continue }
+            out.append(NSAttributedString(
+                string: line + "\n",
+                attributes: [.font: MarkdownRenderer.mono(12),
+                             .foregroundColor: Self.activityTheme.body]))
+        }
+        dispatcherTranscript = out
     }
 
     /// Only the last (streaming) message changed: re-render just that block.

@@ -3,6 +3,15 @@
 All notable changes to BionicMetal are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.39.0 — 2026-12-15
+### Added
+- The right-hand pane is split in half horizontally. The upper half shows
+  dispatcher communications as a compact protocol trace - one line per
+  exchange: `> submit q1 @gemini-3.1-flash-lite queued`,
+  `< q1 succeeded 412c`, `* jobs 2` - bounded to the last 60 exchanges. The
+  lower half keeps thinking and full tool output.
+- New --dispatcher-log-test (wired into CI; the release gate enforces it)
+  covers submit, result, jobs and non-dispatcher filtering.
 ## v0.38.1 — 2026-12-15
 ### Fixed
 - Keychain access prompts flooded the app because every dispatcher call shelled
