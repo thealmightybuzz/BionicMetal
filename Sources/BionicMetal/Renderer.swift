@@ -21,7 +21,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     static let pixelFormat: MTLPixelFormat = .bgra8Unorm
 
     private static let transcriptWidth = 1024
-    private static let transcriptMaxHeight = 4096
+    private static let transcriptMaxHeight = 8192
     private static let transcriptInset: CGFloat = 24
 
     let device: MTLDevice
@@ -30,6 +30,12 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     private var transcriptTexture: MTLTexture?
     private var cachedContext: CGContext?
     private var cachedHeight = 0
+    private var cachedWidth = 0
+    /// Layout width in physical pixels for the attached view. The transcript is
+    /// laid out at exactly this width and drawn 1:1, so resizing a pane changes
+    /// how much text fits - never the glyph size.
+    private var layoutWidthPixels = 0
+    private var layoutScale: CGFloat = 2
     private var pendingTranscript: NSAttributedString?
     private var transcriptDirty = true
     private var lastTranscriptHash = ""
@@ -133,6 +139,18 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         // Append-friendly digest: length + head + tail only. The transcript is
         // append-only (or windowed), so this detects changes without hashing
         // the whole string on every frame.
+        // A width change (divider drag / window resize) re-lays out the text at
+        // the new pixel width; glyph size stays fixed at the chosen point size.
+        if let view = attachedView {
+            let pixels = Int(view.drawableSize.width.rounded())
+            if pixels > 0, pixels != layoutWidthPixels {
+                layoutWidthPixels = pixels
+                layoutScale = view.window?.backingScaleFactor ?? 2
+                lastTranscriptHash = ""
+                transcriptTexture = nil
+            }
+        }
+
         let digest = transcriptDigest(attr.string)
         if digest == lastTranscriptHash, transcriptTexture != nil { return }
         lastTranscriptHash = digest
@@ -152,11 +170,14 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
 
     private func renderTranscriptTexture(_ attr: NSAttributedString,
                                          allowTailRetry: Bool = true) -> MTLTexture? {
-        let width = Self.transcriptWidth
+        // Physical pixels for the texture; point-space for layout/drawing.
+        let width = layoutWidthPixels > 0 ? layoutWidthPixels : Self.transcriptWidth
+        let scale = layoutWidthPixels > 0 ? layoutScale : 1
+        let widthPoints = CGFloat(width) / scale
         let inset = Self.transcriptInset
         let framesetter = CTFramesetterCreateWithAttributedString(attr)
         var fitRange = CFRange()
-        let constraint = CGSize(width: CGFloat(width) - inset * 2,
+        let constraint = CGSize(width: widthPoints - inset * 2,
                                 height: CGFloat(Self.transcriptMaxHeight) - inset * 2)
         let suggested = CTFramesetterSuggestFrameSizeWithConstraints(
             framesetter, CFRange(location: 0, length: 0), nil, constraint, &fitRange)
@@ -173,13 +194,13 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             return renderTranscriptTexture(tail, allowTailRetry: false)
         }
         let height = max(64, min(Self.transcriptMaxHeight,
-                                 Int(ceil(suggested.height)) + Int(inset * 2)))
+                                 Int(ceil((suggested.height + inset * 2) * scale))))
 
         // Reuse the bitmap context when the height is unchanged: the transcript
         // usually sits at the same size while streaming, and a fresh 4-16 MiB
         // allocation per rebuild is pure churn.
         let ctx: CGContext
-        if let cached = cachedContext, cachedHeight == height {
+        if let cached = cachedContext, cachedHeight == height, cachedWidth == width {
             ctx = cached
             ctx.clear(CGRect(x: 0, y: 0, width: width, height: height))
         } else {
@@ -192,15 +213,17 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             ctx = created
             cachedContext = created
             cachedHeight = height
+            cachedWidth = width
             ctx.clear(CGRect(x: 0, y: 0, width: width, height: height))
             ctx.textMatrix = .identity
             ctx.translateBy(x: 0, y: CGFloat(height))
-            ctx.scaleBy(x: 1, y: -1)
+            ctx.scaleBy(x: scale, y: -scale)      // draw in points, 1:1 on screen
         }
 
+        let heightPoints = CGFloat(height) / scale
         let path = CGPath(rect: CGRect(x: inset, y: inset,
-                                       width: CGFloat(width) - inset * 2,
-                                       height: CGFloat(height) - inset * 2),
+                                       width: widthPoints - inset * 2,
+                                       height: heightPoints - inset * 2),
                           transform: nil)
         let frame = CTFramesetterCreateFrame(
             framesetter, CFRange(location: 0, length: 0), path, nil)
@@ -239,24 +262,23 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
            let target = pass.colorAttachments[0].texture {
             let vw = Float(target.width)
             let vh = Float(target.height)
-            let margin: Float = 18
-            let availW = vw - 2 * margin
-            let availH = vh - 2 * margin
-            let scale = availW / Float(tex.width)          // fit width; pan vertically
-            let contentH = Float(tex.height) * scale
-            let maxOff = max(0, contentH - availH)
+            // 1:1 pixel mapping: the texture is laid out at this exact width, so
+            // the pane width only changes the visible terminal area.
+            let contentW = min(Float(tex.width), vw)
+            let contentH = Float(tex.height)
+            let maxOff = max(0, contentH - vh)
             scrollOffset = min(max(0, scrollOffset), maxOff)
             if stickToBottom {
                 scrollOffset = maxOff        // follow streaming output
             } else if scrollOffset >= maxOff - 1 {
                 stickToBottom = true         // re-stick when user returns to bottom
             }
-            let topPixels: Float = contentH <= availH
-                ? margin + (availH - contentH) / 2
-                : margin - scrollOffset   // tall content: anchor top, pan down
+            let topPixels: Float = contentH <= vh
+                ? (vh - contentH) / 2
+                : -scrollOffset              // tall content: anchor top, pan down
             let bottomPixels = topPixels + contentH
-            let left = -1 + 2 * margin / vw
-            let right = -1 + 2 * (margin + Float(tex.width) * scale) / vw
+            let left: Float = -1
+            let right = -1 + 2 * contentW / vw
             let top = 1 - 2 * topPixels / vh
             let bottom = 1 - 2 * bottomPixels / vh
             let verts: [SIMD2<Float>] = [
@@ -284,6 +306,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
         attachedView = view
+        layoutWidthPixels = 0      // re-lay out at the new width on next draw
         view.needsDisplay = true   // on-demand mode: redraw after a resize
     }
 
@@ -317,6 +340,16 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         guard let readback = device.makeBuffer(
             length: rowBytes * height, options: .storageModeShared) else { return nil }
 
+        // Lay the transcript out at the offscreen target's width so the 1:1
+        // draw fills it exactly (the on-screen path does the same from the
+        // MTKView drawable size).
+        let savedWidth = layoutWidthPixels
+        let savedScale = layoutScale
+        layoutWidthPixels = width
+        layoutScale = 1
+        transcriptTexture = nil
+        lastTranscriptHash = ""
+
         guard let cb = queue.makeCommandBuffer() else { return nil }
         encodeScene(into: cb, pass: pass, forceRebuild: true)
         guard let blit = cb.makeBlitCommandEncoder() else { return nil }
@@ -327,6 +360,11 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
                   destinationBytesPerRow: rowBytes,
                   destinationBytesPerImage: rowBytes * height)
         blit.endEncoding()
+
+        layoutWidthPixels = savedWidth
+        layoutScale = savedScale
+        transcriptTexture = nil
+        lastTranscriptHash = ""
 
         let t0 = CFAbsoluteTimeGetCurrent()
         cb.commit()

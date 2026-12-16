@@ -315,8 +315,10 @@ enum SelfTest {
             transcriptTextOK = sampleText.contains("YOU") && sampleText.contains("ASSISTANT")
                 && sampleText.contains("TOOL") && sampleText.contains("let ok = true")
 
+            // 1:1 layout: the sample must fit the 256 px target for the
+            // margin/centering probes to be meaningful.
             renderer.setTranscript(MarkdownRenderer.attributed(
-                from: "# Metal Bionic\n- alpha\n- beta\nbody text", baseSize: 64))
+                from: "# Metal Bionic\n- alpha\n- beta\nbody text", baseSize: 12))
 
             if let frame = renderer.renderOffscreen(width: 256, height: 256) {
                 let n = frame.width * frame.height
