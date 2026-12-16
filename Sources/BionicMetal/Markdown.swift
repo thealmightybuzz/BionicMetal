@@ -123,6 +123,131 @@ enum MarkdownRenderer {
                        color: theme.body, indent: indent, spacing: 8)
     }
 
+
+    // MARK: - Terminal emulation (display-only)
+
+    /// The panels behave like output-only terminals: ANSI SGR sequences set the
+    /// run colour and every other escape sequence is discarded, so shell and
+    /// CLI output renders the way it would in a terminal instead of showing
+    /// raw escape bytes.
+    static func ansiAttributed(_ text: String, font: NSFont,
+                               defaultColor: NSColor) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        var color = defaultColor
+        var buffer = ""
+
+        func flush() {
+            guard !buffer.isEmpty else { return }
+            out.append(NSAttributedString(string: buffer, attributes: [
+                .font: font, .foregroundColor: color,
+            ]))
+            buffer = ""
+        }
+
+        var i = text.startIndex
+        while i < text.endIndex {
+            let ch = text[i]
+            guard ch == "\u{1B}" else {
+                buffer.append(ch)
+                i = text.index(after: i)
+                continue
+            }
+            var j = text.index(after: i)
+            guard j < text.endIndex, text[j] == "[" else {
+                i = j < text.endIndex ? text.index(after: j) : j
+                continue
+            }
+            j = text.index(after: j)
+            var params = ""
+            while j < text.endIndex,
+                  text[j].isNumber || text[j] == ";" || text[j] == "?" {
+                params.append(text[j])
+                j = text.index(after: j)
+            }
+            guard j < text.endIndex else { i = j; continue }
+            let final = text[j]
+            if final == "m" {
+                flush()
+                color = sgrColor(params, default: defaultColor)
+            }
+            i = text.index(after: j)
+        }
+        flush()
+        return out
+    }
+
+    private static let sgrStandard: [NSColor] = [
+        NSColor(calibratedWhite: 0.25, alpha: 1),
+        NSColor(calibratedRed: 0.80, green: 0.25, blue: 0.25, alpha: 1),
+        NSColor(calibratedRed: 0.35, green: 0.75, blue: 0.35, alpha: 1),
+        NSColor(calibratedRed: 0.85, green: 0.70, blue: 0.20, alpha: 1),
+        NSColor(calibratedRed: 0.35, green: 0.55, blue: 0.90, alpha: 1),
+        NSColor(calibratedRed: 0.75, green: 0.40, blue: 0.80, alpha: 1),
+        NSColor(calibratedRed: 0.30, green: 0.75, blue: 0.80, alpha: 1),
+        NSColor(calibratedWhite: 0.85, alpha: 1),
+    ]
+
+    private static let sgrBright: [NSColor] = [
+        NSColor(calibratedWhite: 0.45, alpha: 1),
+        NSColor(calibratedRed: 1.00, green: 0.42, blue: 0.42, alpha: 1),
+        NSColor(calibratedRed: 0.50, green: 0.95, blue: 0.50, alpha: 1),
+        NSColor(calibratedRed: 1.00, green: 0.88, blue: 0.35, alpha: 1),
+        NSColor(calibratedRed: 0.50, green: 0.70, blue: 1.00, alpha: 1),
+        NSColor(calibratedRed: 0.95, green: 0.55, blue: 1.00, alpha: 1),
+        NSColor(calibratedRed: 0.40, green: 0.95, blue: 1.00, alpha: 1),
+        NSColor.white,
+    ]
+
+    private static func sgrColor(_ params: String, default fallback: NSColor) -> NSColor {
+        let codes = params.split(separator: ";").compactMap { Int($0) }
+        guard !codes.isEmpty else { return fallback }
+        var color = fallback
+        var index = 0
+        while index < codes.count {
+            let code = codes[index]
+            switch code {
+            case 0, 39:
+                color = fallback
+            case 30...37:
+                color = sgrStandard[code - 30]
+            case 90...97:
+                color = sgrBright[code - 90]
+            case 38 where index + 1 < codes.count:
+                if codes[index + 1] == 5, index + 2 < codes.count {
+                    color = xterm256(codes[index + 2])
+                    index += 2
+                } else if codes[index + 1] == 2, index + 4 < codes.count {
+                    color = NSColor(calibratedRed: CGFloat(codes[index + 2]) / 255,
+                                    green: CGFloat(codes[index + 3]) / 255,
+                                    blue: CGFloat(codes[index + 4]) / 255,
+                                    alpha: 1)
+                    index += 4
+                }
+            default:
+                break
+            }
+            index += 1
+        }
+        return color
+    }
+
+    private static func xterm256(_ n: Int) -> NSColor {
+        if n < 16 {
+            return n < 8 ? sgrStandard[n] : sgrBright[n - 8]
+        }
+        if n < 232 {
+            let c = n - 16
+            func level(_ v: Int) -> CGFloat {
+                v == 0 ? 0 : CGFloat(55 + v * 40) / 255
+            }
+            return NSColor(calibratedRed: level(c / 36),
+                           green: level((c % 36) / 6),
+                           blue: level(c % 6), alpha: 1)
+        }
+        let grey = CGFloat(8 + (n - 232) * 10) / 255
+        return NSColor(calibratedRed: grey, green: grey, blue: grey, alpha: 1)
+    }
+
     private static func attributedLine(_ text: String, font: NSFont, color: NSColor,
                                        indent: CGFloat, spacing: CGFloat) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
@@ -134,9 +259,10 @@ enum MarkdownRenderer {
         style.lineSpacing = spacing
         style.firstLineHeadIndent = indent
         style.headIndent = indent
-        let line = NSMutableAttributedString(string: text, attributes: [
-            .font: font, .foregroundColor: color, .paragraphStyle: style,
-        ])
+        let line = NSMutableAttributedString(
+            attributedString: ansiAttributed(text, font: font, defaultColor: color))
+        line.addAttribute(.paragraphStyle, value: style,
+                          range: NSRange(location: 0, length: line.length))
         line.append(NSAttributedString(string: "\n", attributes: [
             .font: font, .paragraphStyle: style,
         ]))
