@@ -4,6 +4,12 @@ All notable changes to cowcat.ai are documented here. Releases before
 v0.40.0 shipped as "BionicMetal"; entries below use the current name.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.40.3 — 2026-12-16
+### Changed
+- Verification pass on the 0.40.2 UI work: the last 9 pt icon (tool-policy menu
+  marker) now uses the micro token and a filled checkmark icon; every icon-only
+  control verified to expose an AXDescription to VoiceOver ("Deep Research
+  (Shift+Cmd+R)", "Settings", "Send", ...).
 ## v0.40.2 — 2026-12-16
 ### Changed (UI cleanliness and accessibility pass)
 - One type scale for the chrome (`AppTheme.Text`: micro 10, label 11, body 12,
