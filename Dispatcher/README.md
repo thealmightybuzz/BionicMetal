@@ -7,9 +7,9 @@ Shared model-dispatch layer used by the cowcat.ai app.
 - `router.py` / `SKILL.md` / `registry.json` — the `model-router` skill: quota
   reservations, paid gate, dispatch, cost ledger, task leases and the narrow
   Gemini HTTP proxy.
-- `Sources/CowcatAIDispatcherCore/RouterClient.swift` — the Swift process
-  bridge used by cowcat.ai for `call`, `stream`, `http`, `list`, `dispatch`,
-  `announce`, `decision`, `status`, `cost`, blacklist and usage logging.
+- `Sources/CowcatAI/DispatcherClient.swift` — the Swift process bridge used by
+  cowcat.ai for `call`, `stream`, `http`, `list`, `dispatch`, `announce`,
+  `decision`, `status`, `cost`, blacklist and usage logging.
 - Model-facing `capabilities` manifest (`--json` or `--prompt`) describing
   policies, requirements, gateway paths, limits, queue state, and every model's
   context/modality/tool/privacy/speed/cost capabilities.
@@ -82,7 +82,7 @@ cd tests && python3 -m unittest -v
 cowcat.ai builds with the full Xcode toolchain:
 
 ```bash
-cd ../cowcat.ai
+cd ..   # repository root
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift build
 .build/debug/CowcatAI --selftest
 .build/debug/CowcatAI --router-models

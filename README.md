@@ -1,25 +1,64 @@
 # cowcat.ai
 
-A lightweight AI workspace for Apple silicon Macs, built on top of
-[LM Studio](https://lmstudio.ai).
+A native macOS AI workspace for the models you already run in
+[LM Studio](https://lmstudio.ai) — local, LM Link, or any OpenAI-compatible
+endpoint on your network — with a built-in agent, deep research, and a model
+dispatcher that routes work across providers.
 
-[User guide](GUIDE.md) - [Changelog](CHANGELOG.md) - [Developing](docs/DEVELOPING.md) - [Third-party software](docs/THIRD-PARTY.md) - GPL-2.0
+[User guide](GUIDE.md) · [Changelog](CHANGELOG.md) · [Developing](docs/DEVELOPING.md) · [Roadmap](docs/ROADMAP.md) · [Third-party software](docs/THIRD-PARTY.md) · GPL-2.0
 
-## What is cowcat.ai?
+## What it is
 
-cowcat.ai is a fast, focused front end for the models you already run in
-LM Studio: local models on your Mac, models shared from another device over
-LM Link, or models served by a machine on your network. It adds a chat
-experience, an agent that can read and edit files with your approval, deep
-research with citations, a skills system, and model routing with usage and cost
-tracking. Gemini cloud models work too when you connect your own API key.
+cowcat.ai is a fast, focused front end for models you already have running:
 
-It is not a model downloader and it does not replace LM Studio.
+- **Chat** with streaming Markdown, a split transcript (conversation beside
+  streamed thinking and full tool output), per-pane font sizes, and ANSI
+  colour rendering.
+- **An agent** that reads files, edits them, and runs shell commands inside
+  your workspace — every action gated by an approval policy.
+- **Deep Research**: plan approval, bounded parallel workers, source ledger,
+  citation audit, and written reports.
+- **Dispatch**: hand work to a separate dispatcher that picks models by
+  capability and policy, tracks quota and cost, and runs a durable queue while
+  you keep chatting.
+- **Model control**: start/stop LM Studio, load and unload local models with
+  context/GPU/TTL options, and manage linked devices — all from the app.
+- **Workspaces**: project folders (any number), LM Link devices, SSH hosts, and
+  remote LM Studio servers. Each keeps its own conversation history.
+- **Skills**: reusable abilities from `~/.lmstudio/skills`, `skills/`, or
+  `.agents/skills` in the project.
+- **Gemini**: cloud models through the dispatcher, with the key held in a
+  0600 file outside the app bundle.
 
-cowcat.ai is an independent project: it is **not affiliated with,
-endorsed by, or connected to LM Studio Ltd.** "LM Studio", "Bionic" and
-"LM Link" are their owner's trademarks and are used only to describe
-interoperability.
+It is not a model downloader and does not replace LM Studio. No account, no
+telemetry, no vendor cloud required.
+
+## Architecture (short version)
+
+- **SwiftUI app, one target, zero package dependencies.** The transcript is a
+  custom Metal renderer: CoreText layout, viewport-windowed rasterisation on a
+  background queue, ANSI SGR colour emulation (16/256/24-bit). Not a terminal;
+  other escape sequences are stripped.
+- **Dispatcher is bundled Python** (3.12, stdlib only:
+  `cowcat.ai.app/Contents/Resources/Dispatcher/`). Capability and policy routing
+  (`balanced`, `fastest`, `cheapest`, `best_quality`, `private`,
+  `high_stakes`), Bayesian quality priors, circuit breakers, free-first quota
+  gates, durable multi-worker queue with fallback rotation, cross-workspace
+  cost ledger, and a narrow Gemini HTTP proxy. State and key live in
+  `~/Library/Application Support/cowcat.ai/dispatcher/` (0700/0600).
+- **LM Studio is the control plane** for models: the app drives the installed
+  `lms` CLI for server lifecycle and model loading, and talks the
+  OpenAI-compatible API for generation. LM Link devices are discovered through
+  `lms`; LAN servers are discovered and must be explicitly trusted before they
+  can receive workspace content.
+- **Sandboxed agent tools.** File and shell operations resolve symlinks, reject
+  escapes from the workspace root, and default-deny approval (Deny is Esc;
+  Approve has no keyboard shortcut). "Always allow" persists per tool and can
+  be revoked in Settings.
+
+More detail: [docs/DEVELOPING.md](docs/DEVELOPING.md) (build, tests, layout)
+and [docs/DELEGATION-PROTOCOL.md](docs/DELEGATION-PROTOCOL.md) (agent →
+dispatcher delegation).
 
 ## Screenshots
 
@@ -31,86 +70,83 @@ interoperability.
 
 Screenshots come from a throwaway demo workspace; no personal data is shown.
 
-## What you can do
+## Requirements
 
-- **Chat** with any LM Studio model, streaming, with a split pane that shows
-  the conversation beside the model's thinking and tool output.
-- **Work with an agent.** Ask for file or shell work; every change waits for
-  your approval in a modal prompt.
-- **Do deep research.** Multi-step questions produce written, cited reports.
-- **Use many models at once.** Pick the model yourself, or let the dispatcher
-  route work (free models first; paid only when you enable it).
-- **Switch workspaces.** Project folders, other Macs over LM Link, remote
-  machines over SSH.
-- **Add skills** that teach the agent new abilities.
+- Apple silicon Mac, macOS 14 or later. Intel Macs and Windows are not
+  supported.
+- [LM Studio](https://lmstudio.ai) with at least one downloaded model, or an
+  OpenAI-compatible endpoint on your network.
+- Optional: a Gemini API key for cloud models.
+
+The app bundles its own Python runtime; you do not need Python, Xcode, or
+developer tools to run it.
+
+## Install
+
+Download the latest `.pkg` from the
+[releases page](https://github.com/thebigbigbuzz/cowcat.ai/releases), then:
+
+```sh
+shasum -a 256 -c cowcat.ai-<version>.sha256   # verify the download
+sudo installer -pkg cowcat.ai-<version>.pkg -target /
+```
+
+Or double-click the pkg. Release builds are ad-hoc signed, not notarized; on
+first launch, if Gatekeeper blocks the app, right-click it, choose **Open**,
+and confirm (or allow it under **System Settings → Privacy & Security**).
 
 ## Please read this first
 
-cowcat.ai is built and maintained mostly by AI agents working under human
-direction. Code and behavior may contain mistakes that automated checks missed.
-Do not trust it for important work without watching what it does: review
-approvals carefully, keep backups, and cross-check its answers before acting on
-them.
-
-## What you need
-
-- A Mac with Apple silicon running macOS 14 or later.
-- [LM Studio](https://lmstudio.ai) with at least one downloaded model.
-- A Gemini API key if you want cloud models (optional).
-
-The app bundles its own Python runtime for the model router; you do not need to
-install Python or developer tools.
-
-## Get started
-
-1. Install LM Studio and download a model.
-2. Download cowcat.ai from the
-   [releases page](https://github.com/thebigbigbuzz/cowcat.ai/releases) and
-   drag it into **Applications**.
-3. Open cowcat.ai, choose a workspace folder, start the local server, pick a
-   model, and type.
-
-Releases are not notarized yet. If macOS refuses to open the app, right-click
-it, choose **Open**, and confirm; or allow it under **System Settings -
-Privacy & Security**.
+cowcat.ai is built and maintained mostly by AI agents under human direction.
+Code and behavior may contain mistakes that automated checks missed. Do not
+trust it for important work without watching what it does: review approvals
+carefully, keep backups, and cross-check its answers before acting on them.
 
 ## Privacy and safety
 
-- Conversations, files and workspace data stay under the folder you choose.
-- The Gemini API key lives in a file only your user can read (mode 0600)
-  under Application Support, outside the app bundle.
-- No telemetry: cowcat.ai does not phone home. With no request in flight it
-  holds no network connections.
+- Conversations, files, and workspace data stay under the folder you choose.
+- The Gemini API key lives in a dispatcher-owned file, mode 0600, under
+  Application Support — never in the app bundle and never in argv.
+- No telemetry and no idle network traffic; with no request in flight the app
+  holds no network connections and opens no listening ports.
 - Prompts leave your Mac only when you use a cloud model or explicitly route to
   a provider; that provider then receives them.
-- Linked-device and peer features are LAN-only by design and are not exposed to
-  the internet.
-- Agent file and shell actions require explicit approval unless you change the
-  tool policy.
+- Linked-device and LAN features are LAN-only by design.
+- Agent file and shell actions require approval unless you change the tool
+  policy; approval is default-deny.
+
+## Known limitations
+
+- Apple silicon only; Intel and Windows builds are out of scope.
+- Not notarized yet (ad-hoc signing; right-click **Open** on first launch).
+- Large local models need enough unified memory; memory use is shown in the
+  app.
+- The transcript renderer emulates ANSI colour, not a full terminal.
+- AI-generated code: verify results and keep backups.
+
+## Build from source
+
+```sh
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+swift build -c release
+./scripts/make_app.sh
+```
+
+See [docs/DEVELOPING.md](docs/DEVELOPING.md) for tests, the release gate, and
+environment overrides.
 
 ## Contact
 
-thebigbigbuzz [at] gmail [dot] com (obfuscated to keep scrapers away; translate the bracketed words).
+thebigbigbuzz [at] gmail [dot] com (obfuscated against scrapers).
 
 ## License and source
 
 cowcat.ai is GPL-2.0-only. The corresponding source for every release is this
 repository at the matching tag, satisfying the GPL's source-availability
-obligation. Bundled third-party components and their license texts are listed in
-[docs/THIRD-PARTY.md](docs/THIRD-PARTY.md) and shipped inside the app under
+obligation. Bundled components and their license texts are listed in
+[docs/THIRD-PARTY.md](docs/THIRD-PARTY.md) and ship inside the app under
 `Contents/Resources/legal/`.
 
-## Known limitations
-
-- Apple silicon only; Intel Macs and Windows are not supported.
-- Not signed or notarized yet (Gatekeeper requires a right-click **Open** on
-  first launch).
-- Large local models need enough unified memory; memory use is shown in the
-  app.
-- AI-generated code: verify results and keep backups.
-
-## More help
-
-- [User guide](GUIDE.md) - step-by-step instructions.
-- [Changelog](CHANGELOG.md) - what changed in each release.
-- [Developing](docs/DEVELOPING.md) - build, test, and architecture notes.
+cowcat.ai is an independent project: it is **not affiliated with, endorsed by,
+or connected to LM Studio Ltd.** "LM Studio", "Bionic", and "LM Link" are
+their owner's trademarks, used only to describe interoperability.

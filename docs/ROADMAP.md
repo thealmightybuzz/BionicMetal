@@ -42,7 +42,7 @@ prompt, and a context-size estimate in the input bar.
 | Bionic parity milestones | Proposed | Workflow parity list (migration, capabilities); not scheduled |
 | Open-network providers | Inactive | Endpoints for 8 providers are defined but disabled with zero models; enable with your own keys |
 | Intel / Windows builds | Declined | Apple silicon only; documented as unsupported |
-| Release 0.46.0 | **Shipped** | `v0.46.0` is the current release: completes the BionicMetal -> cowcat.ai code rename; installer in Drive `dist/0.46.0`, tag on GitHub |
+| Release 0.46.0 | **Shipped** | `v0.46.0` is the current release: completes the BionicMetal -> cowcat.ai code rename; installer in Drive `dist/0.46.0` and attached to the GitHub release |
 
 ## Security posture
 

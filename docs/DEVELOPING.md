@@ -1,69 +1,144 @@
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
-| `Sources/CowcatAI` | SwiftUI app + Metal transcript renderer |
+# Developing cowcat.ai
+
+Contributor documentation. User-facing docs live in [GUIDE.md](../GUIDE.md)
+and [README.md](../README.md); release steps in
+[RELEASING.md](RELEASING.md); the agent delegation protocol in
+[DELEGATION-PROTOCOL.md](DELEGATION-PROTOCOL.md); dispatcher internals in
+[Dispatcher/docs/API.md](../Dispatcher/docs/API.md).
+
+## Requirements
+
+- Apple silicon Mac on macOS 14+ (the transcript renderer is Metal;
+  Intel is not supported).
+- Xcode 15+ with the Swift 5.10 toolchain. SwiftUI macros need the full Xcode
+  installation — CommandLineTools alone fails with "SwiftUIMacros plugin not
+  found".
+- [LM Studio](https://lmstudio.ai) for manual testing. The model-server panel
+  drives the installed `lms` CLI.
+- Python 3.9+ only when running the dispatcher from a checkout. Shipped builds
+  bundle CPython 3.12 (`scripts/fetch_python.sh` caches it under
+  `.build/python-runtime`); dispatcher code is standard library only.
+
+## Layout
+
+| Path | Purpose |
+| --- | --- |
+| `Sources/CowcatAI/` | SwiftUI app and Metal transcript renderer (one app target, no SwiftPM dependencies) |
+| `Dispatcher/` | Python model router: capability/policy routing, quota, cost ledger, durable queue, dispatch broker, narrow Gemini proxy |
+| `scripts/` | Build, packaging, and the release consistency gate |
+| `docs/` | ROADMAP, DEVELOPING, RELEASING, DELEGATION-PROTOCOL, THIRD-PARTY, screenshots, license texts |
+| `.github/workflows/ci.yml` | CI: release gate, dispatcher tests, debug build, self-tests, release build |
+
+Key runtime pieces:
+
+- **Transcript** — custom Metal renderer (`Renderer.swift`, `Panes.swift`):
+  CoreText layout, ANSI SGR emulation (16/256/24-bit), viewport-windowed
+  rasterisation on a background queue. Not a terminal emulator; escapes other
+  than colour are stripped.
+- **Chat and streaming** — `LLMClient.swift` (OpenAI-compatible streaming for
+  LM Studio local/LM Link/remote endpoints; Gemini through the dispatcher).
+- **Dispatcher bridge** — `DispatcherClient.swift` shells out to `router.py`
+  with JSON contracts. Auto-approved `dispatcher_*` tools let a model delegate
+  work and keep going (`DispatcherTools.swift`).
+- **Model control plane** — `LMSServer.swift` wraps `lms` (server start/stop,
+  load/unload with context/GPU/TTL options, LM Link device status).
+
+## Build and run
+
+```sh
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+swift build -c release
+./scripts/make_app.sh     # assembles cowcat.ai.app (release + icon + ad-hoc signature)
+open cowcat.ai.app
+```
+
+Packaging helpers: `make_dmg.sh` (drag-to-Applications DMG), `make_dist.sh`
+(pkg + sha256 + manifest for distribution), `bump_version.sh`,
+`fetch_python.sh` (bundled runtime), `build_metallib.sh`.
+
+The dispatcher is copied into `cowcat.ai.app/Contents/Resources/Dispatcher/` at
+build time; a shipped app never depends on a skill folder or a source checkout.
+
+## Tests
+
+Dispatcher (standard library, no dependencies):
+
+```sh
+python3 -m unittest discover -s Dispatcher/tests
+```
+
+App self-tests run headlessly, print JSON, and exit non-zero on failure. CI
+runs the full registered set:
+
+```sh
+.build/debug/CowcatAI --selftest            --skills-test
+.build/debug/CowcatAI --model-server-test   --ui-test
+.build/debug/CowcatAI --research-test       --shelltimeout
+.build/debug/CowcatAI --ws-switch-test      --model-selection-test
+.build/debug/CowcatAI --dispatch-catalog-test
+.build/debug/CowcatAI --device-policy-test  --import-bionic-test
+.build/debug/CowcatAI --always-allow-test   --dispatcher-log-test
+```
+
+Live/networked checks are allowlisted in `scripts/release_check.sh` and run
+locally only: `--server-launcher-test` (stops and starts a real LM Studio
+server), `--agent-ping`, `--chat-ping`, `--dispatcher-ping`,
+`--remote-browser-test`, `--research-web-test`, `--ssh-test`, `--ws-state`.
+
+Release gate — run before tagging, and by CI on every push:
+
+```sh
+./scripts/release_check.sh
+```
+
+It fails a release when `VERSION` has no `## v<version>` changelog entry, when
+`DispatcherCoreInfo.version` disagrees with `Dispatcher/VERSION`, when a
+registered self-test is not wired into CI, or when CI runs a flag the app no
+longer registers.
+
+## Versioning
+
+`VERSION` (app) and `Dispatcher/VERSION` move independently; both are shown in
+the app's status strip, and the self-test plus release gate enforce that the
+Swift constant matches the dispatcher version file.
+
+## Environment overrides
+
+| Variable | Purpose |
+| --- | --- |
+| `COWCAT_AI_WORKSPACE` | Default workspace folder |
+| `COWCAT_AI_BASE_URL` | LM Studio server URL |
+| `COWCAT_AI_SHELL_TIMEOUT` | `run_shell` wall clock (default 30 s) |
+| `COWCAT_AI_DISABLE_LAN_SCAN` | Skip LAN model-endpoint discovery |
+| `COWCAT_AI_ENABLE_MANAGED_RESEARCH` | Opt in to managed Gemini/OpenAI research adapters |
+| `COWCAT_AI_OPENAI_RESEARCH_MODEL` | Managed research model override |
+| `COWCAT_AI_DEVICE_POLICY` | Dispatcher device policy path |
+| `MODEL_ROUTER_SCRIPT` / `_PYTHON` / `_HOME` / `_WORKSPACE` | Dispatcher resolution and state |
+
+The pre-rename `BIONIC_METAL_*` / `METAL_BIONIC_*` names remain accepted as
+fallbacks. Persisted contracts (UserDefaults keys, the Keychain service name,
+`.bionic-metal` session folders) intentionally keep their historical names so
+in-place upgrades cannot strand state.
+
+## Runtime state
+
+- App support: `~/Library/Application Support/cowcat.ai` (0700). The dispatcher
+  home is `.../dispatcher/` with `config.json` (0600, holds the Gemini key) and
+  `state/` (queue, ledger). `MODEL_ROUTER_HOME` overrides.
+- Logs: `~/Library/Logs/cowcat.ai`. Metal archives live under the support folder.
+- Never commit `Dispatcher/config.json`, `Dispatcher/state/`, or `*.pyc`.
+
+## Security notes for contributors
+
+- Never commit API keys or personal paths. The dispatcher owns the Gemini key
+  and writes it from stdin (`router.py key set`); the app never reads the
+  secret.
+- Files the app writes under the support folder must be created 0600 inside
+  0700 directories.
+- Peer/LAN features are LAN-only by design; do not add internet-facing
+  listeners.
+- Never let Python write `__pycache__` inside the app bundle: it invalidates
+  the code signature. The Swift bridge passes `-B` and sets
+  `PYTHONDONTWRITEBYTECODE=1`; the router propagates it to child processes.
+- Release builds use `-O` (bounds checks stay on); do not switch to
+  `-Ounchecked`.

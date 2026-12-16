@@ -1,8 +1,8 @@
 # cowcat.ai Dispatcher Core — API Reference
 
-**Version:** 0.4.0  
+**Version:** 0.6.4  
 **Protocol:** `dispatcher`  
-**Status:** local-first, stdlib Python core + Swift package
+**Status:** local-first, stdlib Python core bundled in the app
 
 The dispatcher is the model-selection, quota, accounting, queueing, and task-dispatch layer used by the cowcat.ai app. It exposes two protocols:
 
