@@ -3,7 +3,7 @@
 A lightweight AI workspace for Apple silicon Macs, built on top of
 [LM Studio](https://lmstudio.ai).
 
-[User guide](GUIDE.md) - [Changelog](CHANGELOG.md) - [Developing](docs/DEVELOPING.md) - MIT License
+[User guide](GUIDE.md) - [Changelog](CHANGELOG.md) - [Developing](docs/DEVELOPING.md) - [Third-party software](docs/THIRD-PARTY.md) - GPL-2.0
 
 ## What is BionicMetal?
 

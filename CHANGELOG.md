@@ -3,6 +3,20 @@
 All notable changes to BionicMetal are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.36.0 — 2026-12-15
+### Changed
+- License changed from MIT to **GPL-2.0-only** as directed. LICENSE now carries
+  the full GNU GPL v2 text; README and GUIDE point at it.
+- Added docs/THIRD-PARTY.md: the bundled CPython 3.12 runtime and its statically
+  linked components, the separately-invoked LM Studio/`lms` and Gemini API,
+  the optional Atkinson Hyperlegible Mono font (referenced by name, not
+  bundled), and the Bionic interoperability scope.
+### Verified
+- Provenance audit for this release: no third-party copyright headers, no
+  Swift package dependencies, dispatcher uses only the Python standard library,
+  only Apple SDK imports, no vendored files/fonts/binaries in history, and no
+  LM Studio or Bionic SDK identifiers in the sources.
+
 ## v0.35.1 — 2026-12-15
 ### Added
 - "Always allow <tool>" on the approval card: approves the current call and
