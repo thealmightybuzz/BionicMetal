@@ -155,7 +155,7 @@ struct ModelServerView: View {
                 .disabled(store.isBusy || store.executablePath == nil)
                 .help(store.isRunning ? "Stop the local server" : "Start the local server")
                 Button {
-                    Task { await store.refreshAll() }
+                    Task { await store.refreshAll(force: true) }
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }

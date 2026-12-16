@@ -170,26 +170,44 @@ final class ChatModel: ObservableObject {
         contextMessageTokens = messageEstimates().reduce(0, +)
     }
 
+    // Per-message estimates are a BUDGETING heuristic: they feed the transcript
+    // window and the composer meter, not billing. Running the BPE tokenizer over
+    // a 5k-message session cost hundreds of milliseconds on the main actor at
+    // every rebuild (and still hundreds on the head-only variant), so the
+    // estimate is now pure arithmetic: ~4 characters per token plus the message
+    // overhead. Results are memoised per message id, so a window change or an
+    // appended message only costs the new text.
+    private var estimateCache: [UUID: Int] = [:]
+
     private func messageEstimates() -> [Int] {
-        if messageEstimateCache.count != messages.count {
-            // Bounded work per message: a restored 5k-message session used to
-            // run the BPE tokenizer over megabytes on the main thread, which
-            // left both panes blank for tens of seconds. Estimate the head and
-            // extrapolate the remainder at ~4 chars/token.
-            messageEstimateCache = messages.map { message in
-                let text = message.text
-                if text.count <= 600 {
-                    return TokenEstimator.estimate(text) + 6
+        var rebuilt = false
+        if messageEstimateCache.count != messages.count { rebuilt = true }
+        if rebuilt {
+            var next = [Int]()
+            next.reserveCapacity(messages.count)
+            for message in messages {
+                if let cached = estimateCache[message.id] {
+                    next.append(cached)
+                    continue
                 }
-                return TokenEstimator.estimate(String(text.prefix(600)))
-                    + (text.count - 600) / 4 + 6
+                let estimate = max(1, message.text.count / 4) + 6
+                estimateCache[message.id] = estimate
+                next.append(estimate)
             }
+            // Keep the memo bounded to the live message set.
+            if estimateCache.count > messages.count * 2 {
+                let live = Set(messages.map(\.id))
+                estimateCache = estimateCache.filter { live.contains($0.key) }
+            }
+            messageEstimateCache = next
             lastEstimateRefresh = Date()
             return messageEstimateCache
         }
-        if !messages.isEmpty, Date().timeIntervalSince(lastEstimateRefresh) >= 0.5 {
-            messageEstimateCache[messages.count - 1] =
-                TokenEstimator.estimate(messages[messages.count - 1].text) + 6
+        if !messages.isEmpty, Date().timeIntervalSince(lastEstimateRefresh) >= 0.5,
+           let last = messages.last {
+            let estimate = max(1, last.text.count / 4) + 6
+            estimateCache[last.id] = estimate
+            messageEstimateCache[messages.count - 1] = estimate
             lastEstimateRefresh = Date()
         }
         return messageEstimateCache
@@ -979,7 +997,7 @@ final class ChatModel: ObservableObject {
                 case .text(let delta):
                     pendingText += delta
                     let now = Date()
-                    if now.timeIntervalSince(lastFlush) >= 0.05 {
+                    if now.timeIntervalSince(lastFlush) >= 0.08 {
                         if let i = messages.indices.last {
                             messages[i].text += pendingText
                         }
