@@ -4,6 +4,23 @@ All notable changes to cowcat.ai are documented here. Releases before
 v0.40.0 shipped as "BionicMetal"; entries below use the current name.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.46.0 — 2026-12-16
+### Changed
+- **Code rename completed.** The Swift package, module and executable are now
+  `cowcat.ai` (formerly `BionicMetal`): `Sources/CowcatAI/`, `.build/*/cowcat.ai`,
+  bundle executable name. Persisted data keeps its historical names on purpose:
+  UserDefaults keys (`BionicMetal*`), the legacy Keychain service, and the
+  `.bionic-metal` / `.metal-bionic` project session folders.
+- Environment overrides renamed with legacy fallbacks kept working:
+  `COWCAT_AI_WORKSPACE`, `COWCAT_AI_BASE_URL`, `COWCAT_AI_SHELL_TIMEOUT`,
+  `COWCAT_AI_DISABLE_LAN_SCAN`, `COWCAT_AI_ENABLE_MANAGED_RESEARCH`,
+  `COWCAT_AI_OPENAI_RESEARCH_MODEL` (old `BIONIC_METAL_*` / `METAL_BIONIC_*`).
+
+### Fixed
+- Workspace resolution no longer creates a stray `~/Documents/BionicMetal`
+  folder; the Metal pipeline archive and crash logs now live under
+  `Application Support/cowcat.ai` and `Library/Logs/cowcat.ai`.
+
 ## v0.45.1 — 2026-12-16
 ### Fixed
 - **Keychain prompts after every rebuild are gone.** The Gemini key is owned by

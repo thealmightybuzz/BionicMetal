@@ -21,9 +21,9 @@ METALLIB=".build/default.metallib"
 APP="cowcat.ai.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp .build/release/BionicMetal "$APP/Contents/MacOS/BionicMetal"
-strip -x "$APP/Contents/MacOS/BionicMetal" 2>/dev/null || true
-lipo -info "$APP/Contents/MacOS/BionicMetal" 2>/dev/null || true
+cp .build/release/CowcatAI "$APP/Contents/MacOS/cowcat.ai"
+strip -x "$APP/Contents/MacOS/cowcat.ai" 2>/dev/null || true
+lipo -info "$APP/Contents/MacOS/cowcat.ai" 2>/dev/null || true
 
 # Dispatcher core ships inside the bundle: the app must not depend on a
 # sibling checkout or on a copy installed in a skill folder.
@@ -57,7 +57,7 @@ find "$PY_DST" -name "__pycache__" -type d -prune -exec rm -rf {} + 2>/dev/null 
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
-.build/release/BionicMetal --export-icon "$TMP/icon-1024.png"
+.build/release/CowcatAI --export-icon "$TMP/icon-1024.png"
 mkdir -p "$TMP/AppIcon.iconset"
 for s in 16 32 128 256 512; do
   sips -z $s $s "$TMP/icon-1024.png" --out "$TMP/AppIcon.iconset/icon_${s}x${s}.png" >/dev/null
@@ -78,7 +78,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>cowcat.ai</string>
   <key>CFBundleDisplayName</key><string>cowcat.ai</string>
   <key>CFBundleIdentifier</key><string>ai.cowcat.app</string>
-  <key>CFBundleExecutable</key><string>BionicMetal</string>
+  <key>CFBundleExecutable</key><string>cowcat.ai</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${VERSION}</string>
@@ -86,7 +86,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSLocalNetworkUsageDescription</key>
-  <string>BionicMetal discovers LM Studio model servers on your local network for research routing.</string>
+  <string>cowcat.ai discovers LM Studio model servers on your local network for research routing.</string>
 </dict>
 </plist>
 PLIST

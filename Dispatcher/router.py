@@ -157,13 +157,17 @@ def _merge_legacy_app_home(old=None, new=None):
 
 # Machine-local device policy shared with the app. The env override exists for
 # tests; production uses the same canonical folder as the app.
-DEVICE_POLICY_PATH = os.environ.get("BIONICMETAL_DEVICE_POLICY") or os.path.join(
-    APP_SUPPORT_DIR, "cowcat.ai", "device-policy.json")
+DEVICE_POLICY_PATH = (
+    os.environ.get("COWCAT_AI_DEVICE_POLICY")
+    or os.environ.get("BIONICMETAL_DEVICE_POLICY")  # legacy name
+    or os.path.join(APP_SUPPORT_DIR, "cowcat.ai", "device-policy.json")
+)
 
 
 def _migrate_device_policy():
     """Adopt the pre-rename device policy so exclusions survive the rename."""
-    if os.environ.get("BIONICMETAL_DEVICE_POLICY"):
+    if os.environ.get("COWCAT_AI_DEVICE_POLICY") or os.environ.get(
+            "BIONICMETAL_DEVICE_POLICY"):
         return
     legacy = os.path.join(APP_SUPPORT_DIR, "BionicMetal", "device-policy.json")
     if os.path.exists(legacy) and not os.path.exists(DEVICE_POLICY_PATH):
@@ -273,7 +277,7 @@ def load_registry_strict():
 
 
 def load_device_policy():
-    """Machine-local device policy shared with the BionicMetal app.
+    """Machine-local device policy shared with the cowcat.ai app.
 
     Lenient by design: a missing or corrupt file yields {} so list/dispatch/
     capabilities never crash on it; registry defaults then apply unchanged."""
@@ -784,7 +788,7 @@ def open_tasks(store=None):
 # ---------- policy gate ----------
 
 def paid_enabled():
-    """Machine-local paid-model toggle, shared by every BionicMetal instance
+    """Machine-local paid-model toggle, shared by every cowcat.ai instance
     on this Mac (all read the same dispatcher config.json). Default: off."""
     cfg = load_json(CONFIG_PATH, {})
     return bool(cfg.get("paid_enabled", False))
@@ -1190,7 +1194,7 @@ def dispatcher_manifest(reg=None, state=None, rt=None):
 
 def _manifest_prompt(manifest, selected_model=None):
     lines = [
-        "## BionicMetal dispatcher protocol",
+        "## cowcat.ai dispatcher protocol",
         "Model selection and task dispatch are controlled by the dispatcher. "
         "Do not assume you can switch models mid-task; state missing capabilities "
         "so the dispatcher can route, escalate, or queue the work.",
@@ -3572,14 +3576,14 @@ def cmd_key(args):
 
 
 def cmd_paid(args):
-    """Shared paid-model toggle: one setting for every BionicMetal instance."""
+    """Shared paid-model toggle: one setting for every cowcat.ai instance."""
     reg = load_registry_strict()
     action = getattr(args, "action", "status") or "status"
     if action in ("enable", "disable"):
         set_paid_enabled(action == "enable")
     payload = {"paid_enabled": paid_enabled(),
                "billing_active": bool(reg.get("billing_active")),
-               "shared_with": "all BionicMetal instances on this machine",
+               "shared_with": "all cowcat.ai instances on this machine",
                "ladder": ["free", "free-complex", "paid", "paid-complex"]}
     if getattr(args, "json", False):
         print(json.dumps(payload, indent=2))

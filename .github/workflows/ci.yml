@@ -26,43 +26,43 @@ jobs:
         run: swift build
 
       - name: Verify binary
-        run: .build/debug/BionicMetal --selftest
+        run: .build/debug/CowcatAI --selftest
 
       - name: Verify skill settings editing
-        run: .build/debug/BionicMetal --skills-test
+        run: .build/debug/CowcatAI --skills-test
 
       - name: Verify local model server logic
-        run: .build/debug/BionicMetal --model-server-test
+        run: .build/debug/CowcatAI --model-server-test
 
       - name: Verify UI state logic
-        run: .build/debug/BionicMetal --ui-test
+        run: .build/debug/CowcatAI --ui-test
 
       - name: Verify research planning, citations, and security guards
-        run: .build/debug/BionicMetal --research-test
+        run: .build/debug/CowcatAI --research-test
 
       - name: Verify shell timeout kills background grandchildren
-        run: .build/debug/BionicMetal --shelltimeout
+        run: .build/debug/CowcatAI --shelltimeout
 
       - name: Verify workspace switching and folder changes
-        run: .build/debug/BionicMetal --ws-switch-test
+        run: .build/debug/CowcatAI --ws-switch-test
 
       - name: Verify model selection semantics
-        run: .build/debug/BionicMetal --model-selection-test
+        run: .build/debug/CowcatAI --model-selection-test
 
       - name: Verify dispatcher id resolution
-        run: .build/debug/BionicMetal --dispatch-catalog-test
+        run: .build/debug/CowcatAI --dispatch-catalog-test
 
       - name: Verify device policy filtering
-        run: .build/debug/BionicMetal --device-policy-test
+        run: .build/debug/CowcatAI --device-policy-test
 
       - name: Verify Bionic import
-        run: .build/debug/BionicMetal --import-bionic-test
+        run: .build/debug/CowcatAI --import-bionic-test
 
       - name: Verify always-allow approval persistence
-        run: .build/debug/BionicMetal --always-allow-test
+        run: .build/debug/CowcatAI --always-allow-test
 
       - name: Verify dispatcher trace formatting
-        run: .build/debug/BionicMetal --dispatcher-log-test
+        run: .build/debug/CowcatAI --dispatcher-log-test
 
       - name: Build (release)
         run: swift build -c release

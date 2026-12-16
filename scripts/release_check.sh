@@ -16,7 +16,7 @@ APP_VERSION="$(tr -d '[:space:]' < VERSION)"
 DISP_VERSION="$(tr -d '[:space:]' < Dispatcher/VERSION)"
 
 # 1. Dispatcher constant must match Dispatcher/VERSION.
-CONST=$(grep -oE 'public static let version = "[^"]+"' Sources/BionicMetal/DispatcherClient.swift \
+CONST=$(grep -oE 'public static let version = "[^"]+"' Sources/CowcatAI/DispatcherClient.swift \
         | head -1 | sed -E 's/.*"([^"]+)"/\1/')
 [[ "$CONST" == "$DISP_VERSION" ]] || fail "DispatcherCoreInfo.version ($CONST) != Dispatcher/VERSION ($DISP_VERSION)"
 
@@ -25,7 +25,7 @@ grep -q "^## v$APP_VERSION" CHANGELOG.md || fail "CHANGELOG.md has no '## v$APP_
 
 # 3. Every registered test flag is exercised by CI or explicitly excluded.
 APP_FLAGS=$(grep -oE '"--[a-z0-9-]*(test|selftest|ping|state|timeout)"' \
-            Sources/BionicMetal/BionicMetalApp.swift | tr -d '"' | sort -u)
+            Sources/CowcatAI/CowcatAIApp.swift | tr -d '"' | sort -u)
 CI_FLAGS=$(grep -oE '\-\-[a-z0-9-]+' .github/workflows/ci.yml | sort -u)
 # Flags that need a live/networked environment; CI cannot run them.
 # --server-launcher-test stops and starts a real LM Studio server via `lms`,

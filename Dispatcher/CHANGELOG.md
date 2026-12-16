@@ -1,7 +1,14 @@
 # Changelog
 
-All notable changes to the BionicMetal dispatcher core are documented here.
-Versioning: SemVer, maintained independently from the BionicMetal app.
+All notable changes to the cowcat.ai dispatcher core are documented here.
+Versioning: SemVer, maintained independently from the cowcat.ai app.
+
+## v0.6.4 — 2026-12-16
+### Changed
+- Device-policy env override renamed to `COWCAT_AI_DEVICE_POLICY`; the legacy
+  `BIONICMETAL_DEVICE_POLICY` name is still accepted.
+- Docs, comments and the dispatch protocol header now say cowcat.ai instead of
+  the former project codename.
 
 ## v0.6.3 — 2026-12-16
 ### Fixed

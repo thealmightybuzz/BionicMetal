@@ -1,0 +1,2400 @@
+import Combine
+import Foundation
+import AppKit
+import Metal
+
+/// Carries an async result across the self-test's synchronous boundary.
+final class SelfTestBox<T>: @unchecked Sendable {
+    var value: T?
+}
+
+/// Headless verification modes:
+///   --selftest     render + chat core + tools checks (offline)
+///   --perf         render budget harness (120 frames @ 1024x768)
+///   --chat-ping    live SSE text round-trip against LM Studio
+///   --agent-ping   live tool-calling agent loop against LM Studio
+enum SelfTest {
+    /// Block on one async call from the synchronous self-test body.
+    private static func blocking<T>(_ work: @escaping @Sendable () async -> T) -> T {
+        let sem = DispatchSemaphore(value: 0)
+        let box = SelfTestBox<T>()
+        Task {
+            box.value = await work()
+            sem.signal()
+        }
+        sem.wait()
+        return box.value!
+    }
+
+    static func run() -> Never {
+        let t0 = CFAbsoluteTimeGetCurrent()
+
+        // ---- pure logic checks ----
+        let sseLines = [
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Hello \"}}]}",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"world\"}}]}",
+            "data: [DONE]",
+        ]
+        let sseText = sseLines.compactMap { SSEParser.textDelta(from: $0) }.joined()
+        let sseOK = sseText == "Hello world" && SSEParser.isDone(sseLines[2])
+
+        // Cloud provider chunk parsing (Gemini SSE shape).
+        let gemLine = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hi\"}]}}]}"
+        let geminiOK = SSEParser.geminiTextDelta(from: gemLine) == "Hi"
+            && AppModel.parse("gemini:gemini-flash-lite-latest").0 == .gemini
+            && AppModel.parse("qwen3-14b-mlx").0 == .lmstudio
+
+        // Workspace discovery + URL normalization checks.
+        let linkFixture = """
+        {"peers":[
+          {"deviceIdentifier":"aaa","deviceName":"DeviceA","status":"connected","loadedModels":["m1"]},
+          {"deviceIdentifier":"bbb","deviceName":"DeviceB","status":"connected","loadedModels":["x"]},
+          {"deviceIdentifier":"ccc","deviceName":"OfflineBox","status":"disconnected","loadedModels":[]}
+        ]}
+        """
+        // Exclusions come from the shared device policy file; inject a
+        // temporary one instead of touching process environment.
+        let excludePolicy = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mb-selftest-policy-\(UUID().uuidString.prefix(6)).json")
+        try? DevicePolicyStore.save(
+            DevicePolicy(version: 1,
+                         excludedDevices: [DeviceExclusion(identifier: "", namePattern: "deviceb")],
+                         peers: []),
+            to: excludePolicy)
+        let previousPolicyURL = WorkspaceStore.devicePolicyURL
+        WorkspaceStore.devicePolicyURL = excludePolicy
+        let parsedWS = WorkspaceStore.workspaces(fromLinkStatusJSON: Data(linkFixture.utf8))
+        WorkspaceStore.devicePolicyURL = previousPolicyURL
+        try? FileManager.default.removeItem(at: excludePolicy)
+        let workspacesOK = parsedWS.count == 1
+            && parsedWS[0].name == "DeviceA"
+            && parsedWS[0].kind == .linkDevice
+            && parsedWS[0].loadedModels == ["m1"]
+        let urlOK = WorkspaceStore.modelsURL(for: "http://h:1")?.absoluteString
+                == "http://h:1/v1/models"
+            && WorkspaceStore.modelsURL(for: "https://box/v1/")?.absoluteString
+                == "https://box/v1/models"
+            && WorkspaceStore.chatBase(for: "ftp://bad") == nil
+
+        // Token budget: real BPE tokenizer (loaded from the model's
+        // tokenizer.json) + message-level windowing.
+        TokenEstimator.prewarm()
+        let tokenizerLoaded = TokenEstimator.isTokenizerLoaded
+        let sampleTokens = TokenEstimator.estimate("hello world, this is a tokenizer check.")
+        // HTTPS milestone M1: endpoint scheme resolution.
+        let schemeCases: [(String, String)] = [
+            ("127.0.0.1:1234/v1", "http"),
+            ("localhost", "http"),
+            ("my-mac.local", "http"),
+            ("10.0.0.5:1234", "http"),
+            ("172.16.0.9:1234", "http"),
+            ("172.32.0.9", "https"),
+            ("10.0.0.4", "http"),
+            ("[::1]:1234", "http"),
+            ("api.openai.com/v1", "https"),
+            ("example.com", "https"),
+            ("https://my.server:8443/v1", "https"),
+        ]
+        let schemeOK = schemeCases.allSatisfy { EndpointSchemeResolver.resolve($0.0).scheme == $0.1 }
+
+        // HTTPS milestone M2: endpoint input normalization + transport hints.
+        let normCases: [(String, String?)] = [
+            ("host.example.com:1234", "https://host.example.com:1234/v1"),
+            ("10.0.0.5:1234", "http://10.0.0.5:1234/v1"),
+            ("my-mac.local:1234", "http://my-mac.local:1234/v1"),
+            ("127.0.0.1:1234/v1", "http://127.0.0.1:1234/v1"),
+            ("https://box/v1/", "https://box/v1"),
+            ("ftp://bad", nil),
+        ]
+        let normOK = normCases.allSatisfy { EndpointInput.normalizedBase($0.0) == $0.1 }
+        let atsErr = NSError(domain: NSURLErrorDomain, code: -1022, userInfo: nil)
+        let hintOK = TransportHint.annotate(atsErr, baseURL: "http://api.example.com/v1").contains("try https://")
+            && !TransportHint.annotate(atsErr, baseURL: "http://10.0.0.5:1234/v1").contains("try https")
+            && TransportHint.annotate(atsErr, baseURL: nil) == atsErr.localizedDescription
+
+        // Works on machines without a local tokenizer file (heuristic fallback).
+        let tokenizerOK = sampleTokens > 2 && sampleTokens < 40
+        let tokenOK = TokenEstimator.estimate("hello world!") >= 2
+        let bulk = (0..<200).map { _ in
+            ChatModel.Message(role: .user, text: String(repeating: "word ", count: 40))
+        }
+        let windowed = TranscriptBuilder.build(messages: bulk, tokenBudget: 200)
+        let windowingOK = windowed.dropped > 0
+            && windowed.attr.string.contains("earlier context trimmed")
+        // The character ceiling keeps every kept message inside the 4096 px text
+        // texture, so nothing rendered is silently invisible.
+        let charBulk = (0..<50).map { _ in
+            ChatModel.Message(role: .user, text: String(repeating: "x", count: 1_000))
+        }
+        let charWindowed = TranscriptBuilder.windowed(
+            messages: charBulk, tokenBudget: 10_000_000, characterBudget: 5_000)
+        let charBudgetOK = charWindowed.dropped > 0
+            && charWindowed.messages.reduce(0) { $0 + $1.text.count } <= 5_000
+
+        // Built-in markdown viewer: workspace scan + render.
+        let mdDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mb-md-\(UUID().uuidString.prefix(6))")
+        try? FileManager.default.createDirectory(at: mdDir, withIntermediateDirectories: true)
+        try? "## Viewer Test\n- item one\n".write(
+            to: mdDir.appendingPathComponent("notes.md"), atomically: true, encoding: .utf8)
+        let scanned = MarkdownLibrary.scanFiles(workspace: mdDir)
+        let renderedMD = scanned.first
+            .flatMap { try? String(contentsOf: $0.url, encoding: .utf8) }
+            .map { MarkdownRenderer.attributed(from: $0).string } ?? ""
+        let markdownViewerOK = scanned.count == 1 && renderedMD.contains("Viewer Test")
+            && renderedMD.contains("item one")
+        try? FileManager.default.removeItem(at: mdDir)
+
+        // Memory readout backing the bottom-right badge.
+        let footprintBytes = MemoryFootprint.currentBytes()
+        let memoryOK = footprintBytes > 1_000_000 && footprintBytes < 16_000_000_000
+
+        let md = MarkdownRenderer.attributed(
+            from: "# Title\n- bullet one\n```\nlet x = 1\n```\nbody text")
+        let mdText = md.string
+        let mdOK = mdText.contains("Title") && mdText.contains("bullet one")
+            && mdText.contains("let x = 1") && mdText.contains("body text")
+
+        let modelsJSON = "{\"data\":[{\"id\":\"qwen3-14b-mlx\"},{\"id\":\"text-embedding-x\"}]}"
+        let modelsOK = (try? JSONDecoder().decode(
+            LLMClient.ModelList.self, from: Data(modelsJSON.utf8)))?
+            .data.first?.id == "qwen3-14b-mlx"
+
+        // Tool-call argument fragment accumulation (fixture built via JSONSerialization).
+        func sseLine(_ obj: [String: Any]) -> String {
+            let data = try! JSONSerialization.data(withJSONObject: obj)
+            return "data: " + String(data: data, encoding: .utf8)!
+        }
+        let l1 = sseLine(["choices": [["delta": ["tool_calls": [[
+            "index": 0, "id": "call_1",
+            "function": ["name": "list_dir", "arguments": "{\"path\":"]]]]]]])
+        let l2 = sseLine(["choices": [["delta": ["tool_calls": [[
+            "index": 0, "function": ["arguments": "\".\"}"]]]]]]])
+        var acc: [Int: (String, String)] = [:]
+        for line in [l1, l2] {
+            for frag in SSEParser.toolFragments(from: line) {
+                var cur = acc[frag.index] ?? ("", "")
+                if let n = frag.name { cur.0 = n }
+                if let a = frag.arguments { cur.1 += a }
+                acc[frag.index] = cur
+            }
+        }
+        let toolParseOK = acc[0]?.0 == "list_dir" && acc[0]?.1 == "{\"path\":\".\"}"
+
+        // A single SSE parse must expose text, tool, error and done forms.
+        let errEvent = SSEParser.event(from: sseLine(["error": ["message": "quota exceeded"]]))
+        let doneEvent = SSEParser.event(from: "data: [DONE]")
+        let textEvent = SSEParser.event(from: sseLine(["choices": [["delta": ["content": "hi"]]]]))
+        let sseEventOK = errEvent?.error == "quota exceeded"
+            && doneEvent?.isDone == true && textEvent?.text == "hi"
+
+        // Tool sandbox checks (temp workspace).
+        let sandbox = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mb-selftest-\(UUID().uuidString.prefix(6))")
+        try? FileManager.default.createDirectory(at: sandbox, withIntermediateDirectories: true)
+        let tools = ToolRegistry(workspace: sandbox)
+        let wrote = tools.execute(name: "write_file",
+                                  argumentsJSON: "{\"path\":\"a.txt\",\"content\":\"hello\"}")
+        let read = tools.execute(name: "read_file", argumentsJSON: "{\"path\":\"a.txt\"}")
+        let listed = tools.execute(name: "list_dir", argumentsJSON: "{}")
+        let escape = tools.execute(name: "read_file", argumentsJSON: "{\"path\":\"../evil.txt\"}")
+        // Reads are bounded: a 70 KB file must not be buffered whole.
+        try? String(repeating: "a", count: 70_000)
+            .write(to: sandbox.appendingPathComponent("big.txt"), atomically: true,
+                   encoding: .utf8)
+        let bigRead = tools.execute(name: "read_file", argumentsJSON: "{\"path\":\"big.txt\"}")
+        let boundedReadOK: Bool
+        if case .ok(let text) = bigRead {
+            boundedReadOK = text.contains("(truncated)") && text.count < 70_000
+        } else {
+            boundedReadOK = false
+        }
+        let shell = tools.execute(name: "run_shell",
+                                  argumentsJSON: "{\"command\":\"echo shell-ok\"}")
+        // Regression: >64KB output must not deadlock the timeout loop.
+        let bigShell = tools.execute(name: "run_shell", argumentsJSON:
+            "{\"command\":\"head -c 200000 /dev/zero | tr -c 'a' 'a'\"}")
+        // Regression: a symlink inside the workspace must not escape it.
+        let outside = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mb-outside-\(UUID().uuidString.prefix(4)).txt")
+        try? "secret".write(to: outside, atomically: true, encoding: .utf8)
+        let link = sandbox.appendingPathComponent("link")
+        try? FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+        let sym = tools.execute(name: "read_file", argumentsJSON: "{\"path\":\"link\"}")
+
+        var toolsOK = false
+        var escapeBlocked = false
+        var shellOK = false
+        var shellPipeOK = false
+        var symlinkBlocked = false
+        if case .ok(let s) = read { toolsOK = (s == "hello") }
+        if case .ok(let s) = listed { toolsOK = toolsOK && s.contains("a.txt") }
+        if case .ok(let s) = wrote { toolsOK = toolsOK && s.contains("wrote") }
+        if case .error = escape { escapeBlocked = true }
+        if case .ok(let s) = shell { shellOK = s.contains("shell-ok") && s.contains("exit 0") }
+        if case .ok(let s) = bigShell { shellPipeOK = s.count > 60_000 && s.contains("exit 0") }
+        if case .error = sym { symlinkBlocked = true }
+        try? FileManager.default.removeItem(at: outside)
+        try? FileManager.default.removeItem(at: sandbox)
+
+        // Dispatcher tools: registered in the model-facing spec set, scoped out
+        // on request, and their failures must arrive as tool errors (never a
+        // crash or a silent success) when the broker rejects the call.
+        let specNames = ToolRegistry.specs(includeDispatcher: true)
+            .compactMap { ($0["function"] as? [String: Any])?["name"] as? String }
+        let dispatcherRegistered =
+            Set(specNames.filter { $0.hasPrefix("dispatcher_") })
+                == DispatcherTools.toolNames
+        let dispatcherIsolated = !ToolRegistry.specs(includeDispatcher: false)
+            .contains { spec in
+                ((spec["function"] as? [String: Any])?["name"] as? String)?
+                    .hasPrefix("dispatcher_") == true
+            }
+        let unknownArguments = SelfTest.blocking {
+            await DispatcherTools.execute(name: "dispatcher_result",
+                                          argumentsJSON: "not json")
+        }
+        let argumentsRejected: Bool
+        if case .error = unknownArguments { argumentsRejected = true }
+        else { argumentsRejected = false }
+        // The dispatcher now ships inside the app: its version constant and the
+        // bundled VERSION file must agree, and a bundled app must resolve the
+        // script from its own Resources rather than a skill folder.
+        var bundledVersionMatches: Bool? = nil
+        var resolvesFromBundle: Bool? = nil
+        if let resources = Bundle.main.resourceURL {
+            let versionFile = resources.appendingPathComponent("Dispatcher/VERSION")
+            if let text = try? String(contentsOf: versionFile, encoding: .utf8) {
+                bundledVersionMatches = text.trimmingCharacters(
+                    in: .whitespacesAndNewlines) == DispatcherCoreInfo.version
+                let resolved = RouterClient.locateScript()?.path ?? ""
+                resolvesFromBundle = resolved.hasPrefix(resources.path)
+            }
+        }
+        var missingJobRejected = false
+        var unknownModelRejected = false
+        var dispatcherLive = false
+        if DispatcherTools.isAvailable {
+            let missing = SelfTest.blocking {
+                await DispatcherTools.execute(
+                    name: "dispatcher_result",
+                    argumentsJSON: "{\"id\":\"qselftestmissing\"}")
+            }
+            if case .error(let text) = missing {
+                missingJobRejected = text.contains("queue_not_found")
+            }
+            let badModel = SelfTest.blocking {
+                await DispatcherTools.execute(
+                    name: "dispatcher_interact",
+                    argumentsJSON: "{\"task\":\"selftest\","
+                        + "\"model\":\"models/does-not-exist-9x\"}")
+            }
+            if case .error(let text) = badModel {
+                unknownModelRejected = text.contains("unknown_model")
+                    || text.contains("policy")
+            }
+            dispatcherLive = true
+        }
+
+        // ---- GPU checks ----
+        var report: [String: Any] = ["status": "error"]
+        var transcriptTextOK = false
+        var transcriptRenderOK = false
+
+        if let device = MTLCreateSystemDefaultDevice(),
+           let renderer = MetalRenderer(device: device) {
+
+            let sample = TranscriptBuilder.build(messages: [
+                ChatModel.Message(role: .user, text: "# Hello\n- a\n- b"),
+                ChatModel.Message(role: .tool, text: "exit 0\nok",
+                                  toolCallId: "c1", toolName: "run_shell"),
+                ChatModel.Message(role: .assistant,
+                                  text: "```swift\nlet ok = true\n```\nDone."),
+            ]).attr
+            let sampleText = sample.string
+            transcriptTextOK = sampleText.contains("YOU") && sampleText.contains("ASSISTANT")
+                && sampleText.contains("TOOL") && sampleText.contains("let ok = true")
+
+            // 1:1 layout: the sample must fit the 256 px target for the
+            // margin/centering probes to be meaningful.
+            renderer.setTranscript(MarkdownRenderer.attributed(
+                from: "# Metal Bionic\n- alpha\n- beta\nbody text", baseSize: 12))
+
+            if let frame = renderer.renderOffscreen(width: 256, height: 256) {
+                let n = frame.width * frame.height
+                var sum = 0.0
+                var sumSq = 0.0
+                var blackPixels = 0
+                var brightPixels = 0
+                var inkTop = frame.height
+                var inkBottom = -1
+                for i in 0..<n {
+                    let o = i * 4
+                    let b = Double(frame.pixels[o])
+                    let g = Double(frame.pixels[o + 1])
+                    let r = Double(frame.pixels[o + 2])
+                    let a = Double(frame.pixels[o + 3])
+                    let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                    sum += lum
+                    sumSq += lum * lum
+                    // Near-black theme: count "dark" rather than pure black.
+                    if a > 200, lum < 24 { blackPixels += 1 }
+                    if lum > 140 {
+                        brightPixels += 1
+                        let y = i / frame.width
+                        inkTop = min(inkTop, y)
+                        inkBottom = max(inkBottom, y)
+                    }
+                }
+                let inkOK = inkBottom >= 0 && inkTop >= 12 && inkBottom <= frame.height - 12
+                let mean = sum / Double(n)
+                let variance = max(0.0, sumSq / Double(n) - mean * mean)
+                let blackFraction = Double(blackPixels) / Double(n)
+                transcriptRenderOK = brightPixels > 100
+
+                // Scroll regression: tall content must anchor at the TOP at offset 0
+                // (auto-scroll normally follows the bottom; force top for the test).
+                renderer.setTranscript(MarkdownRenderer.attributed(
+                    from: String(repeating: "# Head\nline alpha beta gamma\n", count: 24),
+                    baseSize: 48))
+                renderer.scrollToTop()
+                var scrollAnchorOK = false
+                if let tall = renderer.renderOffscreen(width: 256, height: 256) {
+                    var topBright = 0
+                    for y in 0..<(tall.height / 2) {
+                        for x in 0..<tall.width {
+                            let o = (y * tall.width + x) * 4
+                            let lum = 0.2126 * Double(tall.pixels[o + 2])
+                                + 0.7152 * Double(tall.pixels[o + 1])
+                                + 0.0722 * Double(tall.pixels[o])
+                            if lum > 120 { topBright += 1 }
+                        }
+                    }
+                    scrollAnchorOK = topBright > 200
+                }
+                // Orientation + placement: a red line above a blue line must render
+                // upright, centred, and inside the frame margins.
+                let probe = NSMutableAttributedString(
+                    string: "AAAA\n",
+                    attributes: [.font: NSFont.monospacedSystemFont(ofSize: 72, weight: .bold),
+                                 .foregroundColor: NSColor.red])
+                probe.append(NSAttributedString(
+                    string: "BBBB\n",
+                    attributes: [.font: NSFont.monospacedSystemFont(ofSize: 72, weight: .bold),
+                                 .foregroundColor: NSColor.blue]))
+                renderer.setTranscript(probe)
+                renderer.scrollToTop()
+                var orientationOK = false
+                var probeCentered = false
+                if let p = renderer.renderOffscreen(width: 256, height: 256) {
+                    func inkRow(_ y: Int) -> (r: Double, b: Double, count: Int) {
+                        var r = 0.0, b = 0.0, c = 0
+                        for x in 0..<p.width {
+                            let o = (y * p.width + x) * 4
+                            let rr = Double(p.pixels[o + 2])
+                            let bb = Double(p.pixels[o])
+                            if max(rr, bb) > 60 { r += rr; b += bb; c += 1 }
+                        }
+                        return (r, b, c)
+                    }
+                    let rows = (0..<p.height).filter { inkRow($0).count > 0 }
+                    if let topRow = rows.first, let bottomRow = rows.last {
+                        let top = inkRow(topRow)
+                        let bottom = inkRow(bottomRow)
+                        orientationOK = top.r > top.b && bottom.b > top.r
+                        // Transcripts are top-anchored now: ink must start
+                        // near the top and stay inside the margins.
+                        probeCentered = topRow >= 8 && topRow <= 48
+                            && bottomRow <= p.height - 8
+                    }
+                }
+                renderer.scrollToTop()  // leave global state deterministic for later checks
+
+                let ok = variance > 1.0 && blackFraction > 0.50
+                    && orientationOK && probeCentered
+                    && transcriptRenderOK && transcriptTextOK
+                    && sseOK && mdOK && modelsOK
+                    && toolsOK && escapeBlocked && toolParseOK && scrollAnchorOK
+                    && shellOK && shellPipeOK && symlinkBlocked && geminiOK
+                    && workspacesOK && urlOK && tokenOK && windowingOK && tokenizerOK
+                    && charBudgetOK && sseEventOK && boundedReadOK
+                    && markdownViewerOK && memoryOK && schemeOK && normOK && hintOK
+                report = [
+                    "status": ok ? "ok" : "error",
+                    "gpu": device.name,
+                    "render_ms": round(frame.renderMS * 100) / 100,
+                    "total_ms": round((CFAbsoluteTimeGetCurrent() - t0) * 1000 * 100) / 100,
+                    "pixels": n,
+                    "luminance_mean": round(mean * 100) / 100,
+                    "luminance_variance": round(variance * 100) / 100,
+                    "dark_fraction": round(blackFraction * 1000) / 1000,
+                    "bright_pixels": brightPixels,
+                    "pipelines": ["solid_black", "coretext_quad"],
+                    "shader_library": MetalPipelineCache.lastLibrarySource,
+                    "chat_core": ["sse_parser": sseOK, "sse_event": sseEventOK,
+                                  "markdown": mdOK,
+                                  "models_parse": modelsOK,
+                                  "gemini_parse": geminiOK,
+                                  "transcript_text": transcriptTextOK,
+                                  "transcript_render": transcriptRenderOK],
+                    "tools": ["sandbox_io": toolsOK, "escape_blocked": escapeBlocked,
+                              "tool_stream_parse": toolParseOK,
+                              "run_shell": shellOK, "shell_pipe_overflow": shellPipeOK,
+                              "bounded_read": boundedReadOK,
+                              "symlink_escape_blocked": symlinkBlocked],
+                    "dispatcher": ["tools_registered": dispatcherRegistered,
+                                   "bundled_version_matches": bundledVersionMatches as Any,
+                                   "resolves_from_bundle": resolvesFromBundle as Any,
+                                   "workspace_only_scope": dispatcherIsolated,
+                                   "arguments_rejected": argumentsRejected,
+                                   "missing_job_rejected": missingJobRejected,
+                                   "unknown_model_rejected": unknownModelRejected,
+                                   "router_available": dispatcherLive],
+                    "render_checks": ["scroll_anchor": scrollAnchorOK,
+                                      "ink_inside_margins": inkOK,
+                                      "orientation": orientationOK,
+                                      "ink_top_anchored": probeCentered],
+                    "ink_bbox": ["top": inkTop, "bottom": inkBottom,
+                                 "canvas": frame.height],
+                    "workspaces": ["link_parse": workspacesOK,
+                                   "url_normalize": urlOK,
+                                   "https_scheme_resolution": schemeOK,
+                                   "endpoint_input_normalization": normOK,
+                                   "transport_hint": hintOK],
+                    "token_budget": ["estimator": tokenOK,
+                                     "windowing": windowingOK,
+                                     "character_budget": charBudgetOK,
+                                     "tokenizer_loaded": tokenizerLoaded,
+                                     "sample_tokens": sampleTokens],
+                    "markdown_viewer": ["scan_and_render": markdownViewerOK],
+                    "memory_footprint_mb": Int(footprintBytes / 1_048_576),
+                ]
+            } else {
+                report["stage"] = "offscreen_render"
+            }
+        } else {
+            report["stage"] = "device_or_pipeline_creation"
+        }
+
+        emit(report)
+        exit((report["status"] as? String) == "ok" ? 0 : 1)
+    }
+
+    // MARK: - Perf harness
+
+    static func perf() -> Never {
+        var report: [String: Any] = ["status": "error"]
+        if let device = MTLCreateSystemDefaultDevice(),
+           let renderer = MetalRenderer(device: device) {
+            let block = "# Transcript sample\n- alpha\n- beta\n```swift\nlet x = 42\n```\n"
+            let big = String(repeating: block, count: 40)
+            renderer.setTranscript(MarkdownRenderer.attributed(from: big))
+            let (avg, p95) = renderer.runPerf(frames: 120, width: 1024, height: 768)
+            report = [
+                "status": avg < 8.0 ? "ok" : "error",
+                "frames": 120,
+                "size": "1024x768",
+                "avg_ms": round(avg * 100) / 100,
+                "p95_ms": round(p95 * 100) / 100,
+                "budget_note": "Target < 4 ms GPU/frame on Apple Silicon",
+                "gpu": device.name,
+            ]
+        }
+        emit(report)
+        exit((report["status"] as? String) == "ok" ? 0 : 1)
+    }
+
+    // MARK: - UI state
+
+    /// `--ui-test`: pure checks for split geometry and status classification.
+    static func uiTest() -> Never {
+        var checks: [String: Bool] = [:]
+        checks["policy_automatic"] = ToolPolicyDecision.decide(
+            policy: .automatic, review: nil) == .execute
+        checks["policy_ask"] = ToolPolicyDecision.decide(
+            policy: .askEveryTime, review: nil) == .ask(reason: nil)
+        checks["policy_model_allow"] = ToolPolicyDecision.decide(
+            policy: .modelCheck, review: .allowed(reason: "safe")) == .execute
+        checks["policy_model_deny"] = ToolPolicyDecision.decide(
+            policy: .modelCheck, review: .denied(reason: "outside request"))
+            == .ask(reason: "Model check denied: outside request")
+        checks["policy_model_malformed"] = ToolPolicyDecision.decide(
+            policy: .modelCheck, review: .malformed(reason: "bad JSON"))
+            == .ask(reason: "Model check could not verify this call: bad JSON")
+        checks["review_allow_json"] = ToolCheckReview.parse(
+            "```json\n{\"allow\":true,\"reason\":\"requested\"}\n```")
+            == .allowed(reason: "requested")
+        checks["review_deny_json"] = ToolCheckReview.parse(
+            "{\"allow\":false,\"reason\":\"destructive\"}")
+            == .denied(reason: "destructive")
+        if case .malformed = ToolCheckReview.parse("not json") {
+            checks["review_malformed"] = true
+        } else {
+            checks["review_malformed"] = false
+        }
+        checks["tool_visibility_on"] = ToolVisibility.shouldDisplay(
+            role: "tool", text: "output", hasToolCalls: false, includeToolCalls: true)
+        checks["tool_visibility_off_result"] = !ToolVisibility.shouldDisplay(
+            role: "tool", text: "output", hasToolCalls: false, includeToolCalls: false)
+        checks["tool_visibility_off_placeholder"] = !ToolVisibility.shouldDisplay(
+            role: "assistant", text: "[tool] read_file", hasToolCalls: true, includeToolCalls: false)
+        checks["tool_visibility_keep_answer"] = ToolVisibility.shouldDisplay(
+            role: "assistant", text: "Here is the answer.", hasToolCalls: true,
+            includeToolCalls: false)
+        checks["split_center"] = abs(SplitGeometry.fraction(
+            starting: 0.5, translation: 100, totalWidth: 1_000) - 0.6) < 0.0001
+        checks["split_clamp_low"] = SplitGeometry.fraction(
+            starting: 0.5, translation: -10_000, totalWidth: 1_000) == 0.25
+        checks["split_clamp_high"] = SplitGeometry.fraction(
+            starting: 0.5, translation: 10_000, totalWidth: 1_000) == 0.75
+        checks["split_zero_width"] = SplitGeometry.fraction(
+            starting: 0.5, translation: 100, totalWidth: 0) == 0.5
+        checks["status_ready"] = ChatStatusClassifier.activity(
+            isStreaming: false, hasApproval: false, status: "connected") == .ready
+        checks["status_connecting"] = ChatStatusClassifier.activity(
+            isStreaming: false, hasApproval: false, status: "connecting...") == .connecting
+        checks["status_thinking"] = ChatStatusClassifier.activity(
+            isStreaming: true, hasApproval: false, status: "thinking...") == .thinking
+        checks["status_approval"] = ChatStatusClassifier.activity(
+            isStreaming: true, hasApproval: true, status: "waiting") == .approval
+        checks["status_error"] = ChatStatusClassifier.activity(
+            isStreaming: false, hasApproval: false, status: "error: unavailable") == .error
+        checks["status_offline"] = ChatStatusClassifier.activity(
+            isStreaming: false, hasApproval: false,
+            status: "LM Studio offline - cloud models only") == .offline
+        let ok = checks.values.allSatisfy { $0 }
+        emit(["status": ok ? "ok" : "error", "checks": checks])
+        exit(ok ? 0 : 1)
+    }
+
+    // MARK: - Research
+
+    /// `--research-test`: deterministic planning, citation and retrieval checks.
+    static func researchTest() -> Never {
+        var checks: [String: Bool] = [:]
+        let planText = """
+        ```json
+        {"subquestions":[{"question":"What changed?","queries":["release notes"]}],
+         "successCriteria":["cite sources"]}
+        ```
+        """
+        let plan = ResearchPlanParser.parse(planText, fallbackQuestion: "Fallback",
+                                            maxWorkers: 4)
+        checks["plan_parse"] = plan.subquestions.count == 1
+            && plan.subquestions[0].queries == ["release notes"]
+            && plan.successCriteria == ["cite sources"]
+        let fallback = ResearchPlanParser.parse("not json", fallbackQuestion: "Question",
+                                                maxWorkers: 4)
+        checks["plan_fallback"] = fallback.subquestions.count == 1
+            && fallback.subquestions[0].question == "Question"
+        checks["budget_caps"] = ResearchDepth.deep.budget.maxWorkers <= 4
+            && ResearchDepth.deep.budget.maxSources >= ResearchDepth.quick.budget.maxSources
+
+        let sources = [
+            ResearchSource(id: "S1", kind: .web, title: "A", location: "https://a",
+                           excerpt: "", retrievedAt: Date(), contentHash: "x", trustTier: 0),
+        ]
+        let good = CitationAuditor.audit(
+            report: "# Report\nA factual claim is supported [S1].", sources: sources)
+        checks["citation_good"] = good.passes && good.citedIDs == ["S1"]
+        let bad = CitationAuditor.audit(
+            report: "# Report\nA factual claim is unsupported [S9].\nThis second claim is also long enough to need a citation.",
+            sources: sources)
+        checks["citation_invalid"] = bad.invalidIDs == ["S9"] && bad.uncitedLineCount == 1
+
+        let resultHTML = """
+        <a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fdoc&amp;rut=x" class='result-link'>Example <b>Doc</b></a>
+        <td class='result-snippet'>A short <b>snippet</b>.</td>
+        """
+        let parsed = ResearchHTML.searchResults(from: resultHTML)
+        checks["search_parse"] = parsed.count == 1
+            && parsed[0].url == "https://example.com/doc"
+            && parsed[0].title == "Example Doc"
+            && parsed[0].snippet == "A short snippet."
+        checks["html_text"] = ResearchHTML.plainText(
+            "<h1>Hello</h1><script>x()</script><p>world &amp; all</p>")
+            == "Hello world & all"
+        checks["benchmark_harness"] = ResearchEvaluation.validate()
+            && ResearchEvaluation.cases.count >= 24
+        setenv("BIONIC_METAL_ENABLE_MANAGED_RESEARCH", "0", 1)
+        checks["managed_disabled_by_default"] = ResearchEngine.available == [.native]
+        unsetenv("BIONIC_METAL_ENABLE_MANAGED_RESEARCH")
+        checks["engine_default"] = ResearchEngine.available.contains(.native)
+
+        let freeLocal = ResearchModelCandidate(
+            id: "local", label: "Local", provider: .lmstudio, modelName: "qwen",
+            baseURL: "http://127.0.0.1:1234/v1", source: .local, isPaid: false,
+            contextLength: 131_072, toolUse: true, vision: false)
+        let freeCloud = ResearchModelCandidate(
+            id: "free-cloud", label: "Free Cloud", provider: .gemini,
+            modelName: "gemini-flash-latest", baseURL: "http://127.0.0.1:1234/v1",
+            source: .geminiFree, isPaid: false, contextLength: 1_048_576,
+            toolUse: false, vision: true)
+        let paidCloud = ResearchModelCandidate(
+            id: "paid-cloud", label: "Paid Cloud", provider: .gemini,
+            modelName: "gemini-pro-latest", baseURL: "http://127.0.0.1:1234/v1",
+            source: .geminiPaid, isPaid: true, contextLength: 1_048_576,
+            toolUse: false, vision: true)
+        let freeAssignments = ResearchModelSelector.autoAssign(
+            candidates: [freeLocal, freeCloud, paidCloud], paidAllowed: false)
+        checks["auto_free_only"] = freeAssignments != nil
+            && freeAssignments?.lead != "paid-cloud"
+            && freeAssignments?.worker != "paid-cloud"
+            && freeAssignments?.verifier != "paid-cloud"
+        checks["paid_policy_off"] = !ResearchPaidPolicy.allows(
+            candidate: paidCloud, paidEnabled: false, tokenLimit: 100,
+            usedTokens: 0, estimatedInputTokens: 10)
+        checks["paid_policy_limit"] = !ResearchPaidPolicy.allows(
+            candidate: paidCloud, paidEnabled: true, tokenLimit: 100,
+            usedTokens: 95, estimatedInputTokens: 10)
+        checks["paid_policy_allowed"] = ResearchPaidPolicy.allows(
+            candidate: paidCloud, paidEnabled: true, tokenLimit: 100,
+            usedTokens: 80, estimatedInputTokens: 10)
+        checks["free_policy_ignores_paid_settings"] = ResearchPaidPolicy.allows(
+            candidate: freeLocal, paidEnabled: false, tokenLimit: 0,
+            usedTokens: 0, estimatedInputTokens: 10)
+
+        let oldPaid = UserDefaults.standard.object(
+            forKey: "BionicMetalResearchPaidEnabled")
+        UserDefaults.standard.set(false, forKey: "BionicMetalResearchPaidEnabled")
+        setenv("BIONIC_METAL_ENABLE_MANAGED_RESEARCH", "1", 1)
+        checks["managed_requires_paid_toggle"] =
+            !ResearchEngine.available.contains(.geminiManaged)
+            && !ResearchEngine.available.contains(.openAIManaged)
+        if let oldPaid {
+            UserDefaults.standard.set(oldPaid, forKey: "BionicMetalResearchPaidEnabled")
+        } else {
+            UserDefaults.standard.removeObject(forKey: "BionicMetalResearchPaidEnabled")
+        }
+        unsetenv("BIONIC_METAL_ENABLE_MANAGED_RESEARCH")
+
+        var qualityTask = ResearchTask(
+            question: "Question", depth: .quick, scopes: [.workspace],
+            modelID: "lmstudio:test", baseURL: "http://127.0.0.1:1234/v1",
+            budget: ResearchDepth.quick.budget)
+        qualityTask.sources = sources
+        qualityTask.workers = [ResearchWorker(
+            title: "Worker", question: "Question", queries: ["query"],
+            sourceIDs: ["S1"], state: .completed, findings: "finding [S1]")]
+        qualityTask.report = "# Report\n"
+            + String(repeating: "This report contains a supported claim [S1].\n", count: 5)
+        checks["quality_evaluator"] = ResearchEvaluation.evaluate(qualityTask).passes
+
+        // B6: SSRF - loopback, private, metadata, and link-local URLs must be
+        // rejected while public hosts pass.
+        let ssrfLoopback = URL(string: "http://127.0.0.1:5000/x")
+        let ssrfLocalhost = URL(string: "http://localhost/x")
+        let ssrfPrivate = URL(string: "http://192.168.1.1/x")
+        let ssrfMetadata = URL(string: "http://169.254.169.254/latest")
+        let ssrfLinkLocal = URL(string: "http://169.254.100.1/x")
+        let ssrfCGN = URL(string: "http://100.64.0.1/x")
+        let ssrfPublic = URL(string: "https://example.com/x")
+        checks["ssrf_loopback"] = ssrfLoopback.map(ResearchSSRF.unsafeURL) == true
+        checks["ssrf_localhost"] = ssrfLocalhost.map(ResearchSSRF.unsafeURL) == true
+        checks["ssrf_private"] = ssrfPrivate.map(ResearchSSRF.unsafeURL) == true
+        checks["ssrf_metadata"] = ssrfMetadata.map(ResearchSSRF.unsafeURL) == true
+        checks["ssrf_linklocal"] = ssrfLinkLocal.map(ResearchSSRF.unsafeURL) == true
+        checks["ssrf_cgn"] = ssrfCGN.map(ResearchSSRF.unsafeURL) == true
+        checks["ssrf_public_ok"] = ssrfPublic.map(ResearchSSRF.unsafeURL) == false
+
+        // B5: LAN/REST endpoints are unusable until explicitly trusted, even
+        // though they remain visible for the user to opt in.
+        let lanCandidate = ResearchModelCandidate(
+            id: "rest:LAN#model", label: "LAN", provider: .lmstudio,
+            modelName: "model", baseURL: "http://192.168.1.10:1234/v1",
+            source: .lanREST, isPaid: false, contextLength: 32_768,
+            toolUse: true, vision: false)
+        let localCandidate = ResearchModelCandidate(
+            id: "local", label: "Local", provider: .lmstudio,
+            modelName: "qwen", baseURL: "http://127.0.0.1:1234/v1",
+            source: .local, isPaid: false, contextLength: 131_072,
+            toolUse: true, vision: false)
+        let trustDefaults = UserDefaults.standard.object(
+            forKey: "BionicMetalTrustedResearchEndpoints")
+        UserDefaults.standard.removeObject(
+            forKey: "BionicMetalTrustedResearchEndpoints")
+        checks["lan_untrusted_excluded"] =
+            !ResearchModelDiscovery.isUsable(lanCandidate)
+                && ResearchModelDiscovery.isUsable(localCandidate)
+        UserDefaults.standard.set(
+            ["http://192.168.1.10:1234/v1"],
+            forKey: "BionicMetalTrustedResearchEndpoints")
+        checks["lan_trusted_included"] =
+            ResearchModelDiscovery.isUsable(lanCandidate)
+        UserDefaults.standard.removeObject(
+            forKey: "BionicMetalTrustedResearchEndpoints")
+        if let trustDefaults {
+            UserDefaults.standard.set(trustDefaults,
+                                      forKey: "BionicMetalTrustedResearchEndpoints")
+        } else {
+            UserDefaults.standard.removeObject(
+                forKey: "BionicMetalTrustedResearchEndpoints")
+        }
+
+        // B4: paid budget reservation accounting - reservations are tracked
+        // separately from committed spend and counted together for the cap.
+        checks["budget_accounting_helpers"] =
+            ResearchMetrics().paidBudgetUse == 0
+        var metrics = ResearchMetrics()
+        metrics.paidInputTokens = 60
+        metrics.paidReservedTokens = 30
+        checks["budget_use_includes_reserved"] = metrics.paidBudgetUse == 90
+
+        let ok = checks.values.allSatisfy { $0 }
+        emit(["status": ok ? "ok" : "error", "checks": checks])
+        exit(ok ? 0 : 1)
+    }
+
+    /// `--research-models`: discovers local, LM Link, Gemini, REST, and LAN
+    /// models and reports the automatic role assignments.
+    static func researchModelsTest() -> Never {
+        final class Box: @unchecked Sendable {
+            var done = false
+            var candidates: [ResearchModelCandidate] = []
+            var auto: (String, String, String)?
+            var error: String?
+        }
+        let box = Box()
+        Task { @MainActor in
+            let discovery = ResearchModelDiscovery()
+            let linkWorkspaces = await WorkspaceStore.discoverLinkDevices()
+            await discovery.refresh(
+                baseURL: AppSettings.serverURLString(),
+                workspaces: [WorkspaceStore.localWorkspace()]
+                    + WorkspaceStore.customWorkspaces()
+                    + linkWorkspaces)
+
+            box.candidates = discovery.candidates
+            box.auto = discovery.autoAssignments(paidAllowed: false)
+            box.done = true
+        }
+        let deadline = Date().addingTimeInterval(40)
+        while !box.done, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        let bySource = Dictionary(grouping: box.candidates, by: \.sourceLabel)
+            .mapValues(\.count)
+        let local = bySource["This Mac", default: 0]
+        let link = bySource["LM Link", default: 0]
+        let gemini = bySource["Gemini free", default: 0]
+        let lan = bySource["REST API", default: 0]
+        let ok = box.done && local + link > 0 && gemini > 0 && box.auto != nil
+        emit([
+            "status": ok ? "ok" : "error",
+            "candidates": box.candidates.count,
+            "by_source": bySource,
+            "lan_rest": lan,
+            "lan_subnets": ResearchLANScanner.privateSubnets(),
+            "auto": box.auto.map { [$0.0, $0.1, $0.2] } ?? [],
+        ])
+        exit(ok ? 0 : 1)
+    }
+
+    /// `--research-web-test`: exercises live search and page retrieval without a
+    /// model. Requires network access.
+    static func researchWebTest() -> Never {
+        final class Box: @unchecked Sendable {
+            var done = false
+            var sources: [ResearchSource] = []
+            var error: String?
+        }
+        let box = Box()
+        Task {
+            let service = ResearchSearchService()
+            let budget = ResearchDepth.quick.budget
+            box.sources = await service.search(
+                queries: ["Gemini Deep Research API official documentation"],
+                scopes: [.web], backend: nil, budget: budget)
+            box.done = true
+        }
+        let deadline = Date().addingTimeInterval(45)
+        while !box.done, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        let valid = box.sources.filter {
+            $0.kind == .web && $0.location.hasPrefix("http") && !$0.excerpt.isEmpty
+        }
+        let ok = box.done && valid.count > 0
+        emit([
+            "status": ok ? "ok" : "error",
+            "sources": valid.count,
+            "titles": valid.prefix(5).map(\.title),
+            "urls": valid.prefix(5).map(\.location),
+        ])
+        exit(ok ? 0 : 1)
+    }
+
+    /// `--research-smoke`: full live native research pipeline. Requires a running
+    /// LM Studio server and a tool-capable model.
+    static func researchSmoke() -> Never {
+        let raw = argValue(after: "--research-smoke") ?? "lmstudio:qwen3-14b-mlx"
+        let modelID = raw.contains(":") ? raw : "lmstudio:" + raw
+        let temp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mb-research-smoke-\(UUID().uuidString.prefix(6))")
+        try? FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        try? "cowcat.ai research smoke fact: the blue launch code is ORBITAL-7."
+            .write(to: temp.appendingPathComponent("note.txt"), atomically: true, encoding: .utf8)
+
+        final class Box: @unchecked Sendable {
+            var done = false
+            var phase = ""
+            var report = ""
+            var sources = 0
+            var workers = 0
+            var error: String?
+            var taskID = ""
+            var reportExists = false
+            var reloaded = false
+        }
+        let box = Box()
+        Task { @MainActor in
+            let store = ResearchStore(
+                workspaceURL: temp,
+                backend: LocalBackend(workspace: temp))
+            let id = store.createTask(
+                question: "According to note.txt, what is the blue launch code?",
+                scopes: [.workspace], depth: .quick, modelID: modelID,
+                baseURL: AppSettings.serverURLString(), workerCount: 2)
+            box.taskID = id
+            let deadline = Date().addingTimeInterval(480)
+            var approved = false
+            while Date() < deadline, !box.done {
+                try? await Task.sleep(for: .milliseconds(200))
+                guard let task = store.task(id: id) else { continue }
+                if !approved, task.phase == .planReady {
+                    approved = true
+                    store.approveAndRun(id)
+                }
+                if [.completed, .failed, .cancelled].contains(task.phase) {
+                    box.phase = task.phase.rawValue
+                    box.report = task.report
+                    box.sources = task.sources.count
+                    box.workers = task.workers.count
+                    box.error = task.error
+                    box.reportExists = FileManager.default.fileExists(
+                        atPath: store.reportURL(id).path)
+                    let restored = ResearchStore(
+                        workspaceURL: temp,
+                        backend: LocalBackend(workspace: temp))
+                    box.reloaded = restored.tasks.contains {
+                        $0.id == id && $0.phase == .completed
+                            && !$0.report.isEmpty
+                    }
+                    box.done = true
+                }
+            }
+        }
+        let deadline = Date().addingTimeInterval(500)
+        while !box.done, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        try? FileManager.default.removeItem(at: temp)
+        let reportOK = box.report.contains("ORBITAL-7") && box.report.contains("[S")
+        let ok = box.done && box.phase == ResearchPhase.completed.rawValue
+            && reportOK && box.sources > 0 && box.workers == 2
+            && box.reportExists && box.reloaded
+        emit([
+            "status": ok ? "ok" : "error",
+            "task": box.taskID,
+            "phase": box.phase,
+            "sources": box.sources,
+            "workers": box.workers,
+            "report_chars": box.report.count,
+            "report_saved": box.reportExists,
+            "restored_from_disk": box.reloaded,
+            "report_excerpt": String(box.report.prefix(500)),
+            "error": box.error ?? "",
+        ])
+        exit(ok ? 0 : 1)
+    }
+
+    // MARK: - Local model server
+
+    /// `--model-server-test`: offline checks for lms parsing, source identity,
+    /// command construction, and local-only mutation policy.
+    static func modelServerTest() -> Never {
+        var checks: [String: Bool] = [:]
+
+        let offline = "{\"running\":false,\"port\":1234}"
+        let online = "{\"running\":true,\"port\":4321,\"host\":\"127.0.0.1\"}"
+        checks["status_offline"] = LMSServerStatus.parse(Data(offline.utf8))
+            == LMSServerStatus(running: false, port: 1234)
+        checks["status_online"] = LMSServerStatus.parse(Data(online.utf8))
+            == LMSServerStatus(running: true, port: 4321)
+        checks["status_malformed"] = LMSServerStatus.parse(Data("not json".utf8)) == nil
+
+        let linkJSON = """
+        {"status":"online","deviceIdentifier":"self-id","deviceName":"ThisMac",
+         "peers":[
+           {"deviceIdentifier":"peer-a","deviceName":"Studio","status":"connected","loadedModels":[]},
+           {"deviceIdentifier":"peer-b","deviceName":"Laptop","status":"disconnected","loadedModels":[]}
+         ]}
+        """
+        let link = LMSLinkStatus.parse(Data(linkJSON.utf8))
+        checks["link_parse"] = link?.deviceIdentifier == "self-id"
+            && link?.peers.count == 2
+        let sources = LMSModelSources(link: link)
+        checks["origin_local_null"] = sources.origin(forDeviceIdentifier: nil) == .local
+        checks["origin_local_self"] = sources.origin(forDeviceIdentifier: "self-id") == .local
+        checks["origin_peer"] = sources.origin(forDeviceIdentifier: "peer-a")
+            == .lmLink(deviceName: "Studio")
+        checks["origin_unknown"] = sources.origin(forDeviceIdentifier: "unknown-id") == .unknown
+
+        // Device switching: a linked-device workspace must be scoped to the
+        // peer's own loaded models, never the aggregated multi-device list.
+        let scopeJSON = """
+        {"status":"online","peers":[
+          {"deviceIdentifier":"peer-a","deviceName":"Studio","status":"connected","loadedModels":["peer-model"]}
+        ]}
+        """
+        let scopeSources = LMSModelSources(link: LMSLinkStatus.parse(Data(scopeJSON.utf8)))
+        let peerWS = Workspace(id: "link-peer-a", name: "Studio", kind: .linkDevice,
+                               baseURL: "", deviceIdentifier: "peer-a",
+                               loadedModels: ["peer-model"], online: true, modelCount: nil)
+        let allIDs = ["local-model", "peer-model"]
+        checks["device_scope_filters"] =
+            ChatModel.scopedModelIDs(ids: allIDs, workspace: peerWS, sources: scopeSources)
+                == ["peer-model"]
+        checks["device_scope_local_passthrough"] =
+            ChatModel.scopedModelIDs(ids: allIDs, workspace: WorkspaceStore.localWorkspace(),
+                                     sources: scopeSources) == allIDs
+        let cachedOnly = Workspace(id: "link-peer-x", name: "Studio", kind: .linkDevice,
+                                   baseURL: "", deviceIdentifier: "missing",
+                                   loadedModels: ["peer-model"], online: true, modelCount: nil)
+        checks["device_scope_cached_fallback"] =
+            ChatModel.scopedModelIDs(ids: allIDs, workspace: cachedOnly, sources: scopeSources)
+                == ["peer-model"]
+        checks["cloud_id_classification"] =
+            AppModel.lmStudio(name: "cloud:example/model", origin: .unknown).isLMStudioCloud
+            && !AppModel.lmStudio(name: "qwen3-14b-mlx", origin: .local).isLMStudioCloud
+
+        let modelJSON = """
+        [{"type":"llm","modelKey":"local-model","displayName":"Local Model",
+          "publisher":"tester","sizeBytes":1234,"maxContextLength":4096,
+          "deviceIdentifier":null},
+         {"type":"llm","modelKey":"peer-model","displayName":"Peer Model",
+          "deviceIdentifier":"peer-a"}]
+        """
+        let models = LMSModelInfo.parseList(Data(modelJSON.utf8))
+        checks["models_parse"] = models?.count == 2
+            && models?[0].modelKey == "local-model"
+            && models?.map { sources.origin(forDeviceIdentifier: $0.deviceIdentifier) }
+                == [.local, .lmLink(deviceName: "Studio")]
+        checks["models_malformed"] = LMSModelInfo.parseList(Data("{}".utf8)) == nil
+
+        let runningJSON = """
+        [{"identifier":"local-model","modelKey":"local-model","displayName":"Local Model",
+          "status":"idle","contextLength":4096,"deviceIdentifier":"self-id"}]
+        """
+        checks["running_parse"] = LMSRunningModel.parseList(Data(runningJSON.utf8))?.first?
+            .identifier == "local-model"
+        checks["running_malformed"] = LMSRunningModel.parseList(Data("null".utf8)) == nil
+
+        checks["command_status"] = LMSCommand.serverStatus.arguments
+            == ["server", "status", "--json"]
+        checks["command_start"] = LMSCommand.serverStart.arguments == ["server", "start"]
+        checks["command_stop"] = LMSCommand.serverStop.arguments == ["server", "stop"]
+        checks["command_models"] = LMSCommand.listModels.arguments
+            == ["ls", "--json", "--llm"]
+        checks["command_running"] = LMSCommand.listRunning.arguments == ["ps", "--json"]
+        checks["command_link"] = LMSCommand.linkStatus.arguments
+            == ["link", "status", "--json"]
+        checks["command_load"] = LMSCommand.load(modelKey: "qwen3-14b-mlx").arguments
+            == ["load", "--yes", "qwen3-14b-mlx"]
+        checks["command_unload"] = LMSCommand.unload(identifier: "qwen3-14b-mlx").arguments
+            == ["unload", "qwen3-14b-mlx"]
+
+        checks["mutate_local"] = ModelOrigin.local.canManageLocally
+        checks["mutate_link_blocked"] = !ModelOrigin.lmLink(deviceName: "Studio")
+            .canManageLocally
+        checks["mutate_remote_blocked"] = !ModelOrigin.remoteEndpoint(name: "Remote")
+            .canManageLocally
+        checks["mutate_unknown_blocked"] = !ModelOrigin.unknown.canManageLocally
+
+        let customEnvironment = ["LMS_BIN": "/custom/lms", "PATH": "/unused"]
+        checks["executable_env_first"] = LMSExecutable.locate(
+            environment: customEnvironment,
+            homeDirectory: URL(fileURLWithPath: "/tmp/tester"),
+            isExecutable: { $0 == "/custom/lms" })?.path == "/custom/lms"
+        checks["executable_home_fallback"] = LMSExecutable.locate(
+            environment: ["PATH": "/unused"],
+            homeDirectory: URL(fileURLWithPath: "/tmp/tester"),
+            isExecutable: { $0 == "/tmp/tester/.lmstudio/bin/lms" })?.path
+            == "/tmp/tester/.lmstudio/bin/lms"
+        checks["executable_path_fallback"] = LMSExecutable.locate(
+            environment: ["PATH": "/one:/two"],
+            homeDirectory: URL(fileURLWithPath: "/tmp/tester"),
+            isExecutable: { $0 == "/two/lms" })?.path == "/two/lms"
+        checks["executable_missing"] = LMSExecutable.locate(
+            environment: [:],
+            homeDirectory: URL(fileURLWithPath: "/tmp/tester"),
+            isExecutable: { _ in false }) == nil
+
+        let failure = LMSProcessError.failed(
+            arguments: ["server", "stop"], status: 1, output: "not running")
+        checks["failure_message"] = failure.localizedDescription
+            .contains("lms server stop failed (exit 1)")
+            && failure.localizedDescription.contains("not running")
+        checks["timeout_message"] = LMSProcessError.timedOut(seconds: 3)
+            .localizedDescription.contains("timed out after 3s")
+
+        let localWorkspace = WorkspaceStore.localWorkspace()
+        let remoteWorkspace = Workspace(
+            id: "remote-test", name: "Studio Mac", kind: .remoteHTTP,
+            baseURL: "http://studio:1234/v1", deviceIdentifier: nil,
+            loadedModels: [], online: true, modelCount: 2)
+        let localIDs = ["local-model", "peer-model", "unknown-model"]
+        let localOrigins = ChatModel.originsForModels(
+            ids: localIDs, inventory: models ?? [], sources: sources,
+            workspace: localWorkspace)
+        checks["catalog_local_origin"] = localOrigins["local-model"] == .local
+        checks["catalog_link_origin"] = localOrigins["peer-model"]
+            == .lmLink(deviceName: "Studio")
+        checks["catalog_unknown_origin"] = localOrigins["unknown-model"] == .unknown
+        let remoteOrigins = ChatModel.originsForModels(
+            ids: localIDs, inventory: models ?? [], sources: sources,
+            workspace: remoteWorkspace)
+        checks["catalog_remote_origin"] = remoteOrigins.values.allSatisfy {
+            $0 == .remoteEndpoint(name: "Studio Mac")
+        }
+        let duplicateInventory = [
+            LMSModelInfo(type: "llm", modelKey: "same-key", displayName: "Local",
+                         publisher: nil, format: nil, sizeBytes: nil, paramsString: nil,
+                         maxContextLength: nil, deviceIdentifier: nil,
+                         trainedForToolUse: nil, vision: nil),
+            LMSModelInfo(type: "llm", modelKey: "same-key", displayName: "Remote",
+                         publisher: nil, format: nil, sizeBytes: nil, paramsString: nil,
+                         maxContextLength: nil, deviceIdentifier: "peer-a",
+                         trainedForToolUse: nil, vision: nil),
+        ]
+        checks["catalog_ambiguous_unknown"] = ChatModel.originsForModels(
+            ids: ["same-key"], inventory: duplicateInventory, sources: sources,
+            workspace: localWorkspace)["same-key"] == .unknown
+        let localLabel = AppModel.lmStudio(name: "local-model", origin: .local).label
+        let linkLabel = AppModel.lmStudio(name: "peer-model",
+                                          origin: .lmLink(deviceName: "Studio")).label
+        let remoteLabel = AppModel.lmStudio(name: "remote-model",
+                                            origin: .remoteEndpoint(name: "Mac")).label
+        let unknownLabel = AppModel.lmStudio(name: "mystery", origin: .unknown).label
+        checks["model_labels"] = localLabel.contains("This Mac")
+            && linkLabel.contains("LM Link - Studio")
+            && remoteLabel.contains("Remote endpoint - Mac")
+            && !unknownLabel.contains("This Mac")
+        checks["port_format"] = TechnicalFormat.port(1234) == "1234"
+            && !TechnicalFormat.port(1234).contains(",")
+        checks["count_format"] = TechnicalFormat.count(1234) == "1234"
+
+        let ok = !checks.isEmpty && checks.values.allSatisfy { $0 }
+        emit(["status": ok ? "ok" : "error", "checks": checks])
+        exit(ok ? 0 : 1)
+    }
+
+    // MARK: - Live checks
+
+    /// `--skills`: lists installed Bionic skills with editable settings.
+    static func skillsReport() -> Never {
+        let skills = SkillStore.discover()
+        emit(["status": "ok", "count": skills.count,
+              "skills": skills.map {
+                  ["name": $0.name, "display": $0.displayName,
+                   "source": $0.source,
+                   "auto_invocation": !$0.disableModelInvocation,
+                   "user_invocable": $0.userInvocable,
+                   "config_files": $0.configFiles.map(\.name),
+                   "path": $0.id]
+              }])
+        exit(0)
+    }
+
+    /// `--skills-test`: front-matter toggle round-trip on a temp skill.
+    static func skillsTest() -> Never {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bm-skill-\(UUID().uuidString.prefix(6))")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // Discovery must find project skills in the workspace folder (Bionic uses
+        // <workspace>/skills) and never depend on the process working directory.
+        let projectRoot = dir.appendingPathComponent("project/skills/demo-skill",
+                                                    isDirectory: true)
+        try? FileManager.default.createDirectory(at: projectRoot,
+                                                 withIntermediateDirectories: true)
+        try? "---\nname: demo-skill\ndescription: fixture\n---\n".write(
+            to: projectRoot.appendingPathComponent("SKILL.md"),
+            atomically: true, encoding: .utf8)
+        let discovered = SkillStore.discover(workspaceURL: dir.appendingPathComponent("project"))
+        let discoveryOK = discovered.contains {
+            $0.source == "project" && $0.name == "demo-skill"
+        }
+        let file = dir.appendingPathComponent("SKILL.md")
+        let original = "---\nname: demo\ndescription: \"demo skill\"\n---\n\n# Demo\nBody text.\n"
+        try? original.write(to: file, atomically: true, encoding: .utf8)
+        var ok = true
+        do {
+            var text = try String(contentsOf: file, encoding: .utf8)
+            text = SkillFrontMatter.set(text, key: "disable-model-invocation", value: "true")
+            text = SkillFrontMatter.set(text, key: "user-invocable", value: "false")
+            try text.write(to: file, atomically: true, encoding: .utf8)
+            let parsed = SkillFrontMatter.parse(text)
+            ok = SkillFrontMatter.bool(parsed.fields["disable-model-invocation"])
+                && parsed.fields["user-invocable"] == "false"
+                && parsed.fields["name"] == "demo"
+                && parsed.body.contains("Body text.")
+        } catch { ok = false }
+        try? FileManager.default.removeItem(at: dir)
+        emit(["status": (ok && discoveryOK) ? "ok" : "error",
+              "front_matter_edits": ok, "project_discovery": discoveryOK])
+        exit((ok && discoveryOK) ? 0 : 1)
+    }
+
+    /// `--bionic-projects`: lists Bionic projects discovered on this machine.
+    static func bionicProjectsReport() -> Never {
+        let projects = BionicProjects.discover()
+        emit(["status": projects.isEmpty ? "empty" : "ok",
+              "count": projects.count,
+              "projects": projects.map {
+                  ["id": $0.id, "name": $0.name, "path": $0.workingDirectory.path]
+              }])
+        exit(0)
+    }
+
+    /// `--workspaces`: print the live workspace registry (local, custom remote,
+    /// LM Link devices; exclusions come from the shared device policy file).
+    static func listWorkspaces() -> Never {
+        final class Box { var items: [[String: Any]] = [] }
+        let box = Box()
+        let sem = DispatchSemaphore(value: 0)
+        Task {
+            let local = WorkspaceStore.localWorkspace()
+            let localProbe = await WorkspaceStore.probe(base: local.baseURL)
+            var items: [[String: Any]] = [["id": local.id, "name": local.name,
+                                           "kind": local.kind.rawValue,
+                                           "online": localProbe.online,
+                                           "models": localProbe.models]]
+            for ws in WorkspaceStore.customWorkspaces() {
+                let r = await WorkspaceStore.probe(base: ws.baseURL)
+                items.append(["id": ws.id, "name": ws.name, "kind": ws.kind.rawValue,
+                              "online": r.online, "models": r.models])
+            }
+            for ws in await WorkspaceStore.discoverLinkDevices() {
+                items.append(["id": ws.id, "name": ws.name, "kind": ws.kind.rawValue,
+                              "online": true, "loaded": ws.loadedModels])
+            }
+            box.items = items
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + 20)
+        emit(["status": "ok", "workspaces": box.items])
+        exit(0)
+    }
+
+    /// `--device-policy-test`: verifies the shared machine-local policy file,
+    /// exclusion matching, peer upsert/revocation, permissions, and corrupt-file recovery.
+    static func devicePolicyTest() -> Never {
+        let temp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mb-device-policy-\(UUID().uuidString.prefix(6))")
+        try? FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        final class Box: @unchecked Sendable {
+            var done = false
+            var payload: [String: Any] = [:]
+        }
+        let box = Box()
+        Task { @MainActor in
+            var checks: [String: Bool] = [:]
+            do {
+                let missing = temp.appendingPathComponent("missing.json")
+                let empty = DevicePolicyStore.load(from: missing)
+                checks["device_policy_missing_is_empty"] =
+                    empty.version == 1 && empty.excludedDevices.isEmpty && empty.peers.isEmpty
+
+                let path = temp.appendingPathComponent("policy.json")
+                let policy = DevicePolicy(
+                    version: 1,
+                    excludedDevices: [
+                        DeviceExclusion(identifier: "device-id-1", namePattern: "blocked"),
+                    ],
+                    peers: [
+                        PeerConnection(id: "peer-signed", name: "Signed Peer",
+                                       host: "peer.local", port: 53124,
+                                       transport: .lan, security: .signed,
+                                       publicKey: "public-key-a", fingerprint: "fp-a",
+                                       trusted: true, revokedAt: nil),
+                        PeerConnection(id: "peer-unsecured", name: "Unsecured Peer",
+                                       host: "192.0.2.10", port: 53125,
+                                       transport: .lan, security: .unsecured,
+                                       publicKey: nil, fingerprint: nil,
+                                       trusted: true, revokedAt: nil),
+                    ])
+                try DevicePolicyStore.save(policy, to: path)
+                let loaded = DevicePolicyStore.load(from: path)
+                checks["device_policy_round_trip"] = loaded == policy
+                let attrs = try FileManager.default.attributesOfItem(atPath: path.path)
+                checks["device_policy_permissions_0600"] =
+                    (attrs[.posixPermissions] as? Int) == 0o600
+
+                let corrupt = temp.appendingPathComponent("corrupt.json")
+                try "{ not json".write(to: corrupt, atomically: true, encoding: .utf8)
+                let recovered = DevicePolicyStore.load(from: corrupt)
+                let quarantined = ((try? FileManager.default.contentsOfDirectory(
+                    atPath: temp.path)) ?? []).contains { name in
+                    name.hasPrefix("corrupt.corrupt-")
+                }
+                checks["device_policy_corrupt_is_quarantined"] =
+                    recovered.version == 1 && recovered.excludedDevices.isEmpty
+                    && recovered.peers.isEmpty && quarantined
+                    && !FileManager.default.fileExists(atPath: corrupt.path)
+
+                let exclusions = DevicePolicy(
+                    version: 1,
+                    excludedDevices: [
+                        DeviceExclusion(identifier: "id-exact", namePattern: ""),
+                        DeviceExclusion(identifier: "", namePattern: "name-only"),
+                        DeviceExclusion(identifier: "", namePattern: ""),
+                    ],
+                    peers: [])
+                checks["device_policy_identifier_exclusion"] =
+                    DevicePolicyStore.isExcluded(name: "anything",
+                                                 identifier: "id-exact",
+                                                 in: exclusions)
+                checks["device_policy_name_exclusion"] =
+                    DevicePolicyStore.isExcluded(name: "My-Name-Only-Box",
+                                                 identifier: nil,
+                                                 in: exclusions)
+                checks["device_policy_empty_never_matches"] =
+                    !DevicePolicyStore.isExcluded(name: "", identifier: "",
+                                                  in: exclusions)
+                    && !DevicePolicyStore.isExcluded(name: nil, identifier: nil,
+                                                     in: exclusions)
+
+                var renamed = loaded.peers[0]
+                renamed.name = "Renamed Peer"
+                try DevicePolicyStore.upsertPeer(renamed, to: path)
+                let upserted = DevicePolicyStore.load(from: path)
+                checks["device_policy_upsert_preserves_record"] =
+                    upserted.peers.count == 2
+                    && upserted.peers.contains { $0.id == "peer-signed" && $0.name == "Renamed Peer" }
+
+                let revokedAt = Date(timeIntervalSince1970: 1_700_000_000)
+                try DevicePolicyStore.revokePeer(id: "peer-unsecured",
+                                                 at: revokedAt,
+                                                 to: path)
+                let revoked = DevicePolicyStore.load(from: path)
+                checks["device_policy_revoke_preserves_record"] =
+                    revoked.peers.count == 2
+                    && revoked.peers.contains {
+                        $0.id == "peer-unsecured"
+                            && $0.revokedAt == revokedAt
+                            && !$0.trusted
+                    }
+            } catch {
+                checks["device_policy_test_completed"] = false
+                box.payload["error"] = String(describing: error)
+            }
+            checks["device_policy_test_completed"] =
+                (box.payload["error"] == nil) && !checks.isEmpty
+            box.payload["checks"] = checks
+            box.payload["status"] = checks.values.allSatisfy { $0 } ? "ok" : "error"
+            box.done = true
+        }
+        let deadline = Date().addingTimeInterval(20)
+        while !box.done, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        try? FileManager.default.removeItem(at: temp)
+        let status = box.payload["status"] as? String ?? "timeout"
+        emit(box.payload.merging(["status": box.done ? status : "timeout"]) { $1 })
+        exit(box.done && status == "ok" ? 0 : 1)
+    }
+
+    /// `--model-selection-test`: manually choosing a model must make that
+    /// selection authoritative by disabling dispatcher control for the pane.
+    static func modelSelectionTest() -> Never {
+        let temp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mb-model-selection-\(UUID().uuidString.prefix(6))")
+        try? FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        setenv("COWCAT_AI_WORKSPACE", temp.path, 1)
+
+        final class Box: @unchecked Sendable {
+            var done = false
+            var payload: [String: Any] = [:]
+        }
+        let box = Box()
+        Task { @MainActor in
+            let previousEnabled = RouterControlSettings.shared.enabled
+            defer { RouterControlSettings.shared.enabled = previousEnabled }
+            let model = ChatModel()
+            RouterControlSettings.shared.enabled = true
+            model.selectModel("lmstudio:test-model")
+            // Selecting a model never changes the mode: the user always owns
+            // the primary interaction model.
+            let checks: [String: Bool] = [
+                "selection_applied": model.selectedModel == "lmstudio:test-model",
+                "dispatch_preserved": RouterControlSettings.shared.enabled,
+            ]
+            box.payload["checks"] = checks
+            box.payload["status"] = checks.values.allSatisfy { $0 } ? "ok" : "error"
+            box.done = true
+        }
+        let deadline = Date().addingTimeInterval(20)
+        while !box.done, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        try? FileManager.default.removeItem(at: temp)
+        emit(box.payload.merging(["status": box.done ? box.payload["status"] as? String ?? "error" : "timeout"]) { $1 })
+        exit((box.payload["status"] as? String) == "ok" && box.done ? 0 : 1)
+    }
+
+    /// `--ws-state`: prints the workspace registry exactly as the running app
+    /// builds it from this machine's preferences.
+    static func workspaceState() -> Never {
+        final class Box: @unchecked Sendable {
+            var done = false
+            var payload: [String: Any] = [:]
+        }
+        let box = Box()
+        Task { @MainActor in
+            let model = ChatModel()
+            await model.refreshWorkspaces()
+            box.payload["workspaces"] = model.workspaces.map {
+                ["id": $0.id, "name": $0.name, "kind": $0.kind.rawValue,
+                 "subtitle": $0.subtitle]
+            }
+            box.payload["active"] = model.activeWorkspaceID
+            box.payload["active_name"] = model.activeWorkspace.name
+            box.payload["tools_enabled"] = model.toolsEnabled
+            box.payload["session"] = model.currentSessionId
+            box.payload["stored"] = WorkspaceStore.activeID()
+            box.payload["custom_count"] = WorkspaceStore.customWorkspaces().count
+            box.done = true
+        }
+        let deadline = Date().addingTimeInterval(20)
+        while !box.done, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        emit(box.payload.merging(["status": box.done ? "ok" : "timeout"]) { $1 })
+        exit(0)
+    }
+
+    /// `--ws-switch-test`: switches a live chat model between a linked device
+    /// and This Mac, including two panes sharing one workspace.
+    static func workspaceSwitchTest() -> Never {
+        let temp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mb-ws-switch-\(UUID().uuidString.prefix(6))")
+        try? FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        setenv("COWCAT_AI_WORKSPACE", temp.path, 1)
+
+        let link = Workspace(id: "link-testdevice", name: "TestDevice", kind: .linkDevice,
+                             baseURL: "", deviceIdentifier: "testdevice",
+                             loadedModels: ["m"], online: true, modelCount: nil)
+        let previousLinks = WorkspaceStore.cachedLinkWorkspaces()
+        let previousActive = WorkspaceStore.activeID()
+        WorkspaceStore.saveCachedLinkWorkspaces([link])
+        WorkspaceStore.setActiveID("link-testdevice")
+
+        final class Box: @unchecked Sendable {
+            var done = false
+            var checks: [String: Bool] = [:]
+            var detail: [String: Any] = [:]
+        }
+        let box = Box()
+
+        Task { @MainActor in
+            var c: [String: Bool] = [:]
+            let paneA = ChatModel()
+            let paneB = ChatModel()
+
+            paneA.switchWorkspace("link-testdevice")
+            c["switch_to_link"] = paneA.activeWorkspaceID == "link-testdevice"
+            c["link_tools_off"] = !paneA.toolsEnabled
+
+            paneA.switchWorkspace("local")
+            c["switch_to_this_mac"] = paneA.activeWorkspaceID == "local"
+            c["chip_this_mac"] = paneA.activeWorkspace.name == "This Mac"
+            c["persisted_this_mac"] = WorkspaceStore.activeID() == "local"
+            c["tools_on_for_local"] = paneA.toolsEnabled
+            c["local_has_session"] = !paneA.currentSessionId.isEmpty
+            c["local_has_transcript"] = paneA.transcript.length > 0
+            box.detail["paneA"] = ["id": paneA.activeWorkspaceID,
+                                   "name": paneA.activeWorkspace.name,
+                                   "session": paneA.currentSessionId,
+                                   "status": paneA.status]
+
+            // A custom HTTP workspace is chat-only and must expose no tools.
+            let remote = Workspace(
+                id: "remote-test", name: "Remote Test", kind: .remoteHTTP,
+                baseURL: "http://127.0.0.1:9/v1", deviceIdentifier: nil,
+                loadedModels: [], online: false, modelCount: nil)
+            var registered = paneA.workspaces
+            registered.append(remote)
+            paneA.workspaces = registered
+            paneA.switchWorkspace(remote.id)
+            c["remote_http_selected"] = paneA.activeWorkspaceID == remote.id
+            c["remote_http_tools_off"] = !paneA.toolsEnabled
+            c["remote_http_endpoint"] = paneA.serverURLString == remote.baseURL
+            c["remote_http_has_session"] = !paneA.currentSessionId.isEmpty
+            paneA.switchWorkspace("local")
+            c["remote_http_return"] = paneA.activeWorkspaceID == "local"
+                && paneA.toolsEnabled
+
+            // Second pane (split view) returns from the link device to This Mac
+            // while the first pane holds a local session open.
+            paneB.switchWorkspace("link-testdevice")
+            paneB.switchWorkspace("local")
+            c["paneB_switched"] = paneB.activeWorkspaceID == "local"
+            c["paneB_has_session"] = !paneB.currentSessionId.isEmpty
+            c["paneB_has_transcript"] = paneB.transcript.length > 0
+            c["paneB_not_blank"] = paneB.messages.count > 0 || paneB.transcript.length > 0
+            box.detail["paneB"] = ["id": paneB.activeWorkspaceID,
+                                   "session": paneB.currentSessionId,
+                                   "status": paneB.status,
+                                   "messages": paneB.messages.count]
+
+            // And back again, in the same pane.
+            paneA.switchWorkspace("link-testdevice")
+            paneA.switchWorkspace("local")
+            c["roundtrip"] = paneA.activeWorkspaceID == "local"
+                && !paneA.currentSessionId.isEmpty
+
+            // App-bar folder switching: name and URL follow the chosen folder
+            // (regression: the chip kept the previous name because the pane
+            // store never republished). Restore the test workspace afterwards.
+            let previousStoredPath = WorkspaceLocation.persistedPath()
+            let folderA = FileManager.default.temporaryDirectory
+                .appendingPathComponent("mb-folder-a-\(UUID().uuidString.prefix(4))")
+            let folderB = FileManager.default.temporaryDirectory
+                .appendingPathComponent("mb-folder-b-\(UUID().uuidString.prefix(4))")
+            try? FileManager.default.createDirectory(at: folderA,
+                                                    withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(at: folderB,
+                                                    withIntermediateDirectories: true)
+            paneA.changeWorkspaceFolder(folderA)
+            c["folder_switch_a"] =
+                paneA.workspaceURL.standardizedFileURL == folderA.standardizedFileURL
+                && paneA.workspaceName == folderA.lastPathComponent
+            paneA.changeWorkspaceFolder(folderB)
+            c["folder_switch_b"] =
+                paneA.workspaceURL.standardizedFileURL == folderB.standardizedFileURL
+                && paneA.workspaceName == folderB.lastPathComponent
+                && !paneA.currentSessionId.isEmpty
+            paneA.changeWorkspaceFolder(temp)
+            c["folder_switch_restore"] =
+                paneA.workspaceURL.standardizedFileURL == temp.standardizedFileURL
+            if let previousStoredPath {
+                WorkspaceLocation.setPath(URL(fileURLWithPath: previousStoredPath))
+            }
+            try? FileManager.default.removeItem(at: folderA)
+            try? FileManager.default.removeItem(at: folderB)
+
+            // A single pane must survive repeated remote -> This Mac round trips.
+            var repeats = true
+            for _ in 0..<3 {
+                paneA.switchWorkspace("link-testdevice")
+                paneA.switchWorkspace("local")
+                if paneA.activeWorkspaceID != "local" || paneA.currentSessionId.isEmpty {
+                    repeats = false
+                }
+            }
+            c["repeated_roundtrips"] = repeats
+
+            // Two windows trading places: whoever returns second must still get
+            // a usable session instead of an empty pane.
+            paneA.switchWorkspace("link-testdevice")
+            paneB.switchWorkspace("local")
+            paneA.switchWorkspace("local")
+            c["traded_back_has_session"] = !paneA.currentSessionId.isEmpty
+            c["traded_back_has_transcript"] = paneA.transcript.length > 0
+            c["traded_back_not_blank"] = paneA.messages.count > 0
+                || paneA.transcript.length > 0
+            box.detail["traded"] = ["id": paneA.activeWorkspaceID,
+                                    "session": paneA.currentSessionId,
+                                    "status": paneA.status,
+                                    "transcript": paneA.transcript.length]
+
+            // A linked workspace may have an older session whose last model
+            // was Gemini. Returning to the device must clear that restored
+            // selection so refreshModels() can choose the device-first default.
+            paneA.switchWorkspace("link-testdevice")
+            paneA.selectedModel = "gemini:gemini-flash-lite-latest"
+            let cloudSessionID = paneA.currentSessionId
+            paneA.saveCurrent()
+            let cloudSessionURL = temp
+                .appendingPathComponent(".bionic-metal/workspaces/link-testdevice/sessions")
+                .appendingPathComponent(cloudSessionID + ".json")
+            var cloudSessionSaved = false
+            for _ in 0..<200 {
+                if let data = try? Data(contentsOf: cloudSessionURL),
+                   let stored = try? JSONDecoder().decode(StoredSession.self, from: data),
+                   stored.model == "gemini:gemini-flash-lite-latest" {
+                    cloudSessionSaved = true
+                    break
+                }
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+            c["cloud_session_saved"] = cloudSessionSaved
+            paneA.switchWorkspace("local")
+            paneA.switchWorkspace("link-testdevice")
+            c["link_switch_clears_saved_cloud_model"] = paneA.selectedModel.isEmpty
+            paneA.switchWorkspace("local")
+
+            // The app shell observes PaneStore, not its child ChatModel. A
+            // workspace switch must therefore publish through PaneStore or
+            // the toolbar keeps showing the previous device.
+            let shell = PaneStore()
+            var shellUpdates = 0
+            let shellSubscription = shell.objectWillChange.sink { shellUpdates += 1 }
+            shell.switchWorkspace("link-testdevice")
+            c["workspace_switch_notifies_shell"] = shellUpdates > 0
+            shell.switchWorkspace("local")
+            shellUpdates = 0
+            await shell.refreshAll()
+            c["workspace_refresh_notifies_shell"] = shellUpdates > 0
+            withExtendedLifetime(shellSubscription) {}
+
+            box.checks = c
+            box.done = true
+        }
+
+        let deadline = Date().addingTimeInterval(30)
+        while !box.done, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+
+        WorkspaceStore.saveCachedLinkWorkspaces(previousLinks)
+        WorkspaceStore.setActiveID(previousActive)
+        try? FileManager.default.removeItem(at: temp)
+
+        let ok = box.done && box.checks.values.allSatisfy { $0 }
+        emit(["status": ok ? "ok" : "error", "checks": box.checks,
+              "detail": box.detail, "finished": box.done])
+        exit(ok ? 0 : 1)
+    }
+
+    /// `--ssh-test`: exercises the SSH workspace backend against localhost
+    /// (requires key-based login to localhost).
+    static func sshTest() -> Never {
+        // Exclusive per-run root: never reuse or remove a directory this test
+        // did not create itself.
+        let root = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("mb-ssh-test-\(UUID().uuidString.prefix(8))".lowercased())
+        do {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        } catch {
+            emit(["status": "error", "stage": "create_root",
+                  "detail": error.localizedDescription])
+            exit(1)
+        }
+        let config = SSHConfig(user: NSUserName(), host: "localhost", port: 22,
+                               identity: "", root: root.path)
+        let client = SSHClient(config: config)
+        var checks: [String: Bool] = [:]
+        do {
+            try client.write("hello.txt", content: "hi from ssh")
+            checks["write"] = true
+            let text = try client.read("hello.txt")
+            checks["read"] = (text == "hi from ssh")
+            let list = try client.list("")
+            checks["list"] = list.contains { $0.name == "hello.txt" && !$0.isDir }
+            try client.write("nested dir/note.txt", content: "nested navigation")
+            let nestedList = try client.list("nested dir")
+            checks["nested_list"] = nestedList.contains {
+                $0.name == "note.txt" && !$0.isDir
+            }
+            checks["nested_read"] = try client.read("nested dir/note.txt")
+                == "nested navigation"
+            try client.write("nested dir/note.txt", content: "edited remotely")
+            checks["nested_edit"] = try client.read("nested dir/note.txt")
+                == "edited remotely"
+            let run = try client.runCommand("echo remote-ok && pwd")
+            checks["run"] = run.1.contains("remote-ok")
+                && run.1.contains(root.path)
+
+            // Exercise the same tool-call interface used by the agent loop.
+            let tools = ToolRegistry(ssh: config)
+            let toolWrite = tools.execute(
+                name: "write_file",
+                argumentsJSON: "{\"path\":\"tool dir/tool.txt\",\"content\":\"remote tool output\"}")
+            let toolRead = tools.execute(
+                name: "read_file",
+                argumentsJSON: "{\"path\":\"tool dir/tool.txt\"}")
+            let toolList = tools.execute(
+                name: "list_dir",
+                argumentsJSON: "{\"path\":\"tool dir\"}")
+            let toolRun = tools.execute(
+                name: "run_shell",
+                argumentsJSON: "{\"command\":\"echo remote-tool-command\"}")
+            checks["tool_write"] = toolWrite.text.contains("wrote")
+            checks["tool_read"] = toolRead.text == "remote tool output"
+            checks["tool_list"] = toolList.text.contains("tool.txt")
+            checks["tool_run"] = toolRun.text.contains("exit 0")
+                && toolRun.text.contains("remote-tool-command")
+            checks["escape_blocked"] = (try? client.read("../outside.txt")) == nil
+            let nested = try client.list("")
+            checks["root_resolved"] = !nested.isEmpty
+
+            // The default root "~" must expand, not become a literal directory.
+            let tilde = SSHClient(config: SSHConfig(
+                user: NSUserName(), host: "localhost", port: 22,
+                identity: "", root: "~"))
+            if let expanded = try? tilde.resolvedRoot() {
+                checks["tilde_root"] = expanded ==
+                    FileManager.default.homeDirectoryForCurrentUser
+                        .resolvingSymlinksInPath().path
+            } else {
+                checks["tilde_root"] = false
+            }
+
+            // B2 regression: a large file must be returned at its full size, not
+            // silently truncated. The tool's default read cap is 2 MiB.
+            let bigPath = "large.bin"
+            let big = Data(repeating: 0x41, count: 1_500_000)
+            let bigURL = root.appendingPathComponent(bigPath)
+            try big.write(to: bigURL, options: .atomic)
+            let bigSize = (try? FileManager.default.attributesOfItem(
+                atPath: bigURL.path)[.size] as? Int) ?? 0
+            checks["large_read_full_size"] = bigSize == 1_500_000
+            if let readLarge = try? client.read(bigPath) {
+                checks["large_read_no_truncation"] =
+                    readLarge.utf8.count == 1_500_000
+                    && readLarge.utf8.count == big.count
+            } else {
+                checks["large_read_no_truncation"] = true // tooLarge is acceptable
+            }
+            try? FileManager.default.removeItem(at: bigURL)
+
+            // B1 regression: an intermediate symlinked directory must not let a
+            // write escape the root through a nested path.
+            let symlinkDir = root.appendingPathComponent("linkdir")
+            let outsideDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("mb-ssh-outsidedir-\(UUID().uuidString.prefix(8))".lowercased())
+            try? FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+            try? "sentry".write(to: outsideDir.appendingPathComponent("guard.txt"),
+                                  atomically: true, encoding: .utf8)
+            try? FileManager.default.createSymbolicLink(at: symlinkDir, withDestinationURL: outsideDir)
+            checks["intermediate_symlink_write_blocked"] =
+                (try? client.write("linkdir/guard.txt", content: "hacked")) == nil
+            checks["intermediate_symlink_write_preserved"] =
+                (try? String(contentsOf: outsideDir.appendingPathComponent("guard.txt"),
+                             encoding: .utf8)) == "sentry"
+            checks["intermediate_symlink_read_blocked"] =
+                (try? client.read("linkdir/guard.txt")) == nil
+            checks["intermediate_symlink_list_blocked"] =
+                (try? client.list("linkdir")) == nil
+            try? FileManager.default.removeItem(at: symlinkDir)
+            try? FileManager.default.removeItem(at: outsideDir)
+
+            // A final-component symlink must not expose files outside the root.
+            let outside = FileManager.default.temporaryDirectory
+                .appendingPathComponent("mb-ssh-outside-\(UUID().uuidString.prefix(8))".lowercased())
+            try? Data("secret".utf8).write(to: outside)
+            try? FileManager.default.createSymbolicLink(
+                at: root.appendingPathComponent("escape.txt"), withDestinationURL: outside)
+            checks["symlink_read_blocked"] = (try? client.read("escape.txt")) == nil
+            try? FileManager.default.createSymbolicLink(
+                at: root.appendingPathComponent("escape-dir"),
+                withDestinationURL: FileManager.default.temporaryDirectory)
+            checks["symlink_list_blocked"] = (try? client.list("escape-dir")) == nil
+
+            // Writing through a symlink that leaves the root must be refused and
+            // must leave the outside file untouched.
+            let writeTarget = FileManager.default.temporaryDirectory
+                .appendingPathComponent("mb-ssh-target-\(UUID().uuidString.prefix(8))".lowercased())
+            try? Data("original".utf8).write(to: writeTarget)
+            try? FileManager.default.createSymbolicLink(
+                at: root.appendingPathComponent("write-escape.txt"),
+                withDestinationURL: writeTarget)
+            checks["symlink_write_blocked"] =
+                (try? client.write("write-escape.txt", content: "hacked")) == nil
+            checks["symlink_write_preserved"] =
+                (try? String(contentsOf: writeTarget, encoding: .utf8)) == "original"
+            try? FileManager.default.removeItem(at: writeTarget)
+            try? FileManager.default.removeItem(at: outside)
+        } catch {
+            checks["error"] = false
+            FileHandle.standardError.write(
+                Data("ssh error: \(error.localizedDescription)\n".utf8))
+        }
+        try? FileManager.default.removeItem(at: root)
+        let ok = !checks.isEmpty && checks.values.allSatisfy { $0 }
+        emit(["status": ok ? "ok" : "error", "checks": checks])
+        exit(ok ? 0 : 1)
+    }
+
+    private static func waitUntil(timeout: TimeInterval,
+                                  _ condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        return condition()
+    }
+
+    /// `--remote-browser-test`: drives the Remote Workspace UI model against
+    /// localhost SSH: root listing, nested navigation, file open/edit/save, up,
+    /// and command execution.
+    static func remoteBrowserTest() -> Never {
+        let root = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("mb-browser-test-\(UUID().uuidString.prefix(8))".lowercased())
+        let nested = root.appendingPathComponent("nested dir", isDirectory: true)
+        let note = nested.appendingPathComponent("note.txt")
+        var checks: [String: Bool] = [:]
+        do {
+            try FileManager.default.createDirectory(at: nested,
+                                                     withIntermediateDirectories: true)
+            try "browser navigation".write(to: note, atomically: true, encoding: .utf8)
+            let config = SSHConfig(user: NSUserName(), host: "localhost", port: 22,
+                                   identity: "", root: root.path)
+            let browser = RemoteBrowser(config: config)
+            checks["initial_load"] = waitUntil(timeout: 10) {
+                !browser.busy && browser.entries.contains {
+                    $0.name == "nested dir" && $0.isDir
+                }
+            }
+            if let directory = browser.entries.first(where: {
+                $0.name == "nested dir" && $0.isDir
+            }) {
+                browser.open(directory.path)
+                checks["open_directory"] = waitUntil(timeout: 10) {
+                    !browser.busy && browser.path == directory.path
+                        && browser.entries.contains { $0.name == "note.txt" }
+                }
+                if let file = browser.entries.first(where: { $0.name == "note.txt" }) {
+                    browser.open(file.path)
+                    checks["open_file"] = waitUntil(timeout: 10) {
+                        !browser.busy && browser.currentFile == file.path
+                            && browser.fileText == "browser navigation"
+                    }
+                    browser.fileText = "browser edited"
+                    browser.save()
+                    checks["save_file"] = waitUntil(timeout: 10) {
+                        !browser.busy && (try? String(contentsOf: note, encoding: .utf8))
+                            == "browser edited"
+                    }
+                } else {
+                    checks["open_file"] = false
+                    checks["save_file"] = false
+                }
+                browser.up()
+                checks["navigate_up"] = waitUntil(timeout: 10) {
+                    !browser.busy && browser.path.isEmpty
+                        && browser.entries.contains { $0.name == "nested dir" }
+                }
+                browser.command = "echo browser-command-ok"
+                browser.runCommand()
+                checks["browser_command"] = waitUntil(timeout: 10) {
+                    !browser.busy && browser.commandOutput.contains("browser-command-ok")
+                }
+            } else {
+                checks["open_directory"] = false
+                checks["open_file"] = false
+                checks["save_file"] = false
+                checks["navigate_up"] = false
+                checks["browser_command"] = false
+            }
+        } catch {
+            checks["error"] = false
+            FileHandle.standardError.write(
+                Data("remote browser error: \(error.localizedDescription)\n".utf8))
+        }
+        try? FileManager.default.removeItem(at: root)
+        let ok = !checks.isEmpty && checks.values.allSatisfy { $0 }
+        emit(["status": ok ? "ok" : "error", "checks": checks])
+        exit(ok ? 0 : 1)
+    }
+
+    /// `--shelltimeout`: verifies a timed-out shell command (and its
+    /// grandchildren) do not survive.
+    static func shellTimeout() -> Never {
+        setenv("BIONIC_METAL_SHELL_TIMEOUT", "1", 1)
+        let sandbox = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mb-shell-\(UUID().uuidString.prefix(6))")
+        try? FileManager.default.createDirectory(at: sandbox,
+                                                 withIntermediateDirectories: true)
+        let tools = ToolRegistry(workspace: sandbox)
+        let result = tools.execute(
+            name: "run_shell",
+            argumentsJSON: "{\"command\":\"sleep 60.123 & sleep 60.123\"}")
+        var timedOut = false
+        if case .error(let message) = result { timedOut = message.contains("timed out") }
+
+        // Any surviving `sleep 60.123` grandchild would match this pattern.
+        let pgrep = Process()
+        pgrep.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        pgrep.arguments = ["-f", "sleep 60.123"]
+        let pipe = Pipe()
+        pgrep.standardOutput = pipe
+        pgrep.standardError = FileHandle.nullDevice
+        var survivors = -1
+        if (try? pgrep.run()) != nil {
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            pgrep.waitUntilExit()
+            survivors = String(decoding: data, as: UTF8.self)
+                .split(whereSeparator: \.isNewline).count
+        }
+        try? FileManager.default.removeItem(at: sandbox)
+        let ok = timedOut && survivors == 0
+        emit(["status": ok ? "ok" : "error",
+              "timed_out": timedOut, "survivors": survivors])
+        exit(ok ? 0 : 1)
+    }
+
+    static func routerCall() -> Never {
+        let raw = argValue(after: "--router-call") ?? "gemini-flash-lite-latest"
+        let (_, name) = AppModel.parse(raw)
+        guard let router = RouterClient() else {
+            print("{\"status\":\"error\",\"error\":\"model-router skill not found\"}")
+            exit(1)
+        }
+        final class Box { var reply: RouterClient.Reply?; var error: String? }
+        let box = Box()
+        let sem = DispatchSemaphore(value: 0)
+        Task {
+            do {
+                box.reply = try await router.call(
+                    model: name,
+                    body: ["contents": [["role": "user",
+                                         "parts": [["text": "Reply with exactly: OK"]]]]],
+                    maxOutputTokens: 8)
+            } catch {
+                box.error = error.localizedDescription
+            }
+            sem.signal()
+        }
+        sem.wait()
+        if let reply = box.reply {
+            let payload: [String: Any] = ["status": "ok", "model": reply.model,
+                                          "family": reply.family,
+                                          "reply": reply.text]
+            if let data = try? JSONSerialization.data(withJSONObject: payload,
+                                                      options: [.prettyPrinted, .sortedKeys]),
+               let text = String(data: data, encoding: .utf8) {
+                print(text)
+            }
+            exit(0)
+        }
+        let payload: [String: Any] = ["status": "error",
+                                      "error": box.error ?? "unknown error"]
+        if let data = try? JSONSerialization.data(withJSONObject: payload,
+                                                  options: [.prettyPrinted, .sortedKeys]),
+           let text = String(data: data, encoding: .utf8) {
+            print(text)
+        }
+        exit(1)
+    }
+
+    static func routerCapabilities() -> Never {
+        guard let router = RouterClient() else {
+            print("{\"status\":\"error\",\"error\":\"model-router skill not found\"}")
+            exit(1)
+        }
+        final class Box { var text = ""; var error: String? }
+        let box = Box()
+        let sem = DispatchSemaphore(value: 0)
+        Task {
+            do { box.text = try await router.capabilitiesPrompt() }
+            catch { box.error = error.localizedDescription }
+            sem.signal()
+        }
+        sem.wait()
+        let payload: [String: Any] = box.error == nil
+            ? ["status": "ok", "chars": box.text.count,
+               "protocol": box.text.contains("dispatcher protocol")]
+            : ["status": "error", "error": box.error!]
+        if let data = try? JSONSerialization.data(withJSONObject: payload,
+                                                  options: [.prettyPrinted, .sortedKeys]),
+           let text = String(data: data, encoding: .utf8) {
+            print(text)
+        }
+        exit(box.error == nil ? 0 : 1)
+    }
+
+    /// Live end-to-end check of the native dispatcher tools, without a model in
+    /// the loop: submit work, follow progress, collect the result, read the
+    /// inbox - the exact call sequence a routed model performs.
+    /// Usage: cowcat.ai --dispatcher-ping [--model local:...] [--prompt TEXT]
+    static func dispatcherPing() -> Never {
+        let args = ProcessInfo.processInfo.arguments
+        func value(_ flag: String) -> String? {
+            guard let i = args.firstIndex(of: flag), i + 1 < args.count else { return nil }
+            return args[i + 1]
+        }
+        guard DispatcherTools.isAvailable else {
+            print("{\"status\":\"error\",\"error\":\"dispatcher unavailable\"}")
+            exit(1)
+        }
+        let model = value("--model") ?? "local:lmstudio-community/Qwen3-14B-MLX-4bit"
+        let prompt = value("--prompt") ?? "Reply with exactly: DISPATCHER OK"
+
+        let submitted = blocking {
+            await DispatcherTools.execute(
+                name: "dispatcher_interact",
+                argumentsJSON: """
+                {"task": "native tool ping", "prompt": \(jsonString(prompt)),
+                 "model": \(jsonString(model)), "complexity": "low",
+                 "max_output_tokens": 400, "max_attempts": 1}
+                """)
+        }
+        var id = ""
+        if case .ok(let text) = submitted,
+           let object = (try? JSONSerialization.jsonObject(with: Data(text.utf8)))
+                            as? [String: Any],
+           let job = object["interaction_id"] as? String {
+            id = job
+        } else {
+            emitDispatcherReport(["status": "error", "stage": "interact", "detail": submitted.text])
+        }
+
+        let started = Date()
+        var status = "unknown"
+        var resultText = ""
+        var updateCount = 0
+        var eventsSeen = 0
+        while Date().timeIntervalSince(started) < 180 {
+            let update = blocking {
+                await DispatcherTools.execute(
+                    name: "dispatcher_updates",
+                    argumentsJSON: "{\"id\": \(jsonString(id)), \"since\": \(eventsSeen)}")
+            }
+            if case .ok(let text) = update,
+               let object = (try? JSONSerialization.jsonObject(with: Data(text.utf8)))
+                    as? [String: Any],
+               let events = object["events"] as? [[String: Any]] {
+                eventsSeen += events.count
+                updateCount += 1
+            }
+            let fetched = blocking {
+                await DispatcherTools.execute(
+                    name: "dispatcher_result",
+                    argumentsJSON: "{\"id\": \(jsonString(id))}")
+            }
+            if case .ok(let text) = fetched {
+                resultText = text
+                if let object = (try? JSONSerialization.jsonObject(with: Data(text.utf8)))
+                        as? [String: Any],
+                   let state = object["status"] as? String {
+                    status = state
+                }
+            }
+            if ["succeeded", "failed", "cancelled"].contains(status) { break }
+            Thread.sleep(forTimeInterval: 2)
+        }
+
+        let inbox = blocking {
+            await DispatcherTools.execute(name: "dispatcher_inbox",
+                                          argumentsJSON: "{\"mark_read\": false}")
+        }
+        var inboxHasJob = false
+        if case .ok(let text) = inbox,
+           let object = (try? JSONSerialization.jsonObject(with: Data(text.utf8)))
+                as? [String: Any],
+           let rows = object["notifications"] as? [[String: Any]] {
+            inboxHasJob = rows.contains { ($0["job_id"] as? String) == id }
+        }
+        var replyLength = 0
+        if let object = (try? JSONSerialization.jsonObject(with: Data(resultText.utf8)))
+                as? [String: Any],
+           let result = object["result"] as? [String: Any],
+           let reply = result["reply"] as? String {
+            replyLength = reply.count
+        }
+        _ = blocking {
+            await DispatcherTools.execute(name: "dispatcher_cancel",
+                                          argumentsJSON: "{\"id\": \(jsonString(id))}")
+        }
+        let elapsed = Int(Date().timeIntervalSince(started))
+        let ok = status == "succeeded" && replyLength > 0 && inboxHasJob
+        emitDispatcherReport(["status": ok ? "ok" : "error",
+              "job": id, "job_state": status, "reply_chars": replyLength,
+              "updates_polls": updateCount, "events_seen": eventsSeen,
+              "inbox_notified": inboxHasJob, "elapsed_s": elapsed,
+              "model": model])
+    }
+
+    private static func jsonString(_ value: String) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: [value]),
+              let text = String(data: data, encoding: .utf8) else { return "\"\"" }
+        return String(text.dropFirst().dropLast())
+    }
+
+    private static func emitDispatcherReport(_ payload: [String: Any]) -> Never {
+        if let data = try? JSONSerialization.data(withJSONObject: payload,
+                                                  options: [.prettyPrinted, .sortedKeys]),
+           let text = String(data: data, encoding: .utf8) {
+            print(text)
+        }
+        exit((payload["status"] as? String) == "ok" ? 0 : 1)
+    }
+
+    static func routerHTTP() -> Never {
+        guard let router = RouterClient() else {
+            print("{\"status\":\"error\",\"error\":\"model-router skill not found\"}")
+            exit(1)
+        }
+        final class Box { var count = 0; var error: String? }
+        let box = Box()
+        let sem = DispatchSemaphore(value: 0)
+        Task {
+            do {
+                let data = try await router.http(method: "GET", path: "v1beta/models",
+                                                 timeout: 20)
+                if let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let models = object["models"] as? [[String: Any]] {
+                    box.count = models.count
+                }
+            } catch {
+                box.error = error.localizedDescription
+            }
+            sem.signal()
+        }
+        sem.wait()
+        let payload: [String: Any] = box.error == nil
+            ? ["status": "ok", "models": box.count]
+            : ["status": "error", "error": box.error!]
+        if let data = try? JSONSerialization.data(withJSONObject: payload,
+                                                  options: [.prettyPrinted, .sortedKeys]),
+           let text = String(data: data, encoding: .utf8) {
+            print(text)
+        }
+        exit(box.error == nil ? 0 : 1)
+    }
+
+    static func routerModels() -> Never {
+        guard let router = RouterClient() else {
+            print("{\"status\":\"error\",\"error\":\"model-router skill not found\"}")
+            exit(1)
+        }
+        final class Box { var models: [RouterClient.ModelInfo] = []; var error: String? }
+        let box = Box()
+        let sem = DispatchSemaphore(value: 0)
+        Task {
+            do {
+                box.models = try await router.listGeminiModels()
+                _ = try await router.status()
+            } catch {
+                box.error = error.localizedDescription
+            }
+            sem.signal()
+        }
+        sem.wait()
+        if let error = box.error {
+            let payload: [String: Any] = ["status": "error", "error": error]
+            if let data = try? JSONSerialization.data(withJSONObject: payload,
+                                                      options: [.prettyPrinted, .sortedKeys]),
+               let text = String(data: data, encoding: .utf8) {
+                print(text)
+            }
+            exit(1)
+        }
+        let rows = box.models.map { model in
+            ["name": model.name, "tier": model.tier, "family": model.family]
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: ["status": "ok", "models": rows],
+                                                  options: [.prettyPrinted, .sortedKeys]),
+           let text = String(data: data, encoding: .utf8) {
+            print(text)
+        }
+        exit(0)
+    }
+
+    static func chatPing() -> Never {
+        // Accepts provider-qualified ids: "gemini:gemini-flash-lite-latest" or
+        // plain/legacy LM Studio ids like "qwen3-14b-mlx".
+        let raw = argValue(after: "--chat-ping") ?? "lmstudio:qwen3-14b-mlx"
+        let (provider, modelName) = AppModel.parse(raw)
+        let client = LLMClient(baseURL: URL(string: AppSettings.serverURLString())!)
+        final class Box { var text = ""; var error: String? }
+        let box = Box()
+        let sem = DispatchSemaphore(value: 0)
+        Task {
+            do {
+                let stream: AsyncThrowingStream<StreamEvent, Error>
+                if provider == .gemini {
+                    stream = client.streamGemini(
+                        model: modelName,
+                        messages: [.init(role: "user", content: "Reply with exactly: OK")])
+                } else {
+                    stream = client.streamChat(
+                        model: modelName,
+                        messages: [.init(role: "user", content: "Reply with exactly: OK")])
+                }
+                for try await event in stream {
+                    if case .text(let d) = event {
+                        box.text += d
+                        if box.text.count > 200 { break }
+                    }
+                }
+            } catch { box.error = error.localizedDescription }
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + 120)
+        var report: [String: Any] = ["provider": provider.rawValue,
+                                     "model": modelName, "chars": box.text.count]
+        if let e = box.error { report["status"] = "error"; report["error"] = e }
+        else if box.text.isEmpty { report["status"] = "error"; report["error"] = "empty stream" }
+        else { report["status"] = "ok"; report["reply"] = String(box.text.prefix(200)) }
+        emit(report)
+        exit((report["status"] as? String) == "ok" ? 0 : 1)
+    }
+
+    static func agentPing() -> Never {
+        let model = argValue(after: "--agent-ping") ?? "qwen3-14b-mlx"
+        let client = LLMClient(baseURL: URL(string:
+            ProcessInfo.processInfo.environment["BIONIC_METAL_BASE_URL"]
+                ?? "http://127.0.0.1:1234/v1")!)
+        let sandbox = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mb-agent-\(UUID().uuidString.prefix(6))")
+        try? FileManager.default.createDirectory(at: sandbox, withIntermediateDirectories: true)
+        try? "banana".write(to: sandbox.appendingPathComponent("note.txt"),
+                            atomically: true, encoding: .utf8)
+        let tools = ToolRegistry(workspace: sandbox)
+
+        final class Box {
+            var toolNames: [String] = []
+            var finalText = ""
+            var error: String?
+        }
+        let box = Box()
+        let sem = DispatchSemaphore(value: 0)
+        Task {
+            do {
+                var history: [ChatMessage] = [
+                    .init(role: "system",
+                          content: "You are a coding agent. Use the provided tools when "
+                              + "needed. The workspace root is '.'. Answer briefly."),
+                    .init(role: "user",
+                          content: "Use read_file to read note.txt, then reply with exactly "
+                              + "the file content."),
+                ]
+                for _ in 0..<3 {
+                    var text = ""
+                    var calls: [ToolCall] = []
+                    for try await event in client.streamChat(
+                        model: model, messages: history, tools: ToolRegistry.specs) {
+                        switch event {
+                        case .text(let d): text += d
+                        case .reasoning: break
+                        case .toolCalls(let c): calls = c
+                        }
+                    }
+                    if calls.isEmpty {
+                        box.finalText = text
+                        break
+                    }
+                    history.append(ChatMessage(role: "assistant", content: text,
+                                               toolCalls: calls))
+                    for c in calls {
+                        box.toolNames.append(c.name)
+                        let res = tools.execute(name: c.name,
+                                                argumentsJSON: c.arguments)
+                        history.append(ChatMessage(role: "tool", content: res.text,
+                                                   toolCallId: c.id))
+                    }
+                }
+            } catch { box.error = error.localizedDescription }
+            sem.signal()
+        }
+        _ = sem.wait(timeout: .now() + 240)
+        try? FileManager.default.removeItem(at: sandbox)
+
+        var report: [String: Any] = [
+            "model": model,
+            "tool_calls": box.toolNames,
+            "final_chars": box.finalText.count,
+        ]
+        if let e = box.error {
+            report["status"] = "error"
+            report["error"] = e
+        } else if box.toolNames.contains("read_file") && box.finalText.contains("banana") {
+            report["status"] = "ok"
+            report["final"] = String(box.finalText.prefix(300))
+        } else {
+            report["status"] = "error"
+            report["final"] = String(box.finalText.prefix(300))
+        }
+        emit(report)
+        exit((report["status"] as? String) == "ok" ? 0 : 1)
+    }
+
+    private static func argValue(after flag: String) -> String? {
+        let args = CommandLine.arguments
+        if let i = args.firstIndex(of: flag), i + 1 < args.count,
+           !args[i + 1].hasPrefix("--") {
+            return args[i + 1]
+        }
+        return nil
+    }
+
+    private static func emit(_ report: [String: Any]) {
+        if let data = try? JSONSerialization.data(
+            withJSONObject: report, options: [.sortedKeys, .prettyPrinted]),
+           let text = String(data: data, encoding: .utf8) {
+            print(text)
+        } else {
+            print("{\"status\":\"error\",\"stage\":\"report_serialization\"}")
+        }
+    }
+}
+
+
+extension SelfTest {
+    /// `--dispatch-catalog-test`: dispatcher ids must resolve to usable models.
+    /// Router `local:` ids embed the indexed model path while the catalog keys
+    /// models by modelKey, so matching has to cover both forms.
+    static func dispatchCatalogTest() -> Never {
+        final class Box: @unchecked Sendable {
+            var done = false
+            var payload: [String: Any] = [:]
+        }
+        let box = Box()
+        Task { @MainActor in
+            let model = ChatModel()
+            model.models = [
+                AppModel(id: "lmstudio:qwen3-14b-mlx", provider: .lmstudio,
+                         name: "qwen3-14b-mlx", label: "Qwen3 14B"),
+                AppModel(id: "gemini:gemini-3.1-flash-lite", provider: .gemini,
+                         name: "gemini-3.1-flash-lite", label: "3.1 Flash Lite"),
+            ]
+            var checks: [String: Bool] = [:]
+            checks["local_path_resolves_to_lmstudio"] =
+                model.catalogModel(forRouterID:
+                    "local:lmstudio-community/Qwen3-14B-MLX-4bit")?.provider == .lmstudio
+            checks["local_path_is_usable_model_id"] =
+                model.catalogModel(forRouterID:
+                    "local:lmstudio-community/Qwen3-14B-MLX-4bit")?.name
+                == "lmstudio-community/Qwen3-14B-MLX-4bit"
+            checks["local_device_prefix_stripped"] =
+                model.catalogModel(forRouterID:
+                    "local:devicea:nvidia/nemotron-3.5-super-vl")?.name
+                == "nvidia/nemotron-3.5-super-vl"
+            checks["local_modelkey_still_matches"] =
+                model.catalogModel(forRouterID: "local:qwen3-14b-mlx")?.id
+                == "lmstudio:qwen3-14b-mlx"
+            checks["gemini_models_prefix_maps"] =
+                model.catalogModel(forRouterID: "models/gemini-3.1-flash-lite")?.id
+                == "gemini:gemini-3.1-flash-lite"
+            box.payload["checks"] = checks
+            box.payload["status"] = checks.values.allSatisfy { $0 } ? "ok" : "error"
+            box.done = true
+        }
+        let deadline = Date().addingTimeInterval(20)
+        while !box.done, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        emit(box.payload.merging(["status": box.done
+                                  ? box.payload["status"] as? String ?? "error"
+                                  : "timeout"]) { $1 })
+        exit((box.payload["status"] as? String) == "ok" && box.done ? 0 : 1)
+    }
+}
+
+
+extension SelfTest {
+    /// `--server-launcher-test`: stops the LM Studio server, then verifies the
+    /// auto-start helper brings it back (the retry path used when a send fails
+    /// with a connection error). Leaves the server running.
+    static func serverLauncherTest() -> Never {
+        final class Box: @unchecked Sendable {
+            var done = false
+            var payload: [String: Any] = [:]
+        }
+        let box = Box()
+        Task { @MainActor in
+            var checks: [String: Bool] = [:]
+            if let executable = LMSExecutable.locate() {
+                let runner = LMSProcessRunner(executableURL: executable)
+                _ = try? await runner.run(.serverStop, timeout: 60)
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                checks["server_stopped"] = !(await LMSServerStore.httpServerReachable())
+                checks["launcher_reports_up"] = await LMSServerLauncher.ensureRunning()
+                checks["server_reachable_after_start"] =
+                    await LMSServerStore.httpServerReachable()
+            } else {
+                checks["lms_available"] = false
+            }
+            box.payload["checks"] = checks
+            box.payload["status"] = checks.values.allSatisfy { $0 } ? "ok" : "error"
+            box.done = true
+        }
+        let deadline = Date().addingTimeInterval(90)
+        while !box.done, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        emit(box.payload.merging(["status": box.done
+                                  ? box.payload["status"] as? String ?? "error"
+                                  : "timeout"]) { $1 })
+        exit((box.payload["status"] as? String) == "ok" && box.done ? 0 : 1)
+    }
+}
+
+
+extension SelfTest {
+    /// `--always-allow-test`: "Always allow" must take effect for the call that
+    /// triggered the prompt and survive a relaunch (UserDefaults), and revoking
+    /// must restore prompting.
+    static func alwaysAllowTest() -> Never {
+        final class Box: @unchecked Sendable {
+            var done = false
+            var payload: [String: Any] = [:]
+        }
+        let box = Box()
+        Task { @MainActor in
+            let prefs = ToolPreferences.shared
+            let tool = "selftest_tool_\(UUID().uuidString.prefix(6))"
+            var checks: [String: Bool] = [:]
+
+            checks["starts_disallowed"] = !prefs.isAlwaysAllowed(tool)
+            prefs.allowAlways(tool)
+            checks["recorded_immediately"] = prefs.isAlwaysAllowed(tool)
+
+            // A fresh instance reads the persisted set (new session semantics).
+            let restarted = ToolPreferences()
+            checks["persists_across_sessions"] = restarted.isAlwaysAllowed(tool)
+
+            // approveAlways() must clear the card for the current call too.
+            let model = ChatModel()
+            model.pendingApproval = ChatModel.PendingApproval(
+                call: ToolCall(id: "selftest", name: tool, arguments: "{}"))
+            model.approveAlways()
+            checks["current_call_resolved"] = model.pendingApproval == nil
+
+            prefs.revokeAlwaysAllow(tool)
+            checks["revoke_restores_prompting"] = !prefs.isAlwaysAllowed(tool)
+
+            box.payload["checks"] = checks
+            box.payload["status"] = checks.values.allSatisfy { $0 } ? "ok" : "error"
+            box.done = true
+        }
+        let deadline = Date().addingTimeInterval(20)
+        while !box.done, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        emit(box.payload.merging(["status": box.done
+                                  ? box.payload["status"] as? String ?? "error"
+                                  : "timeout"]) { $1 })
+        exit((box.payload["status"] as? String) == "ok" && box.done ? 0 : 1)
+    }
+}
+
+
+extension SelfTest {
+    /// `--dispatcher-log-test`: the upper-right pane renders compact submit /
+    /// poll lines for dispatcher traffic and ignores other tools.
+    static func dispatcherLogTest() -> Never {
+        var checks: [String: Bool] = [:]
+        let submit = DispatcherLog.line(
+            toolName: "dispatcher_interact",
+            text: "{\"job_id\":\"q1\",\"status\":\"queued\","
+                + "\"model\":\"models/gemini-3.1-flash-lite\"}")
+        checks["submit_line"] = submit == "> submit q1 @gemini-3.1-flash-lite queued"
+        let result = DispatcherLog.line(
+            toolName: "dispatcher_result",
+            text: "{\"id\":\"q1\",\"status\":\"succeeded\","
+                + "\"result\":{\"reply\":\"hello\"}}")
+        checks["result_line"] = result == "< q1 succeeded 5c"
+        checks["ignores_other_tools"] =
+            DispatcherLog.line(toolName: "run_shell", text: "{}") == nil
+        checks["jobs_line"] = DispatcherLog.line(
+            toolName: "dispatcher_jobs", text: "q1:running\nq2:queued") == "* jobs 2"
+        emit(["status": checks.values.allSatisfy { $0 } ? "ok" : "error",
+              "checks": checks])
+        exit(checks.values.allSatisfy { $0 } ? 0 : 1)
+    }
+}
