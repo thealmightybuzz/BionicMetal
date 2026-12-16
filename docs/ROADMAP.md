@@ -48,7 +48,7 @@ prompt, and a context-size estimate in the input bar.
 | Open-network providers | Inactive | Endpoints for 8 providers are defined but disabled with zero models; enable with your own keys |
 | Intel / Windows builds | Declined | Apple silicon only; documented as unsupported |
 | Release 0.47.5 | **Shipped** | `v0.47.5` is the latest published release: runs without LM Studio, LAN discovery, dispatcher review fixes, wake local models, new icon | 
-| Releases 0.47.7 / 0.48.0 | **Prepared** | Built, tested and in Drive (`dist/0.47.7`, `dist/0.48.0`); GitHub publish awaits the user's direct order |
+| Releases 0.47.6–0.48.0 | **Shipped** | Published on GitHub (v0.48.0 is Latest) with installer assets; installers also in Drive `dist/<version>` |
 
 ## Security posture
 
