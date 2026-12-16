@@ -3,6 +3,23 @@
 All notable changes to the cowcat.ai dispatcher core are documented here.
 Versioning: SemVer, maintained independently from the cowcat.ai app.
 
+## v0.6.9 — 2026-12-16
+### Added
+- **Local inventory sync.** `lms ls` and `lms link status` feed a registry
+  overlay in `state/local_inventory.json` merged by `load_registry_strict` and
+  `list`, so local and LM Link models are routable without writing the
+  signed bundle's `registry.json`. Entries carry id, api_model, context,
+  vision/tools capabilities, privacy, device name and capability class
+  (lite < 8B, strong ≥ 30B). Device-policy exclusions and non-LLM types are
+  skipped; removed models are recorded as retired.
+- New `sync-local [--force] [--json]`; `list` and `dispatch` auto-sync with a
+  30 s throttle. Failures are non-fatal.
+
+### Verified
+- Five inventory tests plus a CLI-to-`list` end-to-end test; live run indexed
+  the local Qwen3-14B and the Mac mini's Qwen3.5-4B over LM Link, skipping the
+  excluded TestDeviceA.
+
 ## v0.6.8 — 2026-12-16
 ### Added
 - **Wake local models before dispatch.** `dispatch`, `interact`, `queue run`,

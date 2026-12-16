@@ -7,6 +7,13 @@ description: Route work to free/paid models (Gemini API + LM Studio cloud/local)
 
 # Model Router & Quota Hub
 
+**Local inventory.** `lms ls` and `lms link status` are synced into an overlay
+(`state/local_inventory.json`) that every registry read merges, so local and
+LM Link models appear in `list`/`dispatch`/`openai-call` without editing the
+(signed, bundle-resident) registry. `sync-local` refreshes it on demand;
+`list` and `dispatch` refresh it automatically (30 s throttle). Removed models
+are recorded under `retired`. Device-policy exclusions apply.
+
 **Local models before dispatch.** Before any dispatch decision (`dispatch`,
 `interact`, `queue run`, and `openai-call` for `local:`/`cloud:` models) the
 router wakes the LM Studio server when it is down (`lms server start`) and

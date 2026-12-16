@@ -232,6 +232,32 @@ class RouterTest(unittest.TestCase):
             env={"COWCAT_AI_WAKE_LOCAL_MODELS": "0"}).stdout)
         self.assertEqual(d.get("local_wake"), {"status": "disabled"})
 
+    def test_sync_local_cli_feeds_list(self):
+        fake = os.path.join(self.tmp, "lms")
+        rows = [{"type": "llm", "modelKey": "mini-4b", "path": "p/mini-4b",
+                 "deviceIdentifier": "dev-1", "paramsString": "4B",
+                 "maxContextLength": 8192, "vision": False,
+                 "trainedForToolUse": True}]
+        link = {"deviceIdentifier": "me", "deviceName": "Here",
+                "peers": [{"deviceIdentifier": "dev-1", "deviceName": "Mini",
+                            "status": "connected"}]}
+        with open(fake, "w") as f:
+            f.write("#!/usr/bin/env python3\nimport json, sys\n"
+                    "if sys.argv[1:3] == ['ls', '--json']:\n"
+                    "    print(json.dumps(%r))\n"
+                    "elif sys.argv[1:4] == ['link', 'status', '--json']:\n"
+                    "    print(json.dumps(%r))\n" % (rows, link))
+        os.chmod(fake, 0o755)
+        p = self.run_router("sync-local", "--force", "--json",
+                            env={"LMS_BIN": fake})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        result = json.loads(p.stdout)
+        self.assertEqual(result["count"], 1)
+        listed = json.loads(self.run_router(
+            "list", "--json", env={"LMS_BIN": fake}).stdout)
+        ids = [row["model"].get("id") for row in listed]
+        self.assertIn("local:dev-1:mini-4b", ids)
+
     def test_openai_call_wakes_local_server(self):
         marker = os.path.join(self.tmp, "wake-attempted")
         fake = os.path.join(self.tmp, "lms")
@@ -1600,6 +1626,99 @@ def load_router_module(home, name):
         else:
             os.environ["MODEL_ROUTER_HOME"] = prev
     return mod
+
+
+class LocalInventoryTest(unittest.TestCase):
+    """lms inventory (local + LM Link) feeds the dispatcher registry through a
+    signature-safe overlay in the dispatcher state directory."""
+
+    LS_JSON = [
+        {"type": "llm", "modelKey": "qwen3-14b-mlx",
+         "displayName": "Qwen3 14B", "publisher": "lmstudio-community",
+         "path": "lmstudio-community/Qwen3-14B-MLX-4bit",
+         "deviceIdentifier": None, "paramsString": "14B",
+         "maxContextLength": 40960, "vision": False,
+         "trainedForToolUse": True},
+        {"type": "llm", "modelKey": "qwen3.5-4b-mlx",
+         "displayName": "Qwen3.5 4B", "publisher": "lmstudio-community",
+         "path": "lmstudio-community/Qwen3.5-4B-MLX-4bit",
+         "deviceIdentifier": "devicec",
+         "paramsString": "4B", "maxContextLength": 32768,
+         "vision": False, "trainedForToolUse": True},
+    ]
+    LINK_JSON = {"deviceIdentifier": "self-id", "deviceName": "TestDeviceD.lan",
+                 "peers": [{"deviceIdentifier": "devicec",
+                             "deviceName": "TestDeviceC.lan",
+                             "status": "connected"}]}
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="router-inventory-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        home = os.path.join(self.tmp, "home")
+        os.makedirs(home)
+        self.home = home
+        self.mod = load_router_module(home, "router_inventory_%d" % id(self))
+        self.fake = os.path.join(self.tmp, "lms")
+        self.write_fake(self.LS_JSON)
+
+    def write_fake(self, rows):
+        with open(self.fake, "w") as f:
+            f.write("#!/usr/bin/env python3\n"
+                    "import json, sys\n"
+                    "if sys.argv[1:3] == ['ls', '--json']:\n"
+                    "    print(json.dumps(%r))\n"
+                    "elif sys.argv[1:4] == ['link', 'status', '--json']:\n"
+                    "    print(json.dumps(%r))\n"
+                    % (rows, self.LINK_JSON))
+        os.chmod(self.fake, 0o755)
+
+    def sync(self, force=True):
+        return self.mod.sync_local_inventory(
+            force=force, environment={"LMS_BIN": self.fake, "HOME": self.home})
+
+    def test_entries_shape(self):
+        entries = self.mod.local_inventory_entries(
+            self.LS_JSON, self.mod._device_names(self.LINK_JSON), rules=[])
+        by_id = {e["id"]: e for e in entries}
+        local = by_id["local:qwen3-14b-mlx"]
+        self.assertEqual(local["privacy"], "local")
+        self.assertEqual(local["api_model"], "qwen3-14b-mlx")
+        self.assertEqual(local["context"], 40960)
+        self.assertEqual(local["capability_class"], "standard")
+        peer = by_id["local:devicec:qwen3.5-4b-mlx"]
+        self.assertEqual(peer["privacy"], "remote")
+        self.assertEqual(peer["device"], "TestDeviceC.lan")
+        self.assertEqual(peer["capability_class"], "lite")
+
+    def test_excluded_device_is_skipped(self):
+        rules = [{"identifier": "", "name_pattern": "testdevicec"}]
+        entries = self.mod.local_inventory_entries(
+            self.LS_JSON, self.mod._device_names(self.LINK_JSON), rules=rules)
+        self.assertEqual([e["id"] for e in entries], ["local:qwen3-14b-mlx"])
+
+    def test_overlay_is_merged_into_registry_reads(self):
+        self.sync()
+        reg = self.mod.load_registry_strict()
+        ids = [m.get("id") for m in reg["lmstudio-local"]["models"]]
+        self.assertIn("local:devicec:qwen3.5-4b-mlx", ids)
+
+    def test_sync_is_idempotent(self):
+        first = self.sync()
+        second = self.sync()
+        self.assertEqual(first.get("changed"), True)
+        self.assertEqual(second.get("changed"), False)
+        self.assertEqual(second.get("count"), first.get("count"))
+
+    def test_removed_model_is_retired(self):
+        self.sync()
+        self.write_fake(self.LS_JSON[:1])
+        result = self.sync()
+        self.assertEqual(result.get("changed"), True)
+        reg = self.mod.load_registry_strict()
+        ids = [m.get("id") for m in reg["lmstudio-local"]["models"]]
+        self.assertNotIn("local:devicec:qwen3.5-4b-mlx", ids)
+        self.assertIn("local:devicec:qwen3.5-4b-mlx",
+                      result.get("retired", []))
 
 
 class _ModelsStub:
