@@ -6,9 +6,34 @@ import MetalKit
 final class ScrollableMTKView: MTKView {
     weak var renderer: MetalRenderer?
 
+    override var acceptsFirstResponder: Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        // Take focus so PageUp/PageDown/Home/End reach this pane.
+        window?.makeFirstResponder(self)
+        super.mouseDown(with: event)
+    }
+
     override func scrollWheel(with event: NSEvent) {
-        renderer?.scroll(deltaY: Float(event.scrollingDeltaY))
+        // Precise devices report points; a classic wheel reports lines. Both
+        // paths must move the transcript, or a pane can look unscrollable.
+        let delta = event.hasPreciseScrollingDeltas
+            ? event.scrollingDeltaY
+            : event.deltaY * 12
+        guard delta != 0 else { return }
+        renderer?.scroll(deltaY: Float(delta))
         needsDisplay = true   // on-demand mode: a scroll must repaint once
+    }
+
+    override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 116: renderer?.scrollPage(up: true)      // Page Up
+        case 121: renderer?.scrollPage(up: false)     // Page Down
+        case 115: renderer?.scrollToTop()             // Home
+        case 119: renderer?.scrollToBottom()          // End
+        default: super.keyDown(with: event); return
+        }
+        needsDisplay = true
     }
 
     /// SwiftUI can resize this view without the drawable-size delegate firing
@@ -293,7 +318,7 @@ struct ContentView: View {
                         .keyboardShortcut(.defaultAction)
                 }
             }
-            .padding(20)
+            .padding(16)
             .frame(maxWidth: 460)
             .background(AppTheme.elevated, in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12)
@@ -344,6 +369,15 @@ struct ContentView: View {
             .menuStyle(.borderlessButton)
             .fixedSize()
             .help("Workspace folder - open a Bionic project or another folder")
+            if panes.primary.isStreaming {
+                HStack(spacing: 5) {
+                    ProgressView().controlSize(.mini).scaleEffect(0.7)
+                    Text("thinking").font(AppTheme.Text.micro)
+                        .foregroundStyle(AppTheme.accent)
+                }
+                .help("The model is working. Stop in the composer ends the reply.")
+                .accessibilityLabel("Model is thinking")
+            }
             Spacer()
             AppBarAction(icon: "binoculars.fill",
                          help: "Deep Research (Shift+Cmd+R)") {
@@ -496,7 +530,7 @@ struct ChatPaneView: View {
     }
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 6) {
             paneBar
             // Split transcript: conversation/tool notices (amber) on the left,
             // thinking and full tool output (green) on the right. Both panels
@@ -543,7 +577,9 @@ struct ChatPaneView: View {
             .frame(maxHeight: .infinity)
             inputBar
         }
-        .padding(12)
+        .padding(.horizontal, 10)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
         .background(AppTheme.surface)
         .overlay(
             RoundedRectangle(cornerRadius: 12)
@@ -1123,7 +1159,9 @@ private struct SettingsView: View {
                 .keyboardShortcut(.defaultAction)
             }
         }
-        .padding(20)
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 14)
         .background(AppTheme.surface)
         .onAppear { draft.url = chat.serverURLString }
     }

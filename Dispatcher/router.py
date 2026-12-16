@@ -281,7 +281,9 @@ def load_registry_strict():
         with open(REGISTRY_PATH, "r", encoding="utf-8") as f:
             reg = json.load(f)
     except (OSError, json.JSONDecodeError) as e:
-        fail(EXIT_POLICY, "registry", "registry.json unreadable/corrupt (%s); refusing to admit calls" % e)
+        fail(EXIT_POLICY, "registry",
+             "registry unreadable/corrupt at %s (%s); refusing to admit calls"
+             % (REGISTRY_PATH, e))
     if not isinstance(reg, dict):
         fail(EXIT_POLICY, "registry", "registry.json has wrong root type; refusing to admit calls")
     return registry_with_local(reg)
@@ -468,12 +470,27 @@ def registry_with_local(reg):
     if not overlay:
         return reg
     provider = reg.setdefault("lmstudio-local", {})
+    if not isinstance(provider, dict):
+        return reg
     models = provider.setdefault("models", [])
-    have = {m.get("id") for m in models if isinstance(m, dict)}
+    if not isinstance(models, list):
+        return reg
+    have_ids = {m.get("id") for m in models if isinstance(m, dict)}
+    have_api = {m.get("api_model") for m in models
+                if isinstance(m, dict) and m.get("api_model")}
     for entry in overlay:
-        if isinstance(entry, dict) and entry.get("id") not in have:
-            models.append(entry)
-            have.add(entry.get("id"))
+        if not isinstance(entry, dict):
+            continue
+        # Same id, or the same underlying model already in the registry under
+        # an older id: never list one model twice.
+        if entry.get("id") in have_ids:
+            continue
+        if entry.get("api_model") and entry["api_model"] in have_api:
+            continue
+        models.append(entry)
+        have_ids.add(entry.get("id"))
+        if entry.get("api_model"):
+            have_api.add(entry["api_model"])
     return reg
 
 
@@ -1348,44 +1365,27 @@ def dispatcher_manifest(reg=None, state=None, rt=None):
 
 
 def _manifest_prompt(manifest, selected_model=None):
+    """Compact protocol prompt. It is paid for on every request, so it carries
+    only what the model needs to delegate: no model catalog (the dispatcher
+    chooses), no prose restating the tool schemas."""
+    q = manifest.get("queue") or {}
+    limits = manifest["limits"]
     lines = [
         "## cowcat.ai dispatcher protocol",
-        "Model selection and task dispatch are controlled by the dispatcher. "
-        "Do not assume you can switch models mid-task; state missing capabilities "
-        "so the dispatcher can route, escalate, or queue the work.",
-        "Policies: " + ", ".join(sorted(manifest.get("policies", {}))),
-        "Task classes: " + ", ".join(manifest["task_classes"]),
-        "Requirements: " + ", ".join(manifest["needs"]),
-        "Gateway: Gemini uses router-call; LM Studio cloud/local uses the "
-        "OpenAI-compatible adapter; the queue executes both.",
-        "Async protocol: submit with `interact`, continue other work, then poll "
-        "`queue updates/inbox` or stream `queue watch`; results are returned in "
-        "the job record.",
+        "The dispatcher picks models and runs work on its queue. You own the plan ",
+        "and stay the conversation partner.",
+        "- Hand off: dispatcher_interact {\"tasks\":[\"...\"]} (<=8 prompts, "
+        "self-contained, <=40 words each). Returns ids immediately.",
+        "- Collect: dispatcher_result {\"ids\":[...]}, dispatcher_inbox, "
+        "dispatcher_jobs; dispatcher_cancel stops one.",
+        "- Tell the user which model got the job and why (the reply names both).",
+        "Policies: " + ",".join(sorted(manifest.get("policies", {})))
+        + ". Needs: " + ",".join(manifest["needs"])
+        + ". Task classes: " + ",".join(manifest["task_classes"]) + ".",
+        "Queue: %dq/%dr. Limits: billing=%s, gemini-pro-disabled=%s."
+        % (q.get("queued", 0), q.get("running", 0),
+           limits["billing_active"], limits["gemini_pro_disabled"]),
     ]
-    if selected_model:
-        lines.append("Currently routed to: " + selected_model)
-    limits = manifest["limits"]
-    lines.append("Limits: billing_active=%s, gemini_pro_disabled=%s"
-                 % (limits["billing_active"], limits["gemini_pro_disabled"]))
-    lines.append("")
-    lines.append("Available models:")
-    for m in manifest["models"]:
-        if not m["available"]:
-            continue
-        caps = ",".join(k for k, v in m["capabilities"].items() if v) or "text"
-        lines.append("- %s [%s/%s] context=%s speed=%s privacy=%s "
-                     "strengths=%s capabilities=%s"
-                     % (m["id"], m["provider"], m["tier"], m.get("context") or "?",
-                        m.get("speed"), m.get("privacy"),
-                        ",".join(m.get("strengths") or []) or "-", caps))
-    q = manifest.get("queue") or {}
-    lines.append("")
-    lines.append("Queue: %d queued, %d running, %d succeeded, %d failed."
-                 % (q.get("queued", 0), q.get("running", 0),
-                    q.get("succeeded", 0), q.get("failed", 0)))
-    lines.append("Use the dispatcher's capability manifest when planning: prefer "
-                 "models with the required context, modality, privacy, and tools; "
-                 "degrade explicitly when a capability is unavailable.")
     return "\n".join(lines)
 
 

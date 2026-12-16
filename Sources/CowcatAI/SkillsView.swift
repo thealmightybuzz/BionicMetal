@@ -175,7 +175,9 @@ struct SkillsView: View {
                     Text("Select a skill").foregroundStyle(.secondary)
                 }
             }
-            .padding(16)
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+            .padding(.bottom, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }

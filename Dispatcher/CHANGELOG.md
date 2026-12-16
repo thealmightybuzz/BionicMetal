@@ -3,6 +3,18 @@
 All notable changes to the cowcat.ai dispatcher core are documented here.
 Versioning: SemVer, maintained independently from the cowcat.ai app.
 
+## v0.6.10 — 2026-12-16
+### Fixed
+- Missing/corrupt registry reports the exact path in the failure detail;
+  `registry_with_local` ignores a non-dict local provider and never appends an
+  overlay model already present by id or `api_model`.
+- The capability prompt (`capabilities --prompt`) is compact: protocol only
+  (no per-model catalog), ~700 B vs ~4.8 KB before, paid on every request.
+
+### Verified
+- Capability-prompt budget test, missing-registry error-path test, and overlay
+  dedupe test.
+
 ## v0.6.9 — 2026-12-16
 ### Added
 - **Local inventory sync.** `lms ls` and `lms link status` feed a registry

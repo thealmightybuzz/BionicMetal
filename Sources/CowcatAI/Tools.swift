@@ -46,7 +46,8 @@ final class ToolRegistry: @unchecked Sendable {
         specs(includeDispatcher: DispatcherTools.isAvailable)
     }
 
-    static func specs(includeDispatcher: Bool) -> [[String: Any]] {
+    static func specs(includeWorkspace: Bool = true,
+                      includeDispatcher: Bool) -> [[String: Any]] {
         let workspaceTools: [[String: Any]] = [
             ["type": "function", "function": [
                 "name": "list_dir",
@@ -75,7 +76,8 @@ final class ToolRegistry: @unchecked Sendable {
                                "properties": ["command": ["type": "string"]],
                                "required": ["command"]]]],
         ]
-        return workspaceTools + (includeDispatcher ? DispatcherTools.specs : [])
+        let workspace = includeWorkspace ? workspaceTools : []
+        return workspace + (includeDispatcher ? DispatcherTools.specs : [])
     }
 
     /// Unified entry point for the agent loop: routes dispatcher tools to the

@@ -2509,6 +2509,15 @@ extension SelfTest {
         checks["wake_off_persists"] = !RouterControlSettings.wakeLocalModelsEnabled(defaults: wakeSuite)
         checks["wake_env_maps_on"] = RouterClient.wakeLocalEnvironmentValue(true) == "1"
         checks["wake_env_maps_off"] = RouterClient.wakeLocalEnvironmentValue(false) == "0"
+        let dispatcherSpecs = ToolRegistry.specs(includeWorkspace: false,
+                                                 includeDispatcher: true)
+        checks["dispatcher_specs_only"] = !dispatcherSpecs.isEmpty && dispatcherSpecs.allSatisfy {
+            (($0["function"] as? [String: Any])?["name"] as? String)?
+                .hasPrefix("dispatcher_") == true
+        }
+        checks["usage_hint_compact"] = DispatcherTools.usageHint.count < 400
+        checks["usage_hint_names_tool"] = DispatcherTools.usageHint
+            .contains("dispatcher_interact")
         emit(["status": checks.values.allSatisfy { $0 } ? "ok" : "error",
               "checks": checks])
         exit(checks.values.allSatisfy { $0 } ? 0 : 1)

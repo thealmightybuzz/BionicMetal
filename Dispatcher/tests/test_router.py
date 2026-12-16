@@ -226,6 +226,21 @@ class RouterTest(unittest.TestCase):
             cwd=self.tmp, capture_output=True, text=True, timeout=timeout,
             env=run_env)
 
+    def test_capability_prompt_is_compact(self):
+        p = self.run_router("capabilities", "--prompt")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertLessEqual(len(p.stdout), 1200, p.stdout)
+        self.assertIn("dispatcher_interact", p.stdout)
+        self.assertNotIn("Available models:", p.stdout)
+
+    def test_missing_registry_error_names_path(self):
+        os.remove(self.registry)
+        p = self.run_router("dispatch", "--task", "summarize", "--json",
+                            env={"COWCAT_AI_WAKE_LOCAL_MODELS": "0"})
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("registry", p.stderr)
+        self.assertIn(self.registry, p.stderr)
+
     def test_dispatch_reports_local_wake(self):
         d = json.loads(self.run_router(
             "dispatch", "--task", "summarize this document", "--json",
@@ -1708,6 +1723,15 @@ class LocalInventoryTest(unittest.TestCase):
         self.assertEqual(first.get("changed"), True)
         self.assertEqual(second.get("changed"), False)
         self.assertEqual(second.get("count"), first.get("count"))
+
+    def test_overlay_does_not_duplicate_same_api_model(self):
+        self.sync()
+        reg = {"lmstudio-local": {"models": [
+            {"id": "local:lmstudio-community/Qwen3-14B-MLX-4bit",
+             "api_model": "qwen3-14b-mlx"}]}}
+        merged = self.mod.registry_with_local(reg)
+        apis = [m.get("api_model") for m in merged["lmstudio-local"]["models"]]
+        self.assertEqual(apis.count("qwen3-14b-mlx"), 1)
 
     def test_removed_model_is_retired(self):
         self.sync()
