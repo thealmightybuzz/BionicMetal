@@ -4,6 +4,35 @@ All notable changes to cowcat.ai are documented here. Releases before
 v0.40.0 shipped as "BionicMetal"; entries below use the current name.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.40.7 — 2026-12-16
+### Changed (measured CPU pass: three fixes)
+Measured on the M5 with a clean method (window coordinates from CGWindow, ps
+sampling, idle baseline 0.1%):
+
+| State | Before | After |
+| --- | --- | --- |
+| Typing, 40 chars | 10.5% | **4.0%** |
+| Typing, empty session | 11.4% | 4.0% |
+| Streaming a long answer | 9.3% | **5.0%** |
+| Idle | 0.1% | 0.1% |
+
+- The composer text moved to its own observable object and its own view: a
+  keystroke used to invalidate the whole pane (transcript views, status strip,
+  meters). Only the input row re-renders now.
+- The Metal view no longer draws continuously while streaming (120 fps loop for
+  text that changes 12 times a second). Drawing is on demand: a newly published
+  texture, a scroll, or a resize.
+- `MetalView` skips re-feeding the transcript when SwiftUI republishes the same
+  attributed string (pointer identity), removing a digest + rebuild check per
+  keystroke.
+
+### Known next step (measured, not speculative)
+Each flush rasterises and uploads the full texture: at 25k characters the
+texture is clamped to 2440x8192 px - about **80 MB per flush**, 12 flushes a
+second. That is the bulk of the remaining 5%. The fix is viewport-windowed
+rasterisation (render only the visible slice plus margin, re-render on scroll),
+which is a renderer change with its own risk; it is the next optimisation to
+schedule.
 ## v0.40.6 — 2026-12-16
 ### Changed (renderer: the deferred optimisation)
 - Transcript rasterisation moved off the main thread. CoreText layout plus the

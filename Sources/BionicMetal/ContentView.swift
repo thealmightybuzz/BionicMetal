@@ -28,6 +28,9 @@ struct MetalView: NSViewRepresentable {
 
     final class Coordinator {
         let renderer: MetalRenderer?
+        /// SwiftUI republishes the same NSAttributedString when nothing changed;
+        /// re-feeding it forced a digest + rebuild check on every keystroke.
+        weak var lastTranscript: NSAttributedString?
         init() { renderer = MetalRenderer() }
     }
 
@@ -37,7 +40,9 @@ struct MetalView: NSViewRepresentable {
         let view = ScrollableMTKView(frame: .zero, device: context.coordinator.renderer?.device)
         view.colorPixelFormat = MetalRenderer.pixelFormat
         view.clearColor = MTLClearColor(red: 0.043, green: 0.043, blue: 0.039, alpha: 1)
-        view.preferredFramesPerSecond = 120
+        // Text only changes when a raster is published (<=12 Hz); a
+        // continuous 120 fps loop burned ~9% CPU for nothing.
+        view.preferredFramesPerSecond = 30
         view.framebufferOnly = true        // drawable is never read back
         view.autoResizeDrawable = true
         // Idle: redraw on demand only (battery). Streaming: continuous 120 fps.
@@ -50,12 +55,15 @@ struct MetalView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: ScrollableMTKView, context: Context) {
-        context.coordinator.renderer?.setTranscript(transcript)
-        nsView.isPaused = !isStreaming
-        nsView.enableSetNeedsDisplay = !isStreaming
-        if !isStreaming {
-            nsView.needsDisplay = true
+        if context.coordinator.lastTranscript !== transcript {
+            context.coordinator.lastTranscript = transcript
+            context.coordinator.renderer?.setTranscript(transcript)
         }
+        // Always on demand: the renderer requests a redraw when a newly
+        // rasterised texture is published, on scroll, and on resize.
+        nsView.isPaused = true
+        nsView.enableSetNeedsDisplay = true
+        nsView.needsDisplay = true
     }
 }
 
@@ -853,13 +861,24 @@ struct ChatPaneView: View {
         .accessibilityLabel("Thinking")
     }
 
+    /// Own view so typing invalidates just this row (SwiftUI re-renders any
+    /// view observing the object whose @Published value changed).
+    private struct ComposerField: View {
+        @ObservedObject var composer: ChatModel.Composer
+        let onSubmit: () -> Void
+
+        var body: some View {
+            TextField("Message...", text: $composer.text)
+                .textFieldStyle(.plain)
+                .font(.system(size: 14))
+                .onSubmit(onSubmit)
+        }
+    }
+
     private var inputBar: some View {
         HStack(spacing: 10) {
             if chat.isStreaming { borgCat }
-            TextField("Message...", text: $chat.input)
-                .textFieldStyle(.plain)
-                .font(.system(size: 14))
-                .onSubmit { chat.send() }
+            ComposerField(composer: chat.composer, onSubmit: { chat.send() })
             // Context estimate: rough tokens in the prompt that will be sent.
             Text("ctx " + TechnicalFormat.count(chat.contextEstimate))
                 .font(AppTheme.Text.micro)
