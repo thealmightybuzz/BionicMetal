@@ -40,5 +40,23 @@ jobs:
       - name: Verify shell timeout kills background grandchildren
         run: .build/debug/BionicMetal --shelltimeout
 
+      - name: Verify workspace switching and folder changes
+        run: .build/debug/BionicMetal --ws-switch-test
+
+      - name: Verify model selection semantics
+        run: .build/debug/BionicMetal --model-selection-test
+
+      - name: Verify dispatcher id resolution
+        run: .build/debug/BionicMetal --dispatch-catalog-test
+
+      - name: Verify device policy filtering
+        run: .build/debug/BionicMetal --device-policy-test
+
+      - name: Verify Bionic import
+        run: .build/debug/BionicMetal --import-bionic-test
+
+      - name: Verify LM Studio server auto-start
+        run: .build/debug/BionicMetal --server-launcher-test
+
       - name: Build (release)
         run: swift build -c release
