@@ -312,6 +312,7 @@ final class ChatModel: ObservableObject {
         if active.kind == .ssh, let config = active.sshConfig {
             tools = ToolRegistry(ssh: config)
         }
+        Keychain.migrateLegacyConfigKey()
         migrateLegacyBaseDirectoryIfNeeded()
         migrateLegacySessionsIfNeeded()
         loadIndex()

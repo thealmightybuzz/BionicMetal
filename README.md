@@ -1,77 +1,88 @@
 # BionicMetal
 
-A lightweight AI workspace for your Mac.
+A lightweight AI workspace for Apple silicon Macs, built on top of
+[LM Studio](https://lmstudio.ai).
 
-[User guide](GUIDE.md) · [Changelog](CHANGELOG.md) · MIT License
+[User guide](GUIDE.md) - [Changelog](CHANGELOG.md) - [Developing](docs/DEVELOPING.md) - MIT License
 
 ## What is BionicMetal?
 
-BionicMetal is an AI workspace that sits on top of [LM Studio](https://lmstudio.ai).
-It uses the models you already have — running locally on your Mac, shared from
-another device over LM Link, or served from a machine on your network — and adds
-a chat experience, agent tools, deep research, and smart model routing. It also
-works with Gemini cloud models when you connect a key.
+BionicMetal is a fast, focused front end for the models you already run in
+LM Studio: local models on your Mac, models shared from another device over
+LM Link, or models served by a machine on your network. It adds a chat
+experience, an agent that can read and edit files with your approval, deep
+research with citations, a skills system, and model routing with usage and cost
+tracking. Gemini cloud models work too when you connect your own API key.
 
-BionicMetal is **not** a model downloader and it does not replace LM Studio. It
-is a smaller, faster front end that works with the LM Studio installation you
-already have.
+It is not a model downloader and it does not replace LM Studio.
+
+## What you can do
+
+- **Chat** with any LM Studio model, streaming, with a split pane that shows
+  the conversation beside the model's thinking and tool output.
+- **Work with an agent.** Ask for file or shell work; every change waits for
+  your approval in a modal prompt.
+- **Do deep research.** Multi-step questions produce written, cited reports.
+- **Use many models at once.** Pick the model yourself, or let the dispatcher
+  route work (free models first; paid only when you enable it).
+- **Switch workspaces.** Project folders, other Macs over LM Link, remote
+  machines over SSH.
+- **Add skills** that teach the agent new abilities.
 
 ## Please read this first
 
 BionicMetal is built and maintained mostly by AI agents working under human
-direction. Its code and behavior may contain mistakes that automated checks
-missed. Don't trust it for important work without watching what it does: review
-approval prompts carefully, keep backups of important work, and cross-check its
-answers against other sources before acting on them.
-
-RESTRICTED SECTION (human notes)
-
-I mostly code 8-bit machines these days and haven't compiled a C program in 20 years. I do make some changes as I see mistakes or optimizations, but generally rely on model-cross checking and careful, modular design choices when building to avoid serious issues. Like any software, it relies on competent, vigilant users. Do not trust this software and watch what it does!
-
-END RESTRICTED SECTION
-
-## What you can do
-
-- **Chat** with any LM Studio model — local, on a linked device, or on a remote
-  server — with streaming replies, plus Gemini cloud models when connected.
-- **Work with an agent.** Give it a task and it can look at your files, read
-  them, write changes, and run commands. Anything that changes your files or
-  runs a command waits for your approval.
-- **Do deep research.** Ask a multi-step question and get a written report with
-  citations, assembled automatically by a team of worker agents.
-- **Use many models at once.** Pick a model yourself, or let BionicMetal choose
-  the best one for each job and keep track of usage.
-- **Switch workspaces.** Move between project folders, other Macs (over LM Link
-  or SSH), and remote servers.
-- **Manage skills.** Add reusable "skills" that give the agent new abilities.
-
-## Get started
-
-1. Install [LM Studio](https://lmstudio.ai) and download at least one model.
-2. Download **BionicMetal** from the
-   [releases page](https://github.com/thealmightybuzz/BionicMetal/releases) and
-   drag it into your **Applications** folder.
-3. Open BionicMetal, choose a workspace folder, start the local server, select a
-   model, and start typing.
-
-If macOS blocks the app on first launch, open **System Settings → Privacy &
-Security** and allow BionicMetal to run.
+direction. Code and behavior may contain mistakes that automated checks missed.
+Do not trust it for important work without watching what it does: review
+approvals carefully, keep backups, and cross-check its answers before acting on
+them.
 
 ## What you need
 
-- A Mac with Apple silicon, running macOS 14 or later.
+- A Mac with Apple silicon running macOS 14 or later.
 - [LM Studio](https://lmstudio.ai) with at least one downloaded model.
+- A Gemini API key if you want cloud models (optional).
 
-## Privacy
+The app bundles its own Python runtime for the model router; you do not need to
+install Python or developer tools.
 
-- Your conversations and workspace data stay on your Mac, under the workspace
-  folder you choose.
-- BionicMetal runs the models already in LM Studio; it does not upload your
-  files as part of normal use.
-- If you use a cloud model, that provider receives the prompts you send. Review
-  prompts before sending anything sensitive.
+## Get started
+
+1. Install LM Studio and download a model.
+2. Download BionicMetal from the
+   [releases page](https://github.com/thealmightybuzz/BionicMetal/releases) and
+   drag it into **Applications**.
+3. Open BionicMetal, choose a workspace folder, start the local server, pick a
+   model, and type.
+
+Releases are not notarized yet. If macOS refuses to open the app, right-click
+it, choose **Open**, and confirm; or allow it under **System Settings -
+Privacy & Security**.
+
+## Privacy and safety
+
+- Conversations, files and workspace data stay under the folder you choose.
+- The Gemini API key lives in your login Keychain, not in a file.
+- No telemetry: BionicMetal does not phone home. With no request in flight it
+  holds no network connections.
+- Prompts leave your Mac only when you use a cloud model or explicitly route to
+  a provider; that provider then receives them.
+- Linked-device and peer features are LAN-only by design and are not exposed to
+  the internet.
+- Agent file and shell actions require explicit approval unless you change the
+  tool policy.
+
+## Known limitations
+
+- Apple silicon only; Intel Macs and Windows are not supported.
+- Not signed or notarized yet (Gatekeeper requires a right-click **Open** on
+  first launch).
+- Large local models need enough unified memory; memory use is shown in the
+  app.
+- AI-generated code: verify results and keep backups.
 
 ## More help
 
-- [User guide](GUIDE.md) — step-by-step instructions for everything above.
-- [Changelog](CHANGELOG.md) — what's new and fixed in each version.
+- [User guide](GUIDE.md) - step-by-step instructions.
+- [Changelog](CHANGELOG.md) - what changed in each release.
+- [Developing](docs/DEVELOPING.md) - build, test, and architecture notes.

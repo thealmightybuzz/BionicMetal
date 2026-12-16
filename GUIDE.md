@@ -2,8 +2,8 @@
 
 | | |
 | --- | --- |
-| App version | 0.28.2 (dispatcher 0.4.1) |
-| Guide revision | 9 |
+| App version | 0.33.x (dispatcher 0.6.x) |
+| Guide revision | 10 |
 | Updated | 2026-12-15 |
 
 ## Welcome

@@ -136,6 +136,7 @@ struct ContentView: View {
     @StateObject private var panes = PaneStore()
     @StateObject private var ui = UIState()
     @StateObject private var modelServer = LMSServerStore()
+    @State private var setupIssues: [String] = []
 
     var body: some View {
         VStack(spacing: 0) {
@@ -149,6 +150,10 @@ struct ContentView: View {
         }
         .background(AppTheme.surface.ignoresSafeArea())
         .background(WindowTabbingAccessor())
+        .overlay {
+            if !setupIssues.isEmpty { setupOverlay }
+        }
+        .onAppear { checkSetup() }
         // Default typeface for the whole window; views that need compact
         // chrome still set their own sizes explicitly.
         .font(.custom(MarkdownRenderer.familyName, size: MarkdownRenderer.baseSize))
@@ -228,6 +233,49 @@ struct ContentView: View {
         .overlay(alignment: .top) {
             Rectangle().fill(AppTheme.separator).frame(height: 1)
         }
+    }
+
+    /// First-launch environment check: name the missing prerequisite instead of
+    /// failing mid-request.
+    private func checkSetup() {
+        var issues: [String] = []
+        if LMSExecutable.locate() == nil {
+            issues.append("LM Studio was not found. Install it from lmstudio.ai, "
+                          + "open it once, then click Recheck.")
+        }
+        if RouterClient.locateScript() == nil {
+            issues.append("The model router is missing from the app bundle. "
+                          + "Reinstall BionicMetal from the releases page.")
+        }
+        setupIssues = issues
+    }
+
+    private var setupOverlay: some View {
+        ZStack {
+            Color.black.opacity(0.72).ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 12) {
+                Text("BionicMetal needs one more step")
+                    .font(.system(size: 14, weight: .semibold))
+                ForEach(setupIssues, id: \.self) { issue in
+                    Text("- " + issue)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack {
+                    Spacer()
+                    Button("Recheck") { checkSetup() }
+                    Button("Continue anyway") { setupIssues = [] }
+                        .keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding(20)
+            .frame(maxWidth: 460)
+            .background(AppTheme.elevated, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12)
+                .stroke(.white.opacity(0.15), lineWidth: 1))
+        }
+        .transition(.opacity)
     }
 
     private var appBar: some View {
@@ -788,6 +836,8 @@ private final class SettingsDraft: ObservableObject {
 }
 
 private struct SettingsView: View {
+    @State private var apiKeyField = ""
+    @State private var keyStored = false
     @ObservedObject var panes: PaneStore
     @Environment(\.dismiss) private var dismiss
     @StateObject private var draft = SettingsDraft()
@@ -816,14 +866,36 @@ private struct SettingsView: View {
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 400)
             }
-            HStack(spacing: 6) {
-                Image(systemName: chat.geminiKeyAvailable
-                      ? "checkmark.circle.fill" : "exclamationmark.triangle")
-                Text(chat.geminiKeyAvailable
-                     ? "Cloud provider: Gemini key detected"
-                     : "Cloud provider: set GEMINI_API_KEY (or the dispatcher config in Application Support)")
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Gemini API key (stored in your login Keychain, never in a file)")
+                    .font(.caption).opacity(0.7)
+                HStack(spacing: 8) {
+                    SecureField("paste key", text: $apiKeyField)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 300)
+                    Button("Save") {
+                        let trimmed = apiKeyField
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty { Keychain.save(trimmed) }
+                        apiKeyField = ""
+                        keyStored = Keychain.read() != nil
+                    }
+                    Button("Clear") {
+                        Keychain.delete()
+                        apiKeyField = ""
+                        keyStored = false
+                    }
+                }
+                HStack(spacing: 6) {
+                    Image(systemName: keyStored
+                          ? "checkmark.circle.fill" : "exclamationmark.triangle")
+                    Text(keyStored
+                         ? "Cloud provider: key in Keychain"
+                         : "Cloud provider: no key stored - add one above")
+                }
+                .font(.caption)
             }
-            .font(.caption)
+            .onAppear { keyStored = Keychain.read() != nil }
             Divider()
             VStack(alignment: .leading, spacing: 8) {
                 HStack {

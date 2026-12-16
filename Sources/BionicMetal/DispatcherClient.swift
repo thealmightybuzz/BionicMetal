@@ -4,7 +4,7 @@ import Foundation
 /// the repository `VERSION` file by `scripts/bump_version.sh` and is surfaced
 /// in the BionicMetal status strip.
 public enum DispatcherCoreInfo {
-    public static let version = "0.6.1"
+    public static let version = "0.6.2"
 }
 
 /// Thin Swift bridge to the dispatcher (`Dispatcher/router.py`).
@@ -83,9 +83,15 @@ public struct RouterClient: Sendable {
         }
     }
 
-    /// Finder-launched apps inherit a minimal PATH, so prefer an absolute
-    /// interpreter. The router is stdlib-only; any Python 3.9+ works.
+    /// The app bundles its own CPython (Resources/python) so it never depends
+    /// on the user installing Python or developer tools. Fall back to a system
+    /// interpreter only if the bundle is missing one.
     public static func locatePython() -> URL {
+        if let bundled = Bundle.main.resourceURL?
+            .appendingPathComponent("python/bin/python3"),
+           FileManager.default.isExecutableFile(atPath: bundled.path) {
+            return bundled
+        }
         let candidates = [
             "/opt/homebrew/bin/python3",
             "/usr/local/bin/python3",
@@ -210,6 +216,7 @@ public struct RouterClient: Sendable {
             if let primary = RouterPrimaryModel.identifier {
                 env["MODEL_ROUTER_PRIMARY_MODEL"] = primary
             }
+            if let key = Keychain.read() { env["GEMINI_API_KEY"] = key }
             process.environment = env
 
             let outPipe = Pipe()
@@ -452,6 +459,7 @@ public struct RouterClient: Sendable {
         process.arguments = commandArguments(args)
         var env = ProcessInfo.processInfo.environment
         env["MODEL_ROUTER_WORKSPACE"] = Self.workspaceID
+        if let key = Keychain.read() { env["GEMINI_API_KEY"] = key }
         process.environment = env
 
         let outPipe = Pipe()

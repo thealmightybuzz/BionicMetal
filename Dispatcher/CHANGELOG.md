@@ -3,6 +3,14 @@
 All notable changes to the BionicMetal dispatcher core are documented here.
 Versioning: SemVer, maintained independently from the BionicMetal app.
 
+## v0.6.2 — 2026-12-15
+### Added
+- API keys may live in the login Keychain (checked after the environment and
+  before config.json); the app passes the key it owns via GEMINI_API_KEY.
+### Security
+- Queue prompt bodies, lock files and runner logs are repaired to 0600 on
+  every run, covering files written by builds that predate `_write_private`.
+
 ## v0.6.0 — 2026-12-15
 ### Changed
 - **The primary interaction model owns the conversation.** The app exports
