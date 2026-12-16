@@ -10,7 +10,8 @@ going while that work runs. Available to a model only when the pane is in
   folder shown in the app bar). The working directory is the workspace, paths
   are sandbox-checked (symlinks resolved, escapes rejected), and output is
   captured.
-- Default wall clock is **30 s** (`BIONIC_METAL_SHELL_TIMEOUT` raises it). On
+- Default wall clock is **30 s** (`COWCAT_AI_SHELL_TIMEOUT` raises it; the legacy
+  `BIONIC_METAL_SHELL_TIMEOUT` / `METAL_BIONIC_SHELL_TIMEOUT` still work). On
   timeout the whole process group is killed, so nothing keeps running behind
   the agent's back.
 - Long-running work therefore belongs in the dispatcher, not in `run_shell`.
