@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 extension Notification.Name {
     static let showMarkdownViewer = Notification.Name("BionicMetal.ShowMarkdownViewer")
+    static let showSettingsSheet = Notification.Name("BionicMetal.ShowSettings")
 }
 
 struct MarkdownFile: Identifiable, Hashable {

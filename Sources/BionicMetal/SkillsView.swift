@@ -96,12 +96,19 @@ struct SkillsView: View {
         .padding(.horizontal, 16).padding(.vertical, 12)
     }
 
+    /// Home-relative display: a user's home path must never appear on screen
+    /// (or in a screenshot).
+    private func shortPath(_ path: String) -> String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return path.hasPrefix(home) ? "~" + path.dropFirst(home.count) : path
+    }
+
     private var detail: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 if let skill = selectedSkill {
                     Text(skill.displayName).font(.system(size: 16, weight: .bold))
-                    Text(skill.id)
+                    Text(shortPath(skill.id))
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)

@@ -21,6 +21,16 @@ endorsed by, or connected to LM Studio Ltd.** "LM Studio", "Bionic" and
 "LM Link" are their owner's trademarks and are used only to describe
 interoperability.
 
+## Screenshots
+
+| | |
+| --- | --- |
+| **Conversation + activity**<br><img src="docs/images/main.png" width="100%" alt="Chat with the conversation on the left and dispatcher/thinking panes on the right"> | **Settings**<br><img src="docs/images/settings.png" width="100%" alt="Settings: workspace, server URL, Keychain API key, always-allowed tools, workspaces"> |
+| **Local model server**<br><img src="docs/images/modelserver.png" width="100%" alt="Model server page: loaded models, load options, available models"> | **Router dashboard**<br><img src="docs/images/router.png" width="100%" alt="Router dashboard: quota, workspaces, queue, blacklist, cost"> |
+| **Skills**<br><img src="docs/images/skills.png" width="100%" alt="Skills manager with per-skill settings"> | |
+
+Screenshots come from a throwaway demo workspace; no personal data is shown.
+
 ## What you can do
 
 - **Chat** with any LM Studio model, streaming, with a split pane that shows

@@ -4,6 +4,23 @@ All notable changes to cowcat.ai are documented here. Releases before
 v0.40.0 shipped as "BionicMetal"; entries below use the current name.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.40.1 — 2026-12-16
+### Added
+- Screenshots in the README: conversation + activity panes, Settings, Local
+  Model Server, Router Dashboard, Skills - captured from a throwaway demo
+  workspace with home paths and device names removed.
+- Standard Cmd-, shortcut for Settings (File > Settings...).
+
+### Fixed
+- Device policy was read from the pre-rename directory
+  (`Application Support/BionicMetal`), so exclusions and paired peers were
+  silently ignored after the rename; the path now follows cowcat.ai and migrates
+  the legacy file once.
+- Router dashboard header no longer wraps mid-word ("Paid mod-els", vertical
+  "Protocol") at narrow widths: two rows, single-line labels.
+- Model Server footer shows the binary name ("lms") with the full path in the
+  tooltip; Skills detail shows `~/...` instead of the home directory - home
+  paths never appear on screen.
 ## v0.40.0 — 2026-12-15 (release)
 ### Changed
 - **Project renamed to cowcat.ai.** "cowcat.ai" sat too close to LM Studio's

@@ -117,61 +117,78 @@ struct RouterDashboardView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 10) {
-            SheetTitle(systemImage: "chart.bar.doc.horizontal", title: "Router Dashboard")
-            if let date = model.status["date"] as? String {
-                Text(date).font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.5))
-            }
-            if let key = model.status["gemini_key_present"] as? Bool {
-                Text(key ? "Gemini key: present" : "Gemini key: missing")
-                    .font(.system(size: 9, design: .monospaced))
-                    .foregroundStyle(key ? .green : .orange)
-            }
-            if let billing = model.status["billing_active"] as? Bool {
-                Text(billing ? "billing: active" : "billing: inactive")
-                    .font(.system(size: 9, design: .monospaced))
-                    .foregroundStyle(billing ? .green : .white.opacity(0.45))
-            }
-            if let pro = model.status["gemini_pro_disabled"] as? Bool, pro {
-                Text("pro: disabled")
-                    .font(.system(size: 9, design: .monospaced))
-                    .foregroundStyle(.red)
-            }
-            Spacer()
-            Toggle("Paid models", isOn: Binding(
-                get: { model.paidEnabled },
-                set: { newValue in Task { await model.setPaid(newValue) } }))
-            .toggleStyle(.switch)
-            .controlSize(.mini)
-            .help("One switch for every BionicMetal instance on this Mac. Off by "
-                  + "default: free models are always tried first (free -> free "
-                  + "complex -> paid -> paid complex).")
-            Picker("Protocol", selection: Binding(
-                get: { routerControl.enabled },
-                set: { newValue in routerControl.enabled = newValue })) {
-                Text("Single model").tag(false)
-                Text("Dispatcher").tag(true)
-            }
-            .pickerStyle(.segmented)
-            .frame(width: 190)
-            .font(.system(size: 9, design: .monospaced))
-            Picker("Policy", selection: $routerControl.policy) {
-                ForEach(RouterControlSettings.policies, id: \.self) { policy in
-                    Text(policy).tag(policy)
+        // Two rows: identity + status on top, controls below. A single row
+        // wrapped mid-word at narrow widths ("Paid mod-els") and broke the
+        // layout; every label here is now single-line and fixed-size.
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                SheetTitle(systemImage: "chart.bar.doc.horizontal",
+                           title: "Router Dashboard")
+                if let date = model.status["date"] as? String {
+                    Text(date).font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.5))
                 }
+                if let key = model.status["gemini_key_present"] as? Bool {
+                    Text(key ? "key: present" : "key: missing")
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(key ? .green : .orange)
+                }
+                if let billing = model.status["billing_active"] as? Bool {
+                    Text(billing ? "billing: active" : "billing: inactive")
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(billing ? .green : .white.opacity(0.45))
+                }
+                if let pro = model.status["gemini_pro_disabled"] as? Bool, pro {
+                    Text("pro: disabled")
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(.red)
+                }
+                Spacer(minLength: 8)
+                Button("Close") { dismiss() }
             }
-            .labelsHidden()
-            .frame(width: 120)
-            .disabled(!routerControl.enabled)
-            Toggle("Show task text", isOn: $showTaskText)
-                .toggleStyle(.checkbox)
+            .lineLimit(1)
+            .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 10) {
+                Toggle("Paid", isOn: Binding(
+                    get: { model.paidEnabled },
+                    set: { newValue in Task { await model.setPaid(newValue) } }))
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .lineLimit(1)
+                .fixedSize()
+                .help("One switch for every cowcat.ai instance on this Mac. Off by "
+                      + "default: free models are always tried first (free -> free "
+                      + "complex -> paid -> paid complex).")
+                Picker("Protocol", selection: Binding(
+                    get: { routerControl.enabled },
+                    set: { newValue in routerControl.enabled = newValue })) {
+                    Text("Single model").tag(false)
+                    Text("Dispatcher").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 190)
                 .font(.system(size: 9, design: .monospaced))
-            Button(model.loading ? "Refreshing..." : "Refresh") {
-                Task { await model.refresh() }
+                Picker("Policy", selection: $routerControl.policy) {
+                    ForEach(RouterControlSettings.policies, id: \.self) { policy in
+                        Text(policy).tag(policy)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 120)
+                .disabled(!routerControl.enabled)
+                Toggle("Show task text", isOn: $showTaskText)
+                    .toggleStyle(.checkbox)
+                    .font(.system(size: 9, design: .monospaced))
+                    .lineLimit(1)
+                    .fixedSize()
+                Spacer(minLength: 8)
+                Button(model.loading ? "Refreshing..." : "Refresh") {
+                    Task { await model.refresh() }
+                }
+                .disabled(model.loading)
             }
-            .disabled(model.loading)
-            Button("Close") { dismiss() }
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
     }

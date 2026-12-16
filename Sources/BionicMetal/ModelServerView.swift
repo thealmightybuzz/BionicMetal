@@ -327,9 +327,13 @@ struct ModelServerView: View {
         HStack(spacing: 6) {
             Text("Backend")
                 .foregroundStyle(.white.opacity(0.45))
-            Text(store.executablePath ?? "lms not found - install LM Studio or set LMS_BIN")
+            // Show only the binary name; the full path lives in the tooltip so
+            // home directories never appear on screen (or in screenshots).
+            Text(store.executablePath.map { ($0 as NSString).lastPathComponent }
+                 ?? "lms not found - install LM Studio or set LMS_BIN")
                 .lineLimit(1)
                 .truncationMode(.middle)
+                .help(store.executablePath ?? "lms not found")
             Spacer()
             Menu {
                 if let local = store.sources.localDeviceIdentifier {
