@@ -8,13 +8,13 @@ import Foundation
 /// tool calls, so the model never has to shell out or read a skill file.
 ///
 /// Contract:
-///   dispatcher_interact → returns an interaction id immediately, then the
+///   dispatcher_interact -> returns an interaction id immediately, then the
 ///                         model keeps working instead of blocking
-///   dispatcher_updates  → incremental progress events for one job
-///   dispatcher_result   → terminal state plus returned data (may wait briefly)
-///   dispatcher_jobs     → everything this workspace has in flight
-///   dispatcher_inbox    → completions that landed since the model last looked
-///   dispatcher_cancel   → stop a queued or running job
+///   dispatcher_updates  -> incremental progress events for one job
+///   dispatcher_result   -> terminal state plus returned data (may wait briefly)
+///   dispatcher_jobs     -> everything this workspace has in flight
+///   dispatcher_inbox    -> completions that landed since the model last looked
+///   dispatcher_cancel   -> stop a queued or running job
 enum DispatcherTools {
     static let toolNames: Set<String> = [
         "dispatcher_interact", "dispatcher_updates", "dispatcher_result",
@@ -115,7 +115,7 @@ enum DispatcherTools {
                  registry: adds newly available models, retires models the API \
                  no longer serves, and can ask a working free model to classify \
                  new entries. Call it only when the user asks to refresh, \
-                 update, or check which models are available — occasionally, \
+                 update, or check which models are available - occasionally, \
                  not on every turn. Returns the names of added and removed \
                  models plus counts; relay the summary briefly.
                  """,
@@ -229,12 +229,12 @@ enum DispatcherTools {
             let model = row["model"] as? String ?? ""
             var line = "- \(id) \(state)" + (model.isEmpty ? "" : " via \(model)")
             if let error = row["error"] as? String, !error.isEmpty {
-                line += " — error: \(error)"
+                line += " - error: \(error)"
             }
             lines.append(line)
         }
         if unread.count > limit {
-            lines.append("- …and \(unread.count - limit) more (dispatcher_inbox)")
+            lines.append("- ...and \(unread.count - limit) more (dispatcher_inbox)")
         }
         return lines.joined(separator: "\n")
     }
@@ -245,7 +245,7 @@ enum DispatcherTools {
     You are the primary interaction model: you talk to the user and you own the \
     plan. The dispatcher runs subtasks on other models. To use it, split the \
     work into independent subtasks and call dispatcher_interact once per \
-    subtask — several calls in a row run IN PARALLEL; dispatcher_result and \
+    subtask - several calls in a row run IN PARALLEL; dispatcher_result and \
     dispatcher_updates read them back, dispatcher_inbox lists finished work. \
     The dispatcher never routes work back to you, so give each subtask a \
     self-contained prompt with the context it needs, then synthesise the \

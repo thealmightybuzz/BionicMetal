@@ -148,7 +148,7 @@ struct ResearchView: View {
                     Text(task.question)
                         .font(.system(size: 17, weight: .semibold))
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("\(task.depth.label) · reasoning \(task.reasoning ?? "high") · \(task.scopes.map(\.label).joined(separator: " + ")) · \(task.engine?.label ?? ResearchEngine.native.label)")
+                    Text("\(task.depth.label) - reasoning \(task.reasoning ?? "high") - \(task.scopes.map(\.label).joined(separator: " + ")) - \(task.engine?.label ?? ResearchEngine.native.label)")
                         .font(.system(size: 9, design: .monospaced))
                         .foregroundStyle(.white.opacity(0.55))
                     if let catalog = task.modelCatalog {
@@ -158,7 +158,7 @@ struct ResearchView: View {
                             .lineLimit(3)
                     }
                     if let limit = task.paidTokenLimit, limit > 0 {
-                        Text("Paid tokens ≈ \(task.metrics.paidTokens) / \(limit)")
+                        Text("Paid tokens ~ \(task.metrics.paidTokens) / \(limit)")
                             .font(.system(size: 9, design: .monospaced))
                             .foregroundStyle(.orange.opacity(0.85))
                     }
@@ -176,7 +176,7 @@ struct ResearchView: View {
                     Button("Cancel", role: .destructive) { store.cancel(task.id) }
                 }
                 Spacer()
-                Text("\(task.sources.count)/\(task.budget.maxSources) sources · "
+                Text("\(task.sources.count)/\(task.budget.maxSources) sources - "
                      + "\(task.workers.filter { $0.state == .completed }.count)/\(max(task.workers.count, task.budget.maxWorkers)) workers")
                     .font(.system(size: 9, design: .monospaced))
                     .foregroundStyle(.white.opacity(0.5))
@@ -243,7 +243,7 @@ struct ResearchView: View {
                         Text("tokens for this project")
                             .font(.system(size: 9, design: .monospaced))
                             .foregroundStyle(.white.opacity(0.5))
-                        Button(draft.approvalTopic.isEmpty ? "Request approval…" : "Approval set") {
+                        Button(draft.approvalTopic.isEmpty ? "Request approval..." : "Approval set") {
                             showApproval = true
                         }
                         .disabled(draft.question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -291,8 +291,8 @@ struct ResearchView: View {
                 rolePicker("Verifier", selection: $draft.verifierModelID)
                     .disabled(routerControl.enabled)
                 if let auto = discovery.autoAssignments(paidAllowed: paid.allowPaidModels) {
-                    Text("Fallback assignment: lead \(candidateName(auto.lead)) · "
-                         + "workers \(candidateName(auto.worker)) · "
+                    Text("Fallback assignment: lead \(candidateName(auto.lead)) - "
+                         + "workers \(candidateName(auto.worker)) - "
                          + "verifier \(candidateName(auto.verifier))")
                         .font(.system(size: 9, design: .monospaced))
                         .foregroundStyle(.white.opacity(0.48))
@@ -306,8 +306,8 @@ struct ResearchView: View {
                             color: .orange)
                 }
                 let budget = draft.depth.budget
-                Text("Limits: \(draft.workerCount) workers · \(budget.maxSources) sources · "
-                     + "\(budget.maxQueries) queries · \(budget.maxDurationSeconds / 60) min · "
+                Text("Limits: \(draft.workerCount) workers - \(budget.maxSources) sources - "
+                     + "\(budget.maxQueries) queries - \(budget.maxDurationSeconds / 60) min - "
                      + "~\(budget.maxTokens.formatted()) tokens")
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(.white.opacity(0.52))
@@ -385,7 +385,7 @@ struct ResearchView: View {
             Picker(title, selection: selection) {
                 Text("Auto").tag("auto")
                 ForEach(discovery.allowedCandidates(paidAllowed: paid.allowPaidModels)) { candidate in
-                    Text("\(candidate.label) · \(candidate.sourceLabel)")
+                    Text("\(candidate.label) - \(candidate.sourceLabel)")
                         .tag(candidate.id)
                 }
             }
@@ -445,7 +445,7 @@ struct ResearchView: View {
             guard let id else { return "legacy model" }
             return catalog.first(where: { $0.id == id })?.label ?? id
         }
-        return "Lead: \(name(task.leadModelID)) · Workers: \(name(task.workerModelID)) · "
+        return "Lead: \(name(task.leadModelID)) - Workers: \(name(task.workerModelID)) - "
             + "Verifier: \(name(task.verifierModelID))"
     }
 
@@ -576,7 +576,7 @@ struct ResearchView: View {
                         Text(source.title)
                             .font(.system(size: 11, weight: .semibold))
                             .lineLimit(1)
-                        Text("\(source.kind.rawValue) · \(source.location)")
+                        Text("\(source.kind.rawValue) - \(source.location)")
                             .font(.system(size: 9, design: .monospaced))
                             .foregroundStyle(.white.opacity(0.5))
                             .lineLimit(2)
@@ -637,7 +637,7 @@ struct ResearchView: View {
                 .foregroundStyle(.yellow.opacity(0.8))
             Divider().overlay(AppTheme.separator)
             HStack(spacing: 8) {
-                TextField("Ask a follow-up…", text: $draft.followUp)
+                TextField("Ask a follow-up...", text: $draft.followUp)
                     .textFieldStyle(.roundedBorder)
                 Button("Ask") {
                     store.followUp(task.id, question: draft.followUp)

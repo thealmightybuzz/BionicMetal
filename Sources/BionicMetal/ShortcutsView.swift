@@ -5,21 +5,21 @@ struct ShortcutsView: View {
 
     private let groups: [(String, [(String, String)])] = [
         ("Windows & panes", [
-            ("⌘T", "New window tab"),
-            ("⌘W", "Close window"),
-            ("⌘`", "Cycle windows"),
-            ("⌃⌘F", "Enter full screen"),
+            ("Cmd+T", "New window tab"),
+            ("Cmd+W", "Close window"),
+            ("Cmd+`", "Cycle windows"),
+            ("Ctrl+Cmd+F", "Enter full screen"),
         ]),
         ("Workspace tools", [
-            ("⇧⌘M", "Open Markdown viewer"),
-            ("⇧⌘K", "Open Skills manager"),
-            ("⇧⌘L", "Open Local Model Server"),
-            ("⇧⌘R", "Open Deep Research"),
-            ("⇧⌘D", "Open Router Dashboard"),
-            ("⇧⌘/", "Show keyboard shortcuts"),
+            ("Shift+Cmd+M", "Open Markdown viewer"),
+            ("Shift+Cmd+K", "Open Skills manager"),
+            ("Shift+Cmd+L", "Open Local Model Server"),
+            ("Shift+Cmd+R", "Open Deep Research"),
+            ("Shift+Cmd+D", "Open Router Dashboard"),
+            ("Shift+Cmd+/", "Show keyboard shortcuts"),
         ]),
         ("Chat", [
-            ("⌘↩", "Send message"),
+            ("Cmd+Enter", "Send message"),
             ("Esc", "Close a sheet or deny an approval"),
         ]),
     ]

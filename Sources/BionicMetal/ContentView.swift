@@ -79,24 +79,32 @@ private struct SplitHandleView: View {
     let onDrag: (CGFloat) -> Void
     let onEnd: () -> Void
     let onReset: () -> Void
+    @State private var hovering = false
 
     var body: some View {
         ZStack {
+            // Invisible until the pointer enters the (deliberately wide) hit
+            // area, then it fades in as a line with a grip.
             Rectangle()
-                .fill(AppTheme.separator)
+                .fill(AppTheme.focus.opacity(hovering ? 0.55 : 0))
                 .frame(width: 1)
             Capsule()
-                .fill(AppTheme.focus.opacity(0.55))
-                .frame(width: 3, height: 36)
+                .fill(AppTheme.focus.opacity(hovering ? 0.90 : 0))
+                .frame(width: 3, height: 48)
             VStack(spacing: 3) {
                 ForEach(0..<3, id: \.self) { _ in
                     Circle()
-                        .fill(.white.opacity(0.55))
+                        .fill(.white.opacity(hovering ? 0.90 : 0))
                         .frame(width: 2, height: 2)
                 }
             }
         }
-        .frame(width: 10)
+        .frame(width: 18)
+        .onHover { inside in
+            hovering = inside
+            if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+        }
+        .animation(.easeOut(duration: 0.12), value: hovering)
         .frame(maxHeight: .infinity)
         .contentShape(Rectangle())
         .gesture(
@@ -105,7 +113,7 @@ private struct SplitHandleView: View {
                 .onEnded { _ in onEnd() }
         )
         .onTapGesture(count: 2) { onReset() }
-        .help("Drag to resize panes; double-click to reset")
+        .help("Drag to resize; double-click to reset")
         .accessibilityLabel("Resize split panes")
     }
 }
@@ -240,15 +248,15 @@ struct ContentView: View {
                             Label(project.name
                                   + (project.workingDirectory.standardizedFileURL.path
                                      == panes.primary.workspaceURL.standardizedFileURL.path
-                                     ? "  ✓" : ""),
+                                     ? "  [x]" : ""),
                                   systemImage: "folder")
                         }
                     }
                 }
                 Divider()
                 Button("Refresh project list") { panes.refreshBionicProjects() }
-                Button("Import from Bionic…") { ui.showBionicImport = true }
-                Button("Choose another folder…") { ui.showSettings = true }
+                Button("Import from Bionic...") { ui.showBionicImport = true }
+                Button("Choose another folder...") { ui.showSettings = true }
                 Button("Reveal in Finder") {
                     NSWorkspace.shared.open(panes.primary.workspaceURL)
                 }
@@ -263,14 +271,14 @@ struct ContentView: View {
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            .help("Workspace folder — open a Bionic project or another folder")
+            .help("Workspace folder - open a Bionic project or another folder")
             Spacer()
             AppBarAction(icon: "binoculars.fill",
-                         help: "Deep Research (⇧⌘R)") {
+                         help: "Deep Research (Shift+Cmd+R)") {
                 ui.showResearch = true
             }
             AppBarAction(icon: "chart.bar.doc.horizontal",
-                         help: "Router Dashboard (⇧⌘D)") {
+                         help: "Router Dashboard (Shift+Cmd+D)") {
                 ui.showRouter = true
             }
             toolsMenu
@@ -281,7 +289,7 @@ struct ContentView: View {
             }
             AppBarAction(
                 icon: "server.rack",
-                help: "Local model server (⇧⌘L)",
+                help: "Local model server (Shift+Cmd+L)",
                 badge: modelServer.server == nil
                     ? .gray : (modelServer.isRunning ? .green : .red)
             ) {
@@ -301,15 +309,15 @@ struct ContentView: View {
 
     private var toolsMenu: some View {
         Menu {
-            Button("Markdown Viewer…") { ui.showMarkdown = true }
-            Button("Skills…") { ui.showSkills = true }
-            Button("Router Dashboard…") { ui.showRouter = true }
+            Button("Markdown Viewer...") { ui.showMarkdown = true }
+            Button("Skills...") { ui.showSkills = true }
+            Button("Router Dashboard...") { ui.showRouter = true }
             if panes.primary.activeWorkspace.sshConfig != nil {
                 Divider()
-                Button("Remote Workspace Files…") { ui.showRemoteFiles = true }
+                Button("Remote Workspace Files...") { ui.showRemoteFiles = true }
             }
             Divider()
-            Button("Keyboard Shortcuts…") { ui.showShortcuts = true }
+            Button("Keyboard Shortcuts...") { ui.showShortcuts = true }
         } label: {
             Image(systemName: "wrench.and.screwdriver")
                 .frame(width: 22, height: 20)
@@ -357,13 +365,13 @@ struct ContentView: View {
                 Button {
                     panes.switchWorkspace(ws.id)
                 } label: {
-                    Label(ws.name + (ws.id == panes.primary.activeWorkspaceID ? "  ✓" : ""),
+                    Label(ws.name + (ws.id == panes.primary.activeWorkspaceID ? "  [x]" : ""),
                           systemImage: workspaceIcon(ws))
                 }
             }
             Divider()
             Button("Refresh devices") { Task { await panes.refreshAll() } }
-            Button("Manage workspaces…") { ui.showSettings = true }
+            Button("Manage workspaces...") { ui.showSettings = true }
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: workspaceIcon(panes.primary.activeWorkspace))
@@ -427,7 +435,7 @@ struct ChatPaneView: View {
                     .frame(width: activityWidth)
                     .frame(maxHeight: .infinity)
                     .overlay(alignment: .topLeading) {
-                        panelTag("THINKING · TOOLS",
+                        panelTag("THINKING - TOOLS",
                                  color: Color(nsColor: MarkdownTheme.greenCRT.accent))
                     }
             }
@@ -468,7 +476,7 @@ struct ChatPaneView: View {
                 ForEach(chat.sessions) { session in
                     Menu(session.title) {
                         Button("Open") { chat.selectSession(session.id) }
-                        Button("Delete…", role: .destructive) {
+                        Button("Delete...", role: .destructive) {
                             sessionPendingDelete = session
                         }
                     }
@@ -503,23 +511,23 @@ struct ChatPaneView: View {
                     let lmsCloud = chat.models.filter(\.isLMStudioCloud)
                     let cloud = chat.models.filter { $0.isCloud }
                     Section(chat.activeWorkspace.kind == .remoteHTTP
-                            ? "LM Studio · remote endpoint"
+                            ? "LM Studio - remote endpoint"
                             : chat.activeWorkspace.kind == .linkDevice
-                                ? "LM Link · \(chat.activeWorkspace.name)"
-                                : "LM Studio · local + LM Link") {
+                                ? "LM Link - \(chat.activeWorkspace.name)"
+                                : "LM Studio - local + LM Link") {
                         ForEach(local) { model in
                             Button(model.label) { chat.selectModel(model.id) }
                         }
                     }
                     if !lmsCloud.isEmpty {
-                        Section("Cloud · LM Studio") {
+                        Section("Cloud - LM Studio") {
                             ForEach(lmsCloud) { model in
                                 Button(model.label) { chat.selectModel(model.id) }
                             }
                         }
                     }
                     if !cloud.isEmpty {
-                        Section("Cloud · Gemini free tier") {
+                        Section("Cloud - Gemini free tier") {
                             ForEach(cloud) { model in
                                 Button(model.label) { chat.selectModel(model.id) }
                             }
@@ -656,7 +664,7 @@ struct ChatPaneView: View {
     private var thinkingPill: some View {
         HStack(spacing: 8) {
             ThinkingDots()
-            Text("thinking…")
+            Text("thinking...")
                 .font(.system(size: 12, weight: .semibold, design: .monospaced))
                 .foregroundStyle(.cyan)
             Text(chat.status)
@@ -674,7 +682,7 @@ struct ChatPaneView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Image(systemName: "lock.shield")
-                Text("Approval required — \(pending.call.name)")
+                Text("Approval required - \(pending.call.name)")
                     .font(.system(size: 13, weight: .semibold))
             }
             if let reason = pending.reviewReason {
@@ -708,7 +716,7 @@ struct ChatPaneView: View {
 
     private var inputBar: some View {
         HStack(spacing: 10) {
-            TextField("Message…", text: $chat.input)
+            TextField("Message...", text: $chat.input)
                 .textFieldStyle(.plain)
                 .font(.system(size: 14))
                 .onSubmit { chat.send() }
@@ -755,7 +763,7 @@ private struct SettingsView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer()
-                    Button("Choose…") { chooseFolder() }
+                    Button("Choose...") { chooseFolder() }
                 }
             }
             VStack(alignment: .leading, spacing: 6) {
@@ -784,7 +792,7 @@ private struct SettingsView: View {
                     HStack(spacing: 8) {
                         Image(systemName: settingsIcon(ws))
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(ws.name + (ws.id == chat.activeWorkspaceID ? "  ✓" : ""))
+                            Text(ws.name + (ws.id == chat.activeWorkspaceID ? "  [x]" : ""))
                                 .font(.system(size: 12, weight: .semibold))
                             Text(ws.subtitle)
                                 .font(.system(size: 10, design: .monospaced))
@@ -904,7 +912,7 @@ private struct WindowTabbingAccessor: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
-/// Three-dot pulsing indicator for “thinking in progress”.
+/// Three-dot pulsing indicator for "thinking in progress".
 private struct ThinkingDots: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.4)) { context in

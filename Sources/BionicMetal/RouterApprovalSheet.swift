@@ -128,7 +128,7 @@ struct RouterApprovalSheet: View {
             return
         }
         busy = true
-        status = "Polling \(reviewers.count) free reviewers…"
+        status = "Polling \(reviewers.count) free reviewers..."
         details = ""
         approvals = 0
         denials = 0
@@ -154,11 +154,11 @@ struct RouterApprovalSheet: View {
                 let approved = first.hasPrefix("APPROVE") && !first.hasPrefix("DENY")
                 if approved { approvals += 1 } else { denials += 1 }
                 let oneLine = reply.text.replacingOccurrences(of: "\n", with: " ")
-                details += "\(model): \(approved ? "APPROVE" : "DENY") — "
+                details += "\(model): \(approved ? "APPROVE" : "DENY") - "
                     + String(oneLine.prefix(240)) + "\n"
             } catch {
                 denials += 1
-                details += "\(model): ERROR — \(error.localizedDescription)\n"
+                details += "\(model): ERROR - \(error.localizedDescription)\n"
             }
         }
         do {
@@ -168,7 +168,7 @@ struct RouterApprovalSheet: View {
                                           note: "reviewers: \(reviewers.joined(separator: ", "))")
             if approvals >= 2 && approvals > denials {
                 approvedTopic = cleanTopic
-                status = "Approved \(approvals)–\(denials). Use this topic for the research run."
+                status = "Approved \(approvals)-\(denials). Use this topic for the research run."
             } else {
                 approvedTopic = nil
                 status = "Not approved (\(approvals) approve / \(denials) deny)."

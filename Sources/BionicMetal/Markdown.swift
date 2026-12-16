@@ -1,7 +1,7 @@
 import AppKit
 import CoreText
 
-/// Colour palettes for rendered text. Colour only — no scanlines/effects.
+/// Colour palettes for rendered text. Colour only - no scanlines/effects.
 struct MarkdownTheme {
     var body: NSColor
     var dim: NSColor
@@ -14,14 +14,14 @@ struct MarkdownTheme {
         code: NSColor(calibratedRed: 0.55, green: 0.95, blue: 1.0, alpha: 1.0),
         accent: NSColor(calibratedRed: 0.30, green: 0.95, blue: 1.0, alpha: 1.0))
 
-    /// Amber phosphor — conversation panel.
+    /// Amber phosphor - conversation panel.
     static let amberCRT = MarkdownTheme(
         body: NSColor(calibratedRed: 1.00, green: 0.69, blue: 0.00, alpha: 1.0),
         dim: NSColor(calibratedRed: 0.72, green: 0.45, blue: 0.00, alpha: 1.0),
         code: NSColor(calibratedRed: 1.00, green: 0.85, blue: 0.38, alpha: 1.0),
         accent: NSColor(calibratedRed: 1.00, green: 0.55, blue: 0.10, alpha: 1.0))
 
-    /// Green phosphor — thinking / tool panel.
+    /// Green phosphor - thinking / tool panel.
     static let greenCRT = MarkdownTheme(
         body: NSColor(calibratedRed: 0.22, green: 1.00, blue: 0.40, alpha: 1.0),
         dim: NSColor(calibratedRed: 0.13, green: 0.62, blue: 0.26, alpha: 1.0),
@@ -29,9 +29,9 @@ struct MarkdownTheme {
         accent: NSColor(calibratedRed: 0.00, green: 1.00, blue: 0.58, alpha: 1.0))
 }
 
-/// Minimal hand-rolled Markdown → NSAttributedString (no dependencies).
+/// Minimal hand-rolled Markdown -> NSAttributedString (no dependencies).
 /// Block support only: # headings (1-3), bullet lists, fenced code blocks,
-/// quotes and paragraphs. Inline markup is intentionally NOT interpreted —
+/// quotes and paragraphs. Inline markup is intentionally NOT interpreted -
 /// `**bold**` renders literally. Base typeface is Atkinson Hyperlegible Mono.
 enum MarkdownRenderer {
     static let bodyColor = MarkdownTheme.highContrast.body
@@ -98,7 +98,7 @@ enum MarkdownRenderer {
                 out.append(heading(String(trimmed.dropFirst(2)), size: baseSize + 9,
                                    weight: .bold, theme: theme))
             } else if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
-                out.append(attributedLine("•  " + trimmed.dropFirst(2),
+                out.append(attributedLine("-  " + trimmed.dropFirst(2),
                                           font: mono(baseSize), color: theme.body,
                                           indent: 16, spacing: 3))
             } else if trimmed.hasPrefix("> ") {

@@ -123,7 +123,7 @@ struct MarkdownViewerView: View {
                     .font(.system(size: 11, design: .monospaced))
                     .opacity(0.7)
                 Spacer()
-                Button("Open…") { library.openPanel() }
+                Button("Open...") { library.openPanel() }
                 Button("Reload") { library.reload() }
                 Button("Close") { dismiss() }
             }
@@ -147,7 +147,7 @@ struct MarkdownViewerView: View {
                     if let attributed = library.current {
                         MarkdownTextView(attributed: attributed)
                     } else {
-                        Text("No markdown files in this workspace.\nUse Open… to pick one.")
+                        Text("No markdown files in this workspace.\nUse Open... to pick one.")
                             .multilineTextAlignment(.center)
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)

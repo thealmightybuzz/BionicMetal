@@ -226,7 +226,7 @@ struct RemoteWorkspaceView: View {
     private var runner: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                TextField("Run a command in the remote workspace root…",
+                TextField("Run a command in the remote workspace root...",
                           text: $browser.command)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit { browser.runCommand() }

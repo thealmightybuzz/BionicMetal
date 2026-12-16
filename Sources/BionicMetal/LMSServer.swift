@@ -13,8 +13,8 @@ enum ModelOrigin: Equatable, Hashable {
     var label: String {
         switch self {
         case .local: return "This Mac"
-        case .lmLink(let name): return "LM Link · \(name)"
-        case .remoteEndpoint(let name): return "Remote endpoint · \(name)"
+        case .lmLink(let name): return "LM Link - \(name)"
+        case .remoteEndpoint(let name): return "Remote endpoint - \(name)"
         case .unknown: return "LM Studio"
         }
     }
@@ -46,7 +46,7 @@ struct LMSServerStatus: Decodable, Equatable {
         try? JSONDecoder().decode(LMSServerStatus.self, from: data)
     }
 
-    /// The lms CLI and the HTTP API can disagree — for example when the
+    /// The lms CLI and the HTTP API can disagree - for example when the
     /// LM Studio app itself serves :1234 and no CLI-managed server process
     /// exists. Chat works whenever the HTTP API answers, so a reachable
     /// /v1/models overrides a stale `running:false`.
@@ -463,12 +463,12 @@ final class LMSServerStore: ObservableObject {
 
     @discardableResult
     func startServer() async -> Bool {
-        await mutate("Starting server…", command: .serverStart, timeout: 120)
+        await mutate("Starting server...", command: .serverStart, timeout: 120)
     }
 
     @discardableResult
     func stopServer() async -> Bool {
-        await mutate("Stopping server…", command: .serverStop, timeout: 60)
+        await mutate("Stopping server...", command: .serverStop, timeout: 60)
     }
 
     @discardableResult
@@ -493,14 +493,14 @@ final class LMSServerStore: ObservableObject {
                 }
             }
         }
-        return await mutate("Loading \(model.title)…",
+        return await mutate("Loading \(model.title)...",
                              command: .load(modelKey: model.modelKey, options: options),
                              timeout: 600)
     }
 
     @discardableResult
     func setPreferredDevice(_ identifier: String) async -> Bool {
-        await mutate("Setting preferred device…",
+        await mutate("Setting preferred device...",
                      command: .setPreferredDevice(identifier: identifier), timeout: 30)
     }
 
@@ -510,7 +510,7 @@ final class LMSServerStore: ObservableObject {
             errorText = "\(origin(for: model).label) models are managed on their device."
             return false
         }
-        return await mutate("Unloading \(model.title)…",
+        return await mutate("Unloading \(model.title)...",
                              command: .unload(identifier: model.identifier), timeout: 120)
     }
 
@@ -539,7 +539,7 @@ final class LMSServerStore: ObservableObject {
 /// Optional per-load model settings, mapped onto `lms load` flags.
 struct LMSLoadOptions: Equatable {
     var contextLength: Int?
-    var gpu: String?        // "off" | "max" | 0.0…1.0 | nil = LM Studio default
+    var gpu: String?        // "off" | "max" | 0.0...1.0 | nil = LM Studio default
     var ttl: Int?
 
     static let `default` = LMSLoadOptions()

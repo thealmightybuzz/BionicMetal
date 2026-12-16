@@ -108,6 +108,6 @@ enum TransportHint {
         guard ns.domain == NSURLErrorDomain, transportCodes.contains(ns.code) else {
             return message
         }
-        return message + " — endpoint uses http; try https://\(host)"
+        return message + " - endpoint uses http; try https://\(host)"
     }
 }

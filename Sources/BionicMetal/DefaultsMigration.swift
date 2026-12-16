@@ -1,6 +1,6 @@
 import Foundation
 
-/// Migrates preferences written before the MetalBionic → BionicMetal rename.
+/// Migrates preferences written before the MetalBionic -> BionicMetal rename.
 /// The bundle identifier changed, so old preferences live in a different
 /// UserDefaults domain; without this, saved workspaces/selection disappear.
 enum DefaultsMigration {

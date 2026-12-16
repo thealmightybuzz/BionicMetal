@@ -62,7 +62,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             return nil
         }
         setTranscript(NSAttributedString(
-            string: "BionicMetal\nbooting chat core…",
+            string: "BionicMetal\nbooting chat core...",
             attributes: [.font: NSFont.systemFont(ofSize: 24),
                          .foregroundColor: NSColor.white]))
     }
@@ -82,7 +82,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             let tail = attr.attributedSubstring(
                 from: NSRange(location: attr.length - 700_000, length: 700_000))
             let marker = NSMutableAttributedString(
-                string: "… earlier context trimmed …\n\n",
+                string: "... earlier context trimmed ...\n\n",
                 attributes: [.font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
                              .foregroundColor: NSColor(calibratedWhite: 0.70, alpha: 1.0)])
             marker.append(tail)
@@ -176,7 +176,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
                                  Int(ceil(suggested.height)) + Int(inset * 2)))
 
         // Reuse the bitmap context when the height is unchanged: the transcript
-        // usually sits at the same size while streaming, and a fresh 4–16 MiB
+        // usually sits at the same size while streaming, and a fresh 4-16 MiB
         // allocation per rebuild is pure churn.
         let ctx: CGContext
         if let cached = cachedContext, cachedHeight == height {

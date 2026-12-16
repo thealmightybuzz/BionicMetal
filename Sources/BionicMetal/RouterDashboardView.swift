@@ -90,7 +90,7 @@ struct RouterDashboardView: View {
             header
             Divider().overlay(AppTheme.separator)
             if model.loading && model.status.isEmpty {
-                ProgressView("Loading router state…")
+                ProgressView("Loading router state...")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
@@ -145,8 +145,8 @@ struct RouterDashboardView: View {
             .toggleStyle(.switch)
             .controlSize(.mini)
             .help("One switch for every BionicMetal instance on this Mac. Off by "
-                  + "default: free models are always tried first (free → free "
-                  + "complex → paid → paid complex).")
+                  + "default: free models are always tried first (free -> free "
+                  + "complex -> paid -> paid complex).")
             Picker("Protocol", selection: Binding(
                 get: { routerControl.enabled },
                 set: { newValue in routerControl.enabled = newValue })) {
@@ -167,7 +167,7 @@ struct RouterDashboardView: View {
             Toggle("Show task text", isOn: $showTaskText)
                 .toggleStyle(.checkbox)
                 .font(.system(size: 9, design: .monospaced))
-            Button(model.loading ? "Refreshing…" : "Refresh") {
+            Button(model.loading ? "Refreshing..." : "Refresh") {
                 Task { await model.refresh() }
             }
             .disabled(model.loading)
@@ -178,7 +178,7 @@ struct RouterDashboardView: View {
 
     private var quotaSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("QUOTA — TODAY (PACIFIC)").sectionHeader()
+            Text("QUOTA - TODAY (PACIFIC)").sectionHeader()
             if families.isEmpty {
                 Text("No quota data yet.").muted()
             } else {
@@ -278,7 +278,7 @@ struct RouterDashboardView: View {
                 }
             }
             if let reservations = model.status["reservations"] as? [String: Any] {
-                Text("Reservations: \(reservations["pending"] as? Int ?? 0) pending · "
+                Text("Reservations: \(reservations["pending"] as? Int ?? 0) pending - "
                      + "\(reservations["unknown"] as? Int ?? 0) unknown")
                     .font(.system(size: 9, design: .monospaced))
                     .foregroundStyle(.white.opacity(0.45))
@@ -391,11 +391,11 @@ struct RouterDashboardView: View {
 
     private var costSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("COST — LAST 7 ACTIVE DAYS").sectionHeader()
+            Text("COST - LAST 7 ACTIVE DAYS").sectionHeader()
             if let totals = model.cost["totals"] as? [String: Any] {
                 let actual = totals["actual_usd"] as? Double ?? 0
                 let notional = totals["notional_usd"] as? Double ?? 0
-                Text(String(format: "actual $%.4f · notional $%.4f", actual, notional))
+                Text(String(format: "actual $%.4f - notional $%.4f", actual, notional))
                     .font(.system(size: 13, weight: .semibold, design: .monospaced))
             }
             ForEach(costFamilies, id: \.0) { name, info in

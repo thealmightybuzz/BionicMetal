@@ -52,7 +52,7 @@ final class ChatModel: ObservableObject {
     @Published var reasoning: String = "auto"
     @Published var serverURLString: String = AppSettings.serverURLString()
     @Published var isStreaming = false
-    @Published var status = "connecting…"
+    @Published var status = "connecting..."
     @Published var pendingApproval: PendingApproval?
     @Published var sessions: [SessionIndexEntry] = []
     @Published var currentSessionId: String = ""
@@ -190,7 +190,7 @@ final class ChatModel: ObservableObject {
     private func rebuildActivity() {
         let out = NSMutableAttributedString()
         if !thinking.isEmpty {
-            out.append(NSAttributedString(string: "THINKING\n", attributes: [
+            out.append(NSAttributedString(string: "== THINKING ==\n", attributes: [
                 .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .semibold),
                 .foregroundColor: Self.activityTheme.accent,
             ]))
@@ -253,7 +253,7 @@ final class ChatModel: ObservableObject {
 
         // Startup stays fast: only local + persisted custom workspaces here.
         // LM Link discovery spawns the `lms` CLI, so it runs asynchronously
-        // (ContentView .task → refreshWorkspaces) and never blocks launch.
+        // (ContentView .task -> refreshWorkspaces) and never blocks launch.
         var all = [WorkspaceStore.localWorkspace()]
         all += WorkspaceStore.customWorkspaces()
         all += WorkspaceStore.cachedLinkWorkspaces()
@@ -412,7 +412,7 @@ final class ChatModel: ObservableObject {
                let url = URL(string: base) {
                 client = LLMClient(baseURL: url)
                 serverURLString = base
-                status = "remote workspace: \(ws.name) · tools off"
+                status = "remote workspace: \(ws.name) - tools off"
             } else {
                 status = "invalid remote workspace URL"
             }
@@ -432,7 +432,7 @@ final class ChatModel: ObservableObject {
             client = LLMClient(baseURL: URL(string: local)!)
             serverURLString = local
             status = ws.kind == .linkDevice
-                ? "linked workspace: \(ws.name) · models via LM Studio bridge"
+                ? "linked workspace: \(ws.name) - models via LM Studio bridge"
                 : "connected"
         }
         tools = makeTools(for: ws)
@@ -544,16 +544,16 @@ final class ChatModel: ObservableObject {
         }
         status = live == nil
             ? (RouterClient.isAvailable
-                ? "LM Studio offline — Gemini via router"
-                : "offline — start the LM Studio server")
+                ? "LM Studio offline - Gemini via router"
+                : "offline - start the LM Studio server")
             : (workspace.kind == .linkDevice && catalog.isEmpty
-                ? "no models loaded on \(workspace.name) — load one in LM Studio"
+                ? "no models loaded on \(workspace.name) - load one in LM Studio"
                 : "connected")
         guard generation == clientGeneration else { return }
         catalog += await ModelCatalog.geminiModels(using: RouterClient())
         models = catalog
         if selectedModel.isEmpty || !catalog.contains(where: { $0.id == selectedModel }) {
-            // On a linked device, prefer that device's own models — never
+            // On a linked device, prefer that device's own models - never
             // silently fall back to a This-Mac model after a device switch.
             selectedModel = (workspace.kind == .linkDevice ? catalog.first?.id : nil)
                 ?? catalog.first(where: { $0.id.hasPrefix("lmstudio:qwen3-14b") })?.id
@@ -563,7 +563,7 @@ final class ChatModel: ObservableObject {
 
     /// A linked-device workspace exposes only that device's own models, so
     /// switching devices actually changes what chat runs on. The link status
-    /// reports each peer's currently loaded models — the ones routable
+    /// reports each peer's currently loaded models - the ones routable
     /// through the local bridge. Falls back to the cached workspace entry if
     /// the live link status is briefly unavailable.
     nonisolated static func scopedModelIDs(ids: [String], workspace: Workspace,
@@ -695,7 +695,7 @@ final class ChatModel: ObservableObject {
         isStreaming = true
         status = toolsEnabled
             ? "thinking via \(modelName) (\(provider.rawValue))"
-            : "thinking via \(modelName) · tools off (remote workspace)"
+            : "thinking via \(modelName) - tools off (remote workspace)"
         streamTask = Task { [weak self] in
             guard let self else { return }
             var rounds = 0
@@ -716,7 +716,7 @@ final class ChatModel: ObservableObject {
                         let policy = ToolPreferences.shared.executionPolicy
                         var review: ToolCheckReview?
                         if policy == .modelCheck {
-                            self.status = "checking \(call.name)…"
+                            self.status = "checking \(call.name)..."
                             review = await self.modelCheck(call, token: token)
                         }
                         if Task.isCancelled { break }
@@ -730,7 +730,7 @@ final class ChatModel: ObservableObject {
                     if Task.isCancelled { break }
                     let result: ToolResult
                     if approved {
-                        self.status = "running \(call.name)…"
+                        self.status = "running \(call.name)..."
                         // Run tools off the main actor: shell calls can wait up to 30 s
                         // and must never freeze the MTKView or the Stop button.
                         let registry = self.tools
@@ -773,7 +773,7 @@ final class ChatModel: ObservableObject {
             // Router ids embed the indexed model path (optionally behind a
             // device segment) while the catalog keys models by modelKey, so
             // match on both, and otherwise hand the path straight to LM
-            // Studio — the local server accepts indexed paths as model ids.
+            // Studio - the local server accepts indexed paths as model ids.
             let rest = String(id.dropFirst("local:".count))
             let path = rest.contains(":")
                 ? String(rest.split(separator: ":").last ?? "")
@@ -891,7 +891,7 @@ final class ChatModel: ObservableObject {
             } else if !calls.isEmpty {
                 messages[last].toolCalls = calls
                 if messages[last].text.isEmpty {
-                    messages[last].text = "🔧 " + calls.map(\.name).joined(separator: ", ")
+                    messages[last].text = "[tool] " + calls.map(\.name).joined(separator: ", ")
                 }
             }
         }
@@ -987,7 +987,7 @@ final class ChatModel: ObservableObject {
         stateDir(workspaceID: activeWorkspaceID).appendingPathComponent("index.json")
     }
 
-    /// One-time move of the pre-rename state directory (`.metal-bionic` →
+    /// One-time move of the pre-rename state directory (`.metal-bionic` ->
     /// `.bionic-metal`) so existing sessions survive the rename.
     private func migrateLegacyBaseDirectoryIfNeeded() {
         let fm = FileManager.default
@@ -1109,7 +1109,7 @@ final class ChatModel: ObservableObject {
             // open a fresh session instead of a blank pane.
             messages = []
             currentSessionId = ""
-            status = "session \(id) could not be opened — started a new session"
+            status = "session \(id) could not be opened - started a new session"
             newSession()
             return
         }
@@ -1256,7 +1256,7 @@ final class ChatModel: ObservableObject {
 
 /// Builds transcript attributed strings for the Metal texture path.
 enum TranscriptBuilder {
-    static let trimMarker = "… earlier context trimmed …\n\n"
+    static let trimMarker = "... earlier context trimmed ...\n\n"
 
     static func welcome() -> NSAttributedString {
         let out = NSMutableAttributedString()
@@ -1265,7 +1265,7 @@ enum TranscriptBuilder {
             .foregroundColor: NSColor.white,
         ]))
         out.append(NSAttributedString(
-            string: "Agent mode · ask a question or request file/shell work. "
+            string: "Agent mode - ask a question or request file/shell work. "
                 + "Tool execution follows the selected safety mode.\n",
             attributes: [
                 .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .regular),
@@ -1296,7 +1296,7 @@ enum TranscriptBuilder {
         let out = NSMutableAttributedString()
         if panel == .activity {
             guard m.role == .tool else { return out }
-            appendLabel("TOOL · \(m.toolName ?? "?")", color: theme.accent, to: out)
+            appendLabel("== TOOL: \(m.toolName ?? "?") ==", color: theme.accent, to: out)
             out.append(NSAttributedString(styledTool: m.text, color: theme.body))
             out.append(NSAttributedString(string: "\n", attributes: [
                 .font: NSFont.systemFont(ofSize: 6)]))
@@ -1304,12 +1304,12 @@ enum TranscriptBuilder {
         }
         switch m.role {
         case .user:
-            appendLabel("YOU", color: theme.accent, to: out)
+            appendLabel("[YOU]", color: theme.accent, to: out)
             out.append(MarkdownRenderer.attributed(from: m.text, baseSize: size,
                                                    theme: theme))
         case .assistant:
             if m.text.isEmpty && m.toolCalls.isEmpty { return out }
-            appendLabel("ASSISTANT", color: theme.body, to: out)
+            appendLabel("[ASSISTANT]", color: theme.body, to: out)
             if !m.text.isEmpty {
                 out.append(markdown
                     ? MarkdownRenderer.attributed(from: m.text, baseSize: size,
@@ -1321,7 +1321,7 @@ enum TranscriptBuilder {
             }
         case .tool:
             // Compact notice only; the full output lives in the activity panel.
-            appendLabel("→ tool · \(m.toolName ?? "?")", color: theme.dim, to: out)
+            appendLabel("> TOOL: \(m.toolName ?? "?")", color: theme.dim, to: out)
         case .system:
             return out
         }

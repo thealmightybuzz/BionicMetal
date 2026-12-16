@@ -102,7 +102,7 @@ enum SSEParser {
         event(from: line)?.tools ?? []
     }
 
-    /// Gemini SSE chunks: data: {"candidates":[{"content":{"parts":[{"text":"…"}]}}]}
+    /// Gemini SSE chunks: data: {"candidates":[{"content":{"parts":[{"text":"..."}]}}]}
     static func geminiTextDelta(from line: String) -> String? {
         event(from: line)?.text
     }
@@ -314,7 +314,7 @@ enum ClientError: Error, LocalizedError {
                     // (not CancellationError), so classify by the idle clock.
                     if activity.age > Self.stallSeconds {
                         continuation.finish(throwing: ClientError.provider(
-                            "stream stalled: no data for \(Int(Self.stallSeconds))s — "
+                            "stream stalled: no data for \(Int(Self.stallSeconds))s - "
                             + "the model or its linked device stopped responding"))
                     } else {
                         continuation.finish(throwing: error)

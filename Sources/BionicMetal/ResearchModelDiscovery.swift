@@ -156,7 +156,7 @@ final class ResearchModelDiscovery: ObservableObject {
 
     func refresh(baseURL: String, workspaces: [Workspace]) async {
         scanning = true
-        status = "Scanning local, LM Link, REST, and private LAN endpoints…"
+        status = "Scanning local, LM Link, REST, and private LAN endpoints..."
         defer {
             scanning = false
             lastScan = Date()
@@ -181,7 +181,7 @@ final class ResearchModelDiscovery: ObservableObject {
                 }
                 found.append(ResearchModelCandidate(
                     id: "lmstudio:\(source.rawValue):\(model.deviceIdentifier ?? "local"):\(model.modelKey)",
-                    label: "\(model.title) · \(origin.label)",
+                    label: "\(model.title) - \(origin.label)",
                     provider: .lmstudio, modelName: model.modelKey,
                     baseURL: localBase, source: source, isPaid: false,
                     contextLength: model.maxContextLength,
@@ -198,7 +198,7 @@ final class ResearchModelDiscovery: ObservableObject {
             if paid && proDisabled { continue }
             found.append(ResearchModelCandidate(
                 id: "gemini:\(model.name)",
-                label: "☁︎ \(model.name) · Gemini \(paid ? "paid" : "free")",
+                label: "[cloud] \(model.name) - Gemini \(paid ? "paid" : "free")",
                 provider: .gemini, modelName: model.name, baseURL: localBase,
                 source: paid ? .geminiPaid : .geminiFree, isPaid: paid,
                 contextLength: 1_048_576, toolUse: false, vision: true))
@@ -224,7 +224,7 @@ final class ResearchModelDiscovery: ObservableObject {
                 let likelyTools = lower.contains("qwen") || lower.contains("llama")
                     || lower.contains("deepseek") || lower.contains("mistral")
                 found.append(ResearchModelCandidate(
-                    id: "rest:\(base)#\(id)", label: "\(id) · LAN \(base)",
+                    id: "rest:\(base)#\(id)", label: "\(id) - LAN \(base)",
                     provider: .lmstudio, modelName: id,
                     baseURL: base, source: .lanREST, isPaid: false,
                     contextLength: 32_768, toolUse: likelyTools, vision: false))

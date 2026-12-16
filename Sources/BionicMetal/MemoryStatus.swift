@@ -22,7 +22,7 @@ enum MemoryFootprint {
 
     static func formatted() -> String {
         let bytes = currentBytes()
-        guard bytes > 0 else { return "—" }
+        guard bytes > 0 else { return "-" }
         return ByteCountFormatter.string(fromByteCount: Int64(bytes),
                                          countStyle: .memory)
     }
