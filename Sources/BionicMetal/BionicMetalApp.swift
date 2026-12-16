@@ -71,6 +71,9 @@ struct BionicMetalApp: App {
         if args.contains("--ws-state") {
             SelfTest.workspaceState()
         }
+        if args.contains("--dispatch-catalog-test") {
+            SelfTest.dispatchCatalogTest()
+        }
         if args.contains("--model-selection-test") {
             SelfTest.modelSelectionTest()
         }
