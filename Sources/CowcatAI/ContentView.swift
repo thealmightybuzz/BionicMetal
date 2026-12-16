@@ -1101,6 +1101,8 @@ private struct SettingsView: View {
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
             }
+            Divider()
+            DiscoverySection(panes: panes)
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }
