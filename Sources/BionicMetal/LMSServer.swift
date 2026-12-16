@@ -21,6 +21,19 @@ enum ModelOrigin: Equatable, Hashable {
 
     var isLocal: Bool { self == .local }
     var canManageLocally: Bool { isLocal }
+    var isLink: Bool {
+        if case .lmLink = self { return true }
+        return false
+    }
+    /// Load/unload can reach linked devices through the lms CLI (load resolves
+    /// via the preferred device, unload by identifier). Plain remote endpoints
+    /// can only serve inference.
+    var canManage: Bool {
+        switch self {
+        case .local, .unknown, .lmLink: return true
+        case .remoteEndpoint: return false
+        }
+    }
 }
 
 // MARK: - lms JSON
@@ -53,6 +66,7 @@ struct LMSLinkStatus: Decodable {
 
     let deviceIdentifier: String?
     let deviceName: String?
+    let preferredDeviceIdentifier: String?
     let peers: [Peer]
 
     static func parse(_ data: Data) -> LMSLinkStatus? {
@@ -60,13 +74,15 @@ struct LMSLinkStatus: Decodable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case deviceIdentifier, deviceName, peers
+        case deviceIdentifier, deviceName, preferredDeviceIdentifier, peers
     }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         deviceIdentifier = try values.decodeIfPresent(String.self, forKey: .deviceIdentifier)
         deviceName = try values.decodeIfPresent(String.self, forKey: .deviceName)
+        preferredDeviceIdentifier = try values.decodeIfPresent(
+            String.self, forKey: .preferredDeviceIdentifier)
         peers = try values.decodeIfPresent([Peer].self, forKey: .peers) ?? []
     }
 }
@@ -338,6 +354,8 @@ final class LMSServerStore: ObservableObject {
     @Published private(set) var models: [LMSModelInfo] = []
     @Published private(set) var loaded: [LMSRunningModel] = []
     @Published private(set) var sources = LMSModelSources(link: nil)
+    /// Current `lms link` preferred-device resolution target (nil = unset).
+    @Published private(set) var preferredDevice: String?
     @Published private(set) var link: LMSLinkStatus?
     @Published private(set) var errorText: String?
     @Published private(set) var action: String?
@@ -411,6 +429,7 @@ final class LMSServerStore: ObservableObject {
             let link = linkData.flatMap { LMSLinkStatus.parse($0.stdout) }
             server = status.reachableOverride(await Self.httpServerReachable())
             self.link = link
+            preferredDevice = link?.preferredDeviceIdentifier
             sources = LMSModelSources(link: link)
             self.models = models.sorted { $0.title.localizedStandardCompare($1.title)
                 == .orderedAscending }
@@ -453,18 +472,41 @@ final class LMSServerStore: ObservableObject {
     }
 
     @discardableResult
-    func load(_ model: LMSModelInfo) async -> Bool {
-        guard origin(for: model).canManageLocally else {
-            errorText = "\(origin(for: model).label) models are managed on their device."
+    func load(_ model: LMSModelInfo, options: LMSLoadOptions = .default) async -> Bool {
+        let origin = origin(for: model)
+        guard origin.canManage else {
+            errorText = "\(origin.label) models are managed on their endpoint."
             return false
         }
+        if origin.isLink, let device = model.deviceIdentifier {
+            // `lms load` resolves ambiguous keys to the preferred device; point
+            // that at the owning device for the duration of this load, then
+            // restore the user's previous preference.
+            let previous = preferredDevice
+            guard await setPreferredDevice(device) else {
+                errorText = "Could not target \(origin.label) for loading."
+                return false
+            }
+            defer {
+                if let previous, previous != device {
+                    Task { await self.setPreferredDevice(previous) }
+                }
+            }
+        }
         return await mutate("Loading \(model.title)…",
-                             command: .load(modelKey: model.modelKey), timeout: 600)
+                             command: .load(modelKey: model.modelKey, options: options),
+                             timeout: 600)
+    }
+
+    @discardableResult
+    func setPreferredDevice(_ identifier: String) async -> Bool {
+        await mutate("Setting preferred device…",
+                     command: .setPreferredDevice(identifier: identifier), timeout: 30)
     }
 
     @discardableResult
     func unload(_ model: LMSRunningModel) async -> Bool {
-        guard origin(for: model).canManageLocally else {
+        guard origin(for: model).canManage else {
             errorText = "\(origin(for: model).label) models are managed on their device."
             return false
         }
@@ -494,6 +536,19 @@ final class LMSServerStore: ObservableObject {
     }
 }
 
+/// Optional per-load model settings, mapped onto `lms load` flags.
+struct LMSLoadOptions: Equatable {
+    var contextLength: Int?
+    var gpu: String?        // "off" | "max" | 0.0…1.0 | nil = LM Studio default
+    var ttl: Int?
+
+    static let `default` = LMSLoadOptions()
+
+    var isDefault: Bool {
+        contextLength == nil && (gpu ?? "").isEmpty && ttl == nil
+    }
+}
+
 // MARK: - Commands
 
 enum LMSCommand: Equatable {
@@ -503,8 +558,9 @@ enum LMSCommand: Equatable {
     case listModels
     case listRunning
     case linkStatus
-    case load(modelKey: String)
+    case load(modelKey: String, options: LMSLoadOptions = .default)
     case unload(identifier: String)
+    case setPreferredDevice(identifier: String)
 
     var arguments: [String] {
         switch self {
@@ -514,8 +570,21 @@ enum LMSCommand: Equatable {
         case .listModels: return ["ls", "--json", "--llm"]
         case .listRunning: return ["ps", "--json"]
         case .linkStatus: return ["link", "status", "--json"]
-        case .load(let modelKey): return ["load", "--yes", modelKey]
+        case .load(let modelKey, let options):
+            var args = ["load", "--yes", modelKey]
+            if let contextLength = options.contextLength {
+                args += ["-c", String(contextLength)]
+            }
+            if let gpu = options.gpu, !gpu.isEmpty {
+                args += ["--gpu", gpu]
+            }
+            if let ttl = options.ttl {
+                args += ["--ttl", String(ttl)]
+            }
+            return args
         case .unload(let identifier): return ["unload", identifier]
+        case .setPreferredDevice(let identifier):
+            return ["link", "set-preferred-device", identifier]
         }
     }
 }
