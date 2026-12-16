@@ -41,7 +41,7 @@ prompt, and a context-size estimate in the input bar.
 | Bionic parity milestones | Proposed | Workflow parity list (migration, capabilities); not scheduled |
 | Open-network providers | Inactive | Endpoints for 8 providers are defined but disabled with zero models; enable with your own keys |
 | Intel / Windows builds | Declined | Apple silicon only; documented as unsupported |
-| Final 0.34 release tag | Pending | Promote from `v0.34.1-rc6` when the hands-on pass is signed off |
+| Release 0.40.x | **Shipped** | `v0.40.2` is the current release: installer in Drive `dist/0.40.2`, tag on GitHub |
 
 ## Security posture
 
