@@ -1,13 +1,13 @@
-# BionicMetal
+# cowcat.ai
 
 A lightweight AI workspace for Apple silicon Macs, built on top of
 [LM Studio](https://lmstudio.ai).
 
 [User guide](GUIDE.md) - [Changelog](CHANGELOG.md) - [Developing](docs/DEVELOPING.md) - [Third-party software](docs/THIRD-PARTY.md) - GPL-2.0
 
-## What is BionicMetal?
+## What is cowcat.ai?
 
-BionicMetal is a fast, focused front end for the models you already run in
+cowcat.ai is a fast, focused front end for the models you already run in
 LM Studio: local models on your Mac, models shared from another device over
 LM Link, or models served by a machine on your network. It adds a chat
 experience, an agent that can read and edit files with your approval, deep
@@ -16,7 +16,7 @@ tracking. Gemini cloud models work too when you connect your own API key.
 
 It is not a model downloader and it does not replace LM Studio.
 
-BionicMetal is an independent project: it is **not affiliated with,
+cowcat.ai is an independent project: it is **not affiliated with,
 endorsed by, or connected to LM Studio Ltd.** "LM Studio", "Bionic" and
 "LM Link" are their owner's trademarks and are used only to describe
 interoperability.
@@ -36,7 +36,7 @@ interoperability.
 
 ## Please read this first
 
-BionicMetal is built and maintained mostly by AI agents working under human
+cowcat.ai is built and maintained mostly by AI agents working under human
 direction. Code and behavior may contain mistakes that automated checks missed.
 Do not trust it for important work without watching what it does: review
 approvals carefully, keep backups, and cross-check its answers before acting on
@@ -54,10 +54,10 @@ install Python or developer tools.
 ## Get started
 
 1. Install LM Studio and download a model.
-2. Download BionicMetal from the
-   [releases page](https://github.com/thealmightybuzz/BionicMetal/releases) and
+2. Download cowcat.ai from the
+   [releases page](https://github.com/thealmightybuzz/cowcat.ai/releases) and
    drag it into **Applications**.
-3. Open BionicMetal, choose a workspace folder, start the local server, pick a
+3. Open cowcat.ai, choose a workspace folder, start the local server, pick a
    model, and type.
 
 Releases are not notarized yet. If macOS refuses to open the app, right-click
@@ -68,7 +68,7 @@ Privacy & Security**.
 
 - Conversations, files and workspace data stay under the folder you choose.
 - The Gemini API key lives in your login Keychain, not in a file.
-- No telemetry: BionicMetal does not phone home. With no request in flight it
+- No telemetry: cowcat.ai does not phone home. With no request in flight it
   holds no network connections.
 - Prompts leave your Mac only when you use a cloud model or explicitly route to
   a provider; that provider then receives them.
@@ -79,7 +79,7 @@ Privacy & Security**.
 
 ## License and source
 
-BionicMetal is GPL-2.0-only. The corresponding source for every release is this
+cowcat.ai is GPL-2.0-only. The corresponding source for every release is this
 repository at the matching tag, satisfying the GPL's source-availability
 obligation. Bundled third-party components and their license texts are listed in
 [docs/THIRD-PARTY.md](docs/THIRD-PARTY.md) and shipped inside the app under

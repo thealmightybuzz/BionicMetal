@@ -3,6 +3,26 @@
 All notable changes to BionicMetal are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.40.0 — 2026-12-15 (release)
+### Changed
+- **Project renamed to cowcat.ai.** "BionicMetal" sat too close to LM Studio's
+  "Bionic" mark; cowcat.ai carries the same idea (stoking the models you already
+  run) without the trademark risk. New bundle identity
+  `ai.cowcat.app`, display name "cowcat.ai", app bundle `cowcat.ai.app`,
+  README/GUIDE/roadmap/notices updated.
+- Data carries over automatically: the support directory moves from
+  `Application Support/BionicMetal` to `.../cowcat.ai`, every preference key is
+  copied from the previous defaults domains, and the Keychain item keeps its
+  original service name so the Gemini key survives.
+- Internal identifiers deliberately keep the old codename - SwiftPM target,
+  binary name, preference keys, environment variables, Keychain service - so
+  upgrades in place cannot strand state. The repository path is unchanged.
+### Fixed
+- Restored huge sessions (5k+ messages) left both transcript panes blank for
+  tens of seconds because token estimation ran the BPE tokenizer over megabytes
+  on the main thread. Estimates are now bounded per message (head of the text
+  plus a 4-chars/token extrapolation), so long histories open immediately.
+- A legacy window frame restored off-screen is now detected and re-centred.
 ## v0.39.2 — 2026-12-15
 ### Fixed (GUI verification pass)
 - The window could come up collapsed to ~150 pt (macOS tiling/state restore),

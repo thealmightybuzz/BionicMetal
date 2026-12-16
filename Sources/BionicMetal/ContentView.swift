@@ -255,7 +255,7 @@ struct ContentView: View {
         }
         if RouterClient.locateScript() == nil {
             issues.append("The model router is missing from the app bundle. "
-                          + "Reinstall BionicMetal from the releases page.")
+                          + "Reinstall cowcat.ai from the releases page.")
         }
         setupIssues = issues
     }
@@ -264,7 +264,7 @@ struct ContentView: View {
         ZStack {
             Color.black.opacity(0.72).ignoresSafeArea()
             VStack(alignment: .leading, spacing: 12) {
-                Text("BionicMetal needs one more step")
+                Text("cowcat.ai needs one more step")
                     .font(.system(size: 14, weight: .semibold))
                 ForEach(setupIssues, id: \.self) { issue in
                     Text("- " + issue)
@@ -291,7 +291,7 @@ struct ContentView: View {
     private var appBar: some View {
         HStack(spacing: 12) {
             Image(systemName: "bolt.fill").foregroundStyle(.yellow)
-            Text("BionicMetal")
+            Text("cowcat.ai")
                 .font(.system(size: 13, weight: .semibold))
             workspaceMenu
             Menu {
@@ -1108,7 +1108,11 @@ private struct WindowTabbingAccessor: NSViewRepresentable {
             window.contentMinSize = Self.minimumSize
             let repair: () -> Void = {
                 let frame = window.frame
-                if frame.width < Self.minimumSize.width
+                let onScreen = NSScreen.screens.contains {
+                    $0.visibleFrame.intersects(frame)
+                }
+                if !onScreen
+                    || frame.width < Self.minimumSize.width
                     || frame.height < Self.minimumSize.height {
                     window.setContentSize(Self.preferredSize)
                     window.center()

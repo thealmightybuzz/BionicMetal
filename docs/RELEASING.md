@@ -1,4 +1,4 @@
-# Releasing BionicMetal
+# Releasing cowcat.ai
 
 Run these steps in order. The release gate enforces most of them automatically.
 
@@ -6,7 +6,7 @@ Run these steps in order. The release gate enforces most of them automatically.
    versions agree, the changelog has an entry for the current `VERSION`, and
    that **every registered selftest is run by CI** (network/live flags are
    allowlisted in the script).
-2. **Add a selftest?** Register its flag in `BionicMetalApp.swift`, add a CI
+2. **Add a selftest?** Register its flag in `CowcatAIApp.swift`, add a CI
    step for it, and only then bump. The gate fails the release otherwise.
 3. **Bump versions:** `VERSION` (app) and, if the dispatcher changed,
    `Dispatcher/VERSION` plus `DispatcherCoreInfo.version` in

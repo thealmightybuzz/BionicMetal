@@ -1,4 +1,4 @@
-# BionicMetal — User Guide
+# cowcat.ai — User Guide
 
 | | |
 | --- | --- |
@@ -8,14 +8,14 @@
 
 ## Welcome
 
-BionicMetal is free software under the GNU General Public License v2.0
+cowcat.ai is free software under the GNU General Public License v2.0
 (see LICENSE). Third-party components are listed in docs/THIRD-PARTY.md.
 
-BionicMetal is a lightweight AI workspace for your Mac. It connects to the
+cowcat.ai is a lightweight AI workspace for your Mac. It connects to the
 models you already have in LM Studio and adds chat, agent tools, deep research,
 and smart model routing on top. This guide explains how to use it.
 
-> **Please read first:** BionicMetal is built mostly by AI agents under human
+> **Please read first:** cowcat.ai is built mostly by AI agents under human
 > direction and may contain mistakes. Watch what it does, review every approval,
 > keep backups of important work, and verify its answers before acting on them.
 
@@ -26,13 +26,13 @@ and smart model routing on top. This guide explains how to use it.
 
 ## Install
 
-1. Download BionicMetal from the
-   [releases page](https://github.com/thealmightybuzz/BionicMetal/releases).
-2. Open the downloaded file and drag **BionicMetal** into **Applications**.
+1. Download cowcat.ai from the
+   [releases page](https://github.com/thealmightybuzz/cowcat.ai/releases).
+2. Open the downloaded file and drag **cowcat.ai** into **Applications**.
 3. Launch it from Applications.
 
 If macOS blocks the first launch, open **System Settings → Privacy & Security**
-and allow BionicMetal to run.
+and allow cowcat.ai to run.
 
 ## Your first conversation
 
@@ -108,7 +108,7 @@ can set the number of workers.
 
 ## Workspaces
 
-BionicMetal can switch between different contexts using the workspace menu:
+cowcat.ai can switch between different contexts using the workspace menu:
 
 - **This Mac** — models on LM Studio running here, and files in your local folder.
 - **Linked devices** — models on another Mac shared through LM Link. Picking a
@@ -130,7 +130,7 @@ what's installed and turn skills on or off.
 ## Privacy & security
 
 - Your conversations and files stay on your Mac, in your workspace folder.
-- BionicMetal uses the models already in LM Studio; it does not upload your files
+- cowcat.ai uses the models already in LM Studio; it does not upload your files
   as part of normal use.
 - Cloud models receive the prompts you send. Review prompts before sending
   anything sensitive, and keep backups of important work.

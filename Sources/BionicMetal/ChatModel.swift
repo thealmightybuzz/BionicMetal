@@ -165,7 +165,18 @@ final class ChatModel: ObservableObject {
     /// and at most twice a second for the growing streaming message.
     private func messageEstimates() -> [Int] {
         if messageEstimateCache.count != messages.count {
-            messageEstimateCache = messages.map { TokenEstimator.estimate($0.text) + 6 }
+            // Bounded work per message: a restored 5k-message session used to
+            // run the BPE tokenizer over megabytes on the main thread, which
+            // left both panes blank for tens of seconds. Estimate the head and
+            // extrapolate the remainder at ~4 chars/token.
+            messageEstimateCache = messages.map { message in
+                let text = message.text
+                if text.count <= 600 {
+                    return TokenEstimator.estimate(text) + 6
+                }
+                return TokenEstimator.estimate(String(text.prefix(600)))
+                    + (text.count - 600) / 4 + 6
+            }
             lastEstimateRefresh = Date()
             return messageEstimateCache
         }
@@ -1376,7 +1387,7 @@ enum TranscriptBuilder {
 
     static func welcome() -> NSAttributedString {
         let out = NSMutableAttributedString()
-        out.append(NSAttributedString(string: "BionicMetal\n", attributes: [
+        out.append(NSAttributedString(string: "cowcat.ai\n", attributes: [
             .font: NSFont.boldSystemFont(ofSize: 28),
             .foregroundColor: NSColor.white,
         ]))

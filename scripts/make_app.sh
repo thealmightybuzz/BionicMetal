@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds BionicMetal.app (release) with icon, Info.plist and ad-hoc signature.
+# Builds cowcat.ai.app (release) with icon, Info.plist and ad-hoc signature.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -18,7 +18,7 @@ swift build -c release
 METALLIB=".build/default.metallib"
 ./scripts/build_metallib.sh "$METALLIB" || true
 
-APP="BionicMetal.app"
+APP="cowcat.ai.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/BionicMetal "$APP/Contents/MacOS/BionicMetal"
@@ -74,9 +74,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>BionicMetal</string>
-  <key>CFBundleDisplayName</key><string>BionicMetal</string>
-  <key>CFBundleIdentifier</key><string>local.bionicmetal.app</string>
+  <key>CFBundleName</key><string>cowcat.ai</string>
+  <key>CFBundleDisplayName</key><string>cowcat.ai</string>
+  <key>CFBundleIdentifier</key><string>ai.cowcat.app</string>
   <key>CFBundleExecutable</key><string>BionicMetal</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
