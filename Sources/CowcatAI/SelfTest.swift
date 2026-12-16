@@ -2445,6 +2445,8 @@ extension SelfTest {
             let trust = TrustedResearchEndpoints(defaults: suite)
             trust.setTrusted("http://10.0.0.3:1234/v1", trusted: true)
             checks["trust_roundtrip"] = trust.isTrusted("http://10.0.0.3:1234/v1")
+            checks["trust_persists_to_injected_store"] =
+                TrustedResearchEndpoints(defaults: suite).isTrusted("http://10.0.0.3:1234/v1")
             trust.setTrusted("http://10.0.0.3:1234/v1", trusted: false)
             checks["trust_revoke"] = !trust.isTrusted("http://10.0.0.3:1234/v1")
         }
