@@ -784,7 +784,7 @@ enum SelfTest {
             "candidates": box.candidates.count,
             "by_source": bySource,
             "lan_rest": lan,
-            "lan_subnets": ResearchLANScanner.privateSubnets(),
+            "lan_subnets": ModelEndpointDiscovery.privateSubnets(),
             "auto": box.auto.map { [$0.0, $0.1, $0.2] } ?? [],
         ])
         exit(ok ? 0 : 1)
@@ -2393,6 +2393,34 @@ extension SelfTest {
             DispatcherLog.line(toolName: "run_shell", text: "{}") == nil
         checks["jobs_line"] = DispatcherLog.line(
             toolName: "dispatcher_jobs", text: "q1:running\nq2:queued") == "* jobs 2"
+        emit(["status": checks.values.allSatisfy { $0 } ? "ok" : "error",
+              "checks": checks])
+        exit(checks.values.allSatisfy { $0 } ? 0 : 1)
+    }
+
+    /// `--discovery-test`: network model discovery (pure logic).
+    static func discoveryTest() -> Never {
+        var checks: [String: Bool] = [:]
+        checks["ports_standard"] = ModelEndpointDiscovery.standardPorts
+            == [1234, 11434, 8080, 8000, 5000, 5001, 1337]
+        checks["kind_lmstudio"] = ModelEndpointDiscovery.kindLabel(port: 1234) == "LM Studio"
+        checks["kind_ollama"] = ModelEndpointDiscovery.kindLabel(port: 11434) == "Ollama"
+        checks["kind_llamacpp"] = ModelEndpointDiscovery.kindLabel(port: 8080) == "llama.cpp"
+        checks["kind_vllm"] = ModelEndpointDiscovery.kindLabel(port: 8000) == "vLLM"
+        checks["kind_other"] = ModelEndpointDiscovery.kindLabel(port: 9999) == "OpenAI-compatible"
+        checks["key_lowercases_host"] = ModelEndpointDiscovery.normalizedKey("HTTP://Host.Local:1234/v1/")
+            == "http://host.local:1234/v1"
+        checks["key_keeps_path"] = ModelEndpointDiscovery.normalizedKey("http://192.168.1.5:11434/v1")
+            == "http://192.168.1.5:11434/v1"
+        let a = LANEndpoint(baseURL: "http://10.0.0.2:1234/v1", host: "10.0.0.2", port: 1234, modelIDs: ["m"])
+        let b = LANEndpoint(baseURL: "http://10.0.0.2:1234/v1/", host: "10.0.0.2", port: 1234, modelIDs: ["m"])
+        let c = LANEndpoint(baseURL: "http://10.0.0.3:11434/v1", host: "10.0.0.3", port: 11434, modelIDs: ["n"])
+        checks["dedupe_collapses"] = ModelEndpointDiscovery.dedupe([a, b, c]).count == 2
+        checks["scan_default_enabled"] = ModelEndpointDiscovery.isScanEnabled(environment: [:])
+        checks["scan_disabled_env"] = !ModelEndpointDiscovery.isScanEnabled(
+            environment: ["COWCAT_AI_DISABLE_LAN_SCAN": "1"])
+        checks["scan_disabled_legacy"] = !ModelEndpointDiscovery.isScanEnabled(
+            environment: ["BIONIC_METAL_DISABLE_LAN_SCAN": "1"])
         emit(["status": checks.values.allSatisfy { $0 } ? "ok" : "error",
               "checks": checks])
         exit(checks.values.allSatisfy { $0 } ? 0 : 1)

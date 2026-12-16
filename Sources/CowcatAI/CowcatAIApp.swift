@@ -21,6 +21,9 @@ struct CowcatAIApp: App {
         if args.contains("--skills-test") {
             SelfTest.skillsTest()
         }
+        if args.contains("--discovery-test") {
+            SelfTest.discoveryTest()
+        }
         if args.contains("--model-server-test") {
             SelfTest.modelServerTest()
         }
