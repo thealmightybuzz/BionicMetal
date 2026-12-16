@@ -737,10 +737,12 @@ struct ChatPaneView: View {
                         toolPrefs.executionPolicy = policy
                     } label: {
                         HStack(spacing: 6) {
+                            // Selection marker: an icon at the micro size, not
+                            // a text character (0.38 theme rule).
                             Image(systemName: toolPrefs.executionPolicy == policy
-                                  ? "checkmark" : "circle")
-                                .font(.system(size: 9))
-                                .frame(width: 10)
+                                  ? "checkmark.circle.fill" : "circle")
+                                .font(AppTheme.Text.micro)
+                                .frame(width: AppTheme.hitTarget / 2)
                             Label(policy.label, systemImage: policy.icon)
                         }
                     }
