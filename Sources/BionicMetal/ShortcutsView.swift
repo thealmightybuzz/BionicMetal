@@ -39,7 +39,7 @@ struct ShortcutsView: View {
                     ForEach(groups, id: \.0) { group in
                         VStack(alignment: .leading, spacing: 7) {
                             Text(group.0.uppercased())
-                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .font(AppTheme.Text.labelStrong)
                                 .foregroundStyle(AppTheme.accent)
                             ForEach(group.1, id: \.0) { shortcut in
                                 HStack(spacing: 12) {
@@ -60,8 +60,8 @@ struct ShortcutsView: View {
                         }
                     }
                     Text("Shortcuts are also available from the menu bar and the Tools menu.")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.5))
+                        .font(AppTheme.Text.label)
+                        .foregroundStyle(.white.opacity(0.62))
                 }
                 .padding(18)
             }

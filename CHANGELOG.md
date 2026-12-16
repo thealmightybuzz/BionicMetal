@@ -4,6 +4,26 @@ All notable changes to cowcat.ai are documented here. Releases before
 v0.40.0 shipped as "BionicMetal"; entries below use the current name.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.40.2 — 2026-12-16
+### Changed (UI cleanliness and accessibility pass)
+- One type scale for the chrome (`AppTheme.Text`: micro 10, label 11, body 12,
+  heading 13, title 16, monospaced) replaces the ad-hoc 9/10/11 pt sizes that
+  were used 148 times across the views.
+- Contrast floor: informational text never drops below ~0.62 white
+  (`AppTheme.textPrimary/Secondary/Tertiary`); the old 0.4-0.55 values failed
+  comfortable-contrast reading on the near-black background.
+- Minimum 28 pt hit targets for icon controls (`AppTheme.hitTarget`), with
+  `contentShape` retained; icon-only buttons gained the accessibility labels
+  they were missing, and the pulsing dots are marked decorative.
+- Reduce Motion is honoured: the focus ring, the split-handle reveal and the
+  approval overlay no longer animate when the system setting is on.
+- The status strip stops repeating the badge ("Connecting" + "connecting..."),
+  and the model picker says "loading models..." or "choose a model" instead of
+  the bare word "model".
+### Review
+- Plan reviewed by gemini-3.1-flash-lite (type scale, a11y API choices, layout
+  fragilities); points taken: token scale, contrast floor, 28pt targets,
+  labels, reduce-motion.
 ## v0.40.1 — 2026-12-16
 ### Added
 - Screenshots in the README: conversation + activity panes, Settings, Local

@@ -69,7 +69,7 @@ private struct AppBarAction: View {
         Button(action: action) {
             ZStack(alignment: .topTrailing) {
                 Image(systemName: icon)
-                    .frame(width: 22, height: 20)
+                    .frame(minWidth: AppTheme.hitTarget, minHeight: 20)
                     .contentShape(Rectangle())
                 if let badge {
                     Circle()
@@ -90,6 +90,7 @@ private struct SplitHandleView: View {
     let onEnd: () -> Void
     let onReset: () -> Void
     @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
@@ -114,7 +115,7 @@ private struct SplitHandleView: View {
             hovering = inside
             if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
         }
-        .animation(.easeOut(duration: 0.12), value: hovering)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovering)
         .frame(maxHeight: .infinity)
         .contentShape(Rectangle())
         .gesture(
@@ -325,7 +326,7 @@ struct ContentView: View {
                     Image(systemName: "folder")
                     Text(panes.primary.workspaceName)
                 }
-                .font(.system(size: 10, design: .monospaced))
+                .font(AppTheme.Text.label)
                 .padding(.horizontal, 6).padding(.vertical, 2)
                 .background(.white.opacity(0.08), in: Capsule())
             }
@@ -380,7 +381,7 @@ struct ContentView: View {
             Button("Keyboard Shortcuts...") { ui.showShortcuts = true }
         } label: {
             Image(systemName: "wrench.and.screwdriver")
-                .frame(width: 22, height: 20)
+                .frame(minWidth: AppTheme.hitTarget, minHeight: 20)
                 .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
@@ -437,7 +438,7 @@ struct ContentView: View {
                 Image(systemName: workspaceIcon(panes.primary.activeWorkspace))
                 Text(panes.primary.activeWorkspace.name)
             }
-            .font(.system(size: 10, design: .monospaced))
+            .font(AppTheme.Text.label)
             .padding(.horizontal, 6).padding(.vertical, 2)
             .background(.white.opacity(0.10), in: Capsule())
         }
@@ -465,7 +466,16 @@ struct ChatPaneView: View {
     @State private var dropActive = false
     /// Width of the right-hand activity panel; drag the divider to resize.
     @State private var activityWidth: CGFloat = 420
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let isFocused: Bool
+
+    /// The badge already says "Connecting"; printing "connecting..." next to it
+    /// is noise. Suppress the text when it only restates the badge.
+    private var repeatsBadge: Bool {
+        let status = chat.status.lowercased()
+        let badge = activity.label.lowercased()
+        return !badge.isEmpty && status.hasPrefix(badge)
+    }
 
     private var activity: ChatActivity {
         ChatStatusClassifier.activity(
@@ -535,13 +545,13 @@ struct ChatPaneView: View {
                     approvalCard(pending)
                         .frame(maxWidth: 560)
                         .padding(28)
-                        .shadow(color: .black.opacity(0.55), radius: 20, y: 8)
+                        .shadow(color: .black.opacity(0.65), radius: 20, y: 8)
                 }
                 .transition(.opacity)
             }
         }
-        .animation(.easeOut(duration: 0.15), value: chat.pendingApproval != nil)
-        .animation(.easeOut(duration: 0.15), value: isFocused)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: chat.pendingApproval != nil)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isFocused)
         .onAppear { chat.setShowToolCalls(toolPrefs.showToolCalls) }
         .onChange(of: toolPrefs.showToolCalls) { _, value in
             chat.setShowToolCalls(value)
@@ -550,8 +560,8 @@ struct ChatPaneView: View {
 
     private func panelTag(_ text: String, color: Color) -> some View {
         Text(text)
-            .font(.system(size: 8, weight: .semibold, design: .monospaced))
-            .foregroundStyle(color.opacity(0.55))
+            .font(AppTheme.Text.micro)
+            .foregroundStyle(color.opacity(0.8))
             .padding(.horizontal, 4).padding(.vertical, 2)
             .allowsHitTesting(false)
     }
@@ -564,7 +574,7 @@ struct ChatPaneView: View {
             }
         } label: {
             Text("\(side) \(Int(size.wrappedValue))")
-                .font(.system(size: 10, design: .monospaced))
+                .font(AppTheme.Text.label)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(.white.opacity(0.08), in: Capsule())
@@ -642,7 +652,7 @@ struct ChatPaneView: View {
                     }
                 } label: {
                     Text(chat.models.first(where: { $0.id == chat.selectedModel })?.label
-                         ?? "model")
+                         ?? (chat.models.isEmpty ? "loading models..." : "choose a model"))
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
@@ -674,7 +684,7 @@ struct ChatPaneView: View {
             }
             .pickerStyle(.segmented)
             .frame(width: 132)
-            .font(.system(size: 9, design: .monospaced))
+            .font(AppTheme.Text.micro)
             .help("Single: the chosen model executes everything itself. Dispatch: the chosen model stays your conversation partner and can split the task into parallel subtasks through the dispatcher.")
             .accessibilityLabel("Dispatcher control")
 
@@ -688,7 +698,7 @@ struct ChatPaneView: View {
                 ProgressView().controlSize(.small).tint(AppTheme.accent)
             }
             statusBadge
-            if activity != .ready && !chat.isStreaming {
+            if activity != .ready && !chat.isStreaming && !repeatsBadge {
                 Text(chat.status)
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundStyle(activity.color)
@@ -763,7 +773,7 @@ struct ChatPaneView: View {
             Text(activity.label)
                 .fontWeight(.semibold)
         }
-        .font(.system(size: 9, design: .monospaced))
+        .font(AppTheme.Text.micro)
         .foregroundStyle(activity.color)
         .padding(.horizontal, 6).padding(.vertical, 3)
         .background(activity.color.opacity(0.10), in: Capsule())
@@ -778,13 +788,13 @@ struct ChatPaneView: View {
         HStack(spacing: 6) {
             ThinkingDots()
             Text("thinking")
-                .font(.system(size: 10, design: .monospaced))
+                .font(AppTheme.Text.label)
                 .foregroundStyle(.cyan.opacity(0.85))
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 3)
         .background(AppTheme.elevated, in: Capsule())
-        .overlay(Capsule().stroke(AppTheme.accent.opacity(0.5), lineWidth: 1))
+        .overlay(Capsule().stroke(AppTheme.accent.opacity(0.62), lineWidth: 1))
     }
 
     private func approvalCard(_ pending: ChatModel.PendingApproval) -> some View {
@@ -796,12 +806,12 @@ struct ChatPaneView: View {
             }
             if let reason = pending.reviewReason {
                 Text(reason)
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(AppTheme.Text.body)
                     .foregroundStyle(.yellow.opacity(0.9))
             }
             ScrollView {
                 Text(pending.call.arguments)
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(AppTheme.Text.body)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .textSelection(.enabled)
             }
@@ -833,7 +843,7 @@ struct ChatPaneView: View {
           (o+ o )=
            > ^ <
         """)
-        .font(.system(size: 9, design: .monospaced))
+        .font(AppTheme.Text.micro)
         .foregroundStyle(.cyan.opacity(0.9))
         .lineSpacing(0)
         .help("The swarm is thinking")
@@ -850,8 +860,8 @@ struct ChatPaneView: View {
                 .onSubmit { chat.send() }
             // Context estimate: rough tokens in the prompt that will be sent.
             Text("ctx " + TechnicalFormat.count(chat.contextEstimate))
-                .font(.system(size: 9, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.45))
+                .font(AppTheme.Text.micro)
+                .foregroundStyle(.white.opacity(0.62))
                 .help("Estimated tokens in the next request (heuristic)")
             Button("Send") { chat.send() }
                 .keyboardShortcut(.return, modifiers: [.command])
@@ -911,7 +921,7 @@ private struct SettingsView: View {
                     .font(.caption).opacity(0.7)
                 HStack {
                     Text(chat.workspaceURL.path)
-                        .font(.system(size: 10, design: .monospaced))
+                        .font(AppTheme.Text.label)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer()
@@ -969,7 +979,7 @@ private struct SettingsView: View {
                 } else {
                     ForEach(toolPrefs.alwaysAllowed.sorted(), id: \.self) { tool in
                         HStack {
-                            Text(tool).font(.system(size: 11, design: .monospaced))
+                            Text(tool).font(AppTheme.Text.body)
                             Spacer()
                             Button("Revoke") { toolPrefs.revokeAlwaysAllow(tool) }
                                 .font(.caption)
@@ -993,7 +1003,7 @@ private struct SettingsView: View {
                             Text(ws.name)
                                 .font(.system(size: 12, weight: .semibold))
                             Text(ws.subtitle)
-                                .font(.system(size: 10, design: .monospaced))
+                                .font(AppTheme.Text.label)
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -1026,7 +1036,7 @@ private struct SettingsView: View {
                 if let preview = EndpointInput.normalizedBase(draft.wsURL),
                    preview != draft.wsURL.trimmingCharacters(in: .whitespaces) {
                     Text("saves as \(preview)")
-                        .font(.system(size: 10, design: .monospaced))
+                        .font(AppTheme.Text.label)
                         .foregroundStyle(.secondary)
                 }
                 HStack(spacing: 6) {
@@ -1130,7 +1140,8 @@ private struct WindowTabbingAccessor: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
-/// Three-dot pulsing indicator for "thinking in progress".
+/// Three-dot pulsing indicator for "thinking in progress". Decorative: the
+/// pane headers and status text carry the meaning for assistive tech.
 private struct ThinkingDots: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.4)) { context in

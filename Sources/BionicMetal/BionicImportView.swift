@@ -127,7 +127,7 @@ struct BionicImportView: View {
         HStack(spacing: 10) {
             SheetTitle(systemImage: "square.and.arrow.down", title: "Import from Bionic")
             Text("\(model.candidates.count) session(s) available - \(model.selection.count) selected")
-                .font(.system(size: 11, design: .monospaced))
+                .font(AppTheme.Text.body)
                 .opacity(0.7)
             if let error = model.errorText {
                 Text(error).font(.system(size: 11)).foregroundStyle(.red)
@@ -149,7 +149,7 @@ struct BionicImportView: View {
                         .foregroundStyle(.secondary)
                     Text("Bionic keeps visible chats in its project databases; "
                          + "transient and temporary sessions are skipped.")
-                        .font(.system(size: 10, design: .monospaced))
+                        .font(AppTheme.Text.label)
                         .opacity(0.7)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -165,7 +165,7 @@ struct BionicImportView: View {
                                         Text("\(candidate.updated.formatted(date: .abbreviated, time: .shortened))"
                                              + " - \(candidate.messageCount) messages"
                                              + (candidate.model.isEmpty ? "" : " - \(candidate.model)"))
-                                            .font(.system(size: 9, design: .monospaced))
+                                            .font(AppTheme.Text.micro)
                                             .foregroundStyle(.secondary)
                                     }
                                 }
@@ -179,7 +179,7 @@ struct BionicImportView: View {
                                 .toggleStyle(.checkbox)
                                 Spacer()
                                 Text("\(group.candidates.count)")
-                                    .font(.system(size: 10, design: .monospaced))
+                                    .font(AppTheme.Text.label)
                                     .opacity(0.7)
                             }
                         }
@@ -201,7 +201,7 @@ struct BionicImportView: View {
                 .foregroundStyle(.secondary)
             if !model.reportText.isEmpty {
                 Text(model.reportText)
-                    .font(.system(size: 10, design: .monospaced))
+                    .font(AppTheme.Text.label)
                     .textSelection(.enabled)
             }
             HStack(spacing: 10) {

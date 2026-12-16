@@ -31,15 +31,15 @@ struct RouterApprovalSheet: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("Approval topic").font(.system(size: 9, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.55))
+                    .foregroundStyle(.white.opacity(0.65))
                 TextField("topic", text: $topic)
                     .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(AppTheme.Text.body)
             }
 
             VStack(alignment: .leading, spacing: 4) {
                 Text("Task summary").font(.system(size: 9, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.55))
+                    .foregroundStyle(.white.opacity(0.65))
                 Text(taskSummary.isEmpty ? "(no question yet)" : String(taskSummary.prefix(600)))
                     .font(.system(size: 11))
                     .foregroundStyle(.white.opacity(0.8))
@@ -49,8 +49,8 @@ struct RouterApprovalSheet: View {
             }
 
             Text("Reviewers: \(reviewers.joined(separator: ", "))")
-                .font(.system(size: 9, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.5))
+                .font(AppTheme.Text.micro)
+                .foregroundStyle(.white.opacity(0.62))
 
             if billingActive == false {
                 Text("The router reports billing_active=false. You can record a poll, but paid calls will still be refused until billing is verified in registry.json.")
@@ -70,7 +70,7 @@ struct RouterApprovalSheet: View {
                     .disabled(busy || taskSummary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if let billingActive {
                     Text(billingActive ? "router billing: active" : "router billing: inactive")
-                        .font(.system(size: 9, design: .monospaced))
+                        .font(AppTheme.Text.micro)
                         .foregroundStyle(billingActive ? .green : .orange)
                 }
                 Spacer()
@@ -88,7 +88,7 @@ struct RouterApprovalSheet: View {
             if !details.isEmpty {
                 ScrollView {
                     Text(details)
-                        .font(.system(size: 10, design: .monospaced))
+                        .font(AppTheme.Text.label)
                         .foregroundStyle(.white.opacity(0.65))
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }

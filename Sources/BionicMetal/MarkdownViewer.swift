@@ -121,7 +121,7 @@ struct MarkdownViewerView: View {
                 SheetTitle(systemImage: "doc.text.magnifyingglass",
                            title: "Markdown Viewer")
                 Text(library.currentTitle)
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(AppTheme.Text.body)
                     .opacity(0.7)
                 Spacer()
                 Button("Open...") { library.openPanel() }
@@ -136,7 +136,7 @@ struct MarkdownViewerView: View {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(file.name).font(.system(size: 12, weight: .semibold))
                             Text(file.url.deletingLastPathComponent().lastPathComponent)
-                                .font(.system(size: 10, design: .monospaced))
+                                .font(AppTheme.Text.label)
                                 .foregroundStyle(.secondary)
                         }
                         .tag(file.id)

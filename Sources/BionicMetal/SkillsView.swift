@@ -60,7 +60,7 @@ struct SkillsView: View {
                             Text(skill.displayName)
                                 .font(.system(size: 12, weight: .semibold))
                             Text(skill.name + " - " + skill.source)
-                                .font(.system(size: 9, design: .monospaced))
+                                .font(AppTheme.Text.micro)
                                 .foregroundStyle(.secondary)
                         }
                         .tag(skill.id)
@@ -84,7 +84,7 @@ struct SkillsView: View {
         HStack(spacing: 10) {
             SheetTitle(systemImage: "wand.and.stars", title: "Skills")
             Text(verbatim: TechnicalFormat.count(store.skills.count) + " installed")
-                .font(.system(size: 11, design: .monospaced))
+                .font(AppTheme.Text.body)
                 .opacity(0.7)
             if let error = store.errorText {
                 Text(error).font(.system(size: 11)).foregroundStyle(.red)
@@ -109,7 +109,7 @@ struct SkillsView: View {
                 if let skill = selectedSkill {
                     Text(skill.displayName).font(.system(size: 16, weight: .bold))
                     Text(shortPath(skill.id))
-                        .font(.system(size: 10, design: .monospaced))
+                        .font(AppTheme.Text.label)
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
 
@@ -134,7 +134,7 @@ struct SkillsView: View {
 
                     if skill.configFiles.isEmpty {
                         Text("No editable JSON settings for this skill.")
-                            .font(.system(size: 11, design: .monospaced))
+                            .font(AppTheme.Text.body)
                             .foregroundStyle(.secondary)
                     } else {
                         HStack {
@@ -161,7 +161,7 @@ struct SkillsView: View {
                         }
                         if !editor.message.isEmpty {
                             Text(editor.message)
-                                .font(.system(size: 10, design: .monospaced))
+                                .font(AppTheme.Text.label)
                                 .foregroundStyle(editor.message.hasPrefix("Error") ? .red : .green)
                         }
                         EditableTextView(text: $editor.text)
