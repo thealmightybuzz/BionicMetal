@@ -42,7 +42,11 @@ enum DispatcherTools {
                  The response names the chosen model and the reason ('why'): \
                  always tell the user which model got the job and why.
                  """,
-                 ["task": ["type": "string",
+                 ["tasks": ["type": "array", "items": ["type": "string"],
+                            "description": "Batch form: up to 8 self-contained subtask prompts submitted in one call; returns their ids. Prefer this over several single submits."],
+                  "max_prompt_chars": ["type": "integer",
+                                       "description": "Prompt cap (default 6000). Longer prompts are truncated with a marker."],
+                  "task": ["type": "string",
                            "description": "Short description of the work; used for model selection."],
                   "prompt": ["type": "string",
                              "description": "Full instruction for the model. Defaults to the task text."],
@@ -80,12 +84,19 @@ enum DispatcherTools {
                  timeout_seconds at 0 it reports the current state immediately; \
                  above 0 it waits up to that long for the job to finish. A \
                  succeeded job includes the model's reply; a failed job includes \
-                 the error reason.
+                 the error reason. Batch form: pass ids to poll several jobs in \
+                 one call; finished jobs are omitted unless include_done is set.
                  """,
-                 ["id": ["type": "string"],
+                 ["ids": ["type": "array", "items": ["type": "string"],
+                          "description": "Batch form: poll several ids in one call."],
+                  "include_done": ["type": "boolean",
+                                   "description": "Include finished jobs in a batch poll. Default false."],
+                  "max_chars": ["type": "integer",
+                                "description": "Reply cap in characters. Default 800 (batch 400)."],
+                  "id": ["type": "string"],
                   "timeout_seconds": ["type": "number",
                                       "description": "Wait up to this long (0-600) for completion. Default 0."]],
-                 ["id"]),
+                 []),
             spec("dispatcher_jobs",
                  """
                  List this workspace's dispatched jobs with their state, newest \
@@ -139,12 +150,39 @@ enum DispatcherTools {
         do {
             switch name {
             case "dispatcher_interact":
+                // Batch form: tasks[] submits several subtasks in one call and
+                // returns their ids as compact "id:state" lines.
+                if let tasks = args["tasks"] as? [String], !tasks.isEmpty {
+                    let capped = tasks.prefix(8).map {
+                        String($0.trimmingCharacters(in: .whitespacesAndNewlines)
+                            .prefix(6_000))
+                    }
+                    var lines: [String] = []
+                    for task in capped where !task.isEmpty {
+                        guard let payload = try? await router.interact(
+                            task: String(task.prefix(200)), prompt: task,
+                            model: nil, policy: "balanced", complexity: "medium",
+                            needs: nil, maxOutputTokens: int(args["max_output_tokens"]))
+                        else { continue }
+                        let id = payload["job_id"] as? String
+                            ?? payload["id"] as? String ?? "?"
+                        let state = (payload["status"] as? String) ?? "queued"
+                        lines.append("\(id):\(state)")
+                    }
+                    return .ok(lines.isEmpty ? "submit failed" : lines.joined(separator: "\n"))
+                }
                 let task = (args["task"] as? String)?
                     .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 guard !task.isEmpty else { return .error("task is required") }
-                let prompt = (args["prompt"] as? String).flatMap {
+                // Hard prompt cap: a pasted file must not blow the budget.
+                let rawPrompt = (args["prompt"] as? String).flatMap {
                     $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
                 } ?? task
+                let promptCap = min(max(int(args["max_prompt_chars"]) ?? 6_000, 400), 24_000)
+                let prompt = rawPrompt.count > promptCap
+                    ? String(rawPrompt.prefix(promptCap))
+                        + "\n[...truncated \(rawPrompt.count - promptCap) chars]"
+                    : rawPrompt
                 var payload = try await router.interact(
                     task: task, prompt: prompt,
                     model: nonEmpty(args["model"]),
@@ -169,17 +207,56 @@ enum DispatcherTools {
                 return .ok(jsonText(payload))
 
             case "dispatcher_result":
+                // Batch form: ids[] polls several jobs in one call. Finished
+                // jobs are omitted unless include_done is set, so a poll loop
+                // does not re-pay for state it already knows.
+                if let ids = args["ids"] as? [String], !ids.isEmpty {
+                    let includeDone = args["include_done"] as? Bool ?? false
+                    let cap = min(max(int(args["max_chars"]) ?? 400, 120), 8000)
+                    var lines: [String] = []
+                    for id in ids.prefix(16) {
+                        guard let job = try? await router.queueGet(id: id) else {
+                            lines.append("\(id):unknown"); continue
+                        }
+                        let state = (job["status"] as? String) ?? "?"
+                        let terminal = state == "succeeded" || state == "failed"
+                        if terminal && !includeDone { continue }
+                        if let result = job["result"] as? [String: Any],
+                           let reply = result["reply"] as? String {
+                            lines.append("\(id):\(state): "
+                                + String(reply.prefix(cap)))
+                        } else if let error = job["error"] as? String {
+                            lines.append("\(id):\(state): \(error.prefix(160))")
+                        } else {
+                            lines.append("\(id):\(state)")
+                        }
+                    }
+                    return .ok(lines.isEmpty ? "all done" : lines.joined(separator: "\n"))
+                }
                 guard let id = nonEmpty(args["id"]) else { return .error("id is required") }
                 let timeout = min(max(double(args["timeout_seconds"]) ?? 0, 0), 600)
                 let job = timeout > 0
                     ? try await router.queueWait(id: id, timeout: timeout)
                     : try await router.queueGet(id: id)
-                return .ok(jsonText(condense(job)))
+                // Token-conservative by default: replies are truncated to
+                // max_chars (800) with an explicit marker; ask for more only
+                // when the job actually needs it.
+                let cap = min(max(int(args["max_chars"]) ?? 800, 120), 8000)
+                return .ok(jsonText(truncate(condense(job), cap: cap)))
 
             case "dispatcher_jobs":
                 let limit = min(max(int(args["limit"]) ?? 20, 1), 100)
                 let payload = try await router.queueList(limit: limit)
-                return .ok(jsonText(payload))
+                // Compact by default: id + state only, unless detail is asked.
+                if args["detail"] as? Bool == true { return .ok(jsonText(payload)) }
+                let jobs = (payload["jobs"] as? [[String: Any]]) ?? []
+                let lines = jobs.prefix(limit).map { job -> String in
+                    let id = job["id"] as? String ?? "?"
+                    let state = (job["status"] as? String) ?? "?"
+                    let model = (job["model"] as? String).map { " \($0.suffix(24))" } ?? ""
+                    return "\(id):\(state)\(model)"
+                }
+                return .ok(lines.isEmpty ? "no jobs" : lines.joined(separator: "\n"))
 
             case "dispatcher_inbox":
                 let payload = try await router.queueInbox(
@@ -242,14 +319,11 @@ enum DispatcherTools {
     /// One-line hint appended to the capability prompt so a routed model knows
     /// the broker is available natively rather than through a shell.
     static let usageHint = """
-    You are the primary interaction model: you talk to the user and you own the \
-    plan. The dispatcher runs subtasks on other models. To use it, split the \
-    work into independent subtasks and call dispatcher_interact once per \
-    subtask - several calls in a row run IN PARALLEL; dispatcher_result and \
-    dispatcher_updates read them back, dispatcher_inbox lists finished work. \
-    The dispatcher never routes work back to you, so give each subtask a \
-    self-contained prompt with the context it needs, then synthesise the \
-    results yourself. Prefer these tools over shell calls to the CLI.
+    Dispatch mode. You own the plan; other models run subtasks. Submit with \
+    dispatcher_interact tasks[] (<=8 self-contained prompts, task lines <=40 \
+    tokens), keep working, then poll dispatcher_result ids[] (finished jobs are \
+    omitted). Replies cap at 800 chars. Never restate context a subtask can \
+    read from a file; the dispatcher never routes work back to you.
     """
 
     // MARK: - Helpers
@@ -314,6 +388,20 @@ enum DispatcherTools {
 
     /// Keep the model's context small: a full job record carries paths,
     /// timestamps and heartbeat fields that matter to the CLI, not to a model.
+    /// Caps long reply text so a poll costs a bounded number of tokens.
+    private static func truncate(_ job: [String: Any], cap: Int) -> [String: Any] {
+        guard var result = job["result"] as? [String: Any],
+              let reply = result["reply"] as? String, reply.count > cap else {
+            return job
+        }
+        var out = job
+        result["reply"] = String(reply.prefix(cap))
+        result["reply_chars"] = reply.count
+        result["truncated"] = true
+        out["result"] = result
+        return out
+    }
+
     private static func condense(_ job: [String: Any]) -> [String: Any] {
         var out: [String: Any] = [:]
         for key in ["id", "status", "model", "provider", "error",
@@ -321,7 +409,8 @@ enum DispatcherTools {
             if let value = job[key], !(value is NSNull) { out[key] = value }
         }
         out["status"] = job["status"] ?? job["state"] ?? "unknown"
-        if let events = job["events"] as? [[String: Any]] {
+        if let events = job["events"] as? [[String: Any]], events.count > 0,
+           job["include_events"] as? Bool == true {
             out["events"] = events.suffix(8).map { event in
                 ["ts": event["ts"] ?? "", "state": event["state"] ?? "",
                  "message": event["message"] ?? ""]

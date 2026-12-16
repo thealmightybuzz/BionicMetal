@@ -3,6 +3,28 @@
 All notable changes to BionicMetal are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.37.0 — 2026-12-15
+### Added
+- docs/DELEGATION-PROTOCOL.md: how agents spawn processes in their workspace
+  (sandboxed cwd, 30 s default, group kill), delegate without blocking, and
+  talk to the dispatcher through a compact control dialogue. Available only
+  when the pane is in Dispatch mode.
+- Batch delegation: dispatcher_interact accepts tasks[] (up to 8 subtasks in
+  one call) and dispatcher_result accepts ids[] to poll many jobs at once,
+  omitting finished ones unless include_done is set.
+- Prompt hard cap (6,000 chars, marker added) so a pasted file cannot blow the
+  token budget; poll replies cap at 800 chars (batch 400) with reply_chars and
+  truncated flags; job event logs are opt-in.
+
+### Changed
+- The dispatch usage hint was rewritten to the lean v2 protocol (roughly half
+  its former length, since it is paid for on every request).
+
+### Verified
+- Protocol tuned over two review passes with three models (flash-lite,
+  Qwen3-14B, Qwen4-35B-abliterated); adopted and rejected suggestions recorded
+  in the document.
+
 ## v0.36.1 — 2026-12-15
 ### Fixed (external compliance audit findings)
 - Every build now ships the license texts inside the app bundle
