@@ -469,32 +469,35 @@ final class ChatModel: ObservableObject {
         }
         RouterClient.workspaceID = workspace.id
         var catalog: [AppModel] = []
-        do {
-            var ids = try await activeClient.listModels()
-            guard generation == clientGeneration else { return }
-            if workspace.kind != .remoteHTTP {
-                // The endpoint list can lag the on-disk inventory (and some
-                // servers only report loaded/aggregated models). Union in
-                // everything `lms ls` knows about so downloads never vanish.
-                for info in inventory where !ids.contains(info.modelKey) {
-                    ids.append(info.modelKey)
-                }
+        // A dead local HTTP server must not blank linked-device workspaces:
+        // their models come from link status + `lms ls` inventory, which work
+        // without the server. Treat a failed endpoint list as "no live ids"
+        // and keep building the catalog from inventory.
+        let live = try? await activeClient.listModels()
+        var ids = live ?? []
+        guard generation == clientGeneration else { return }
+        if workspace.kind != .remoteHTTP {
+            // The endpoint list can lag the on-disk inventory (and some
+            // servers only report loaded/aggregated models). Union in
+            // everything `lms ls` knows about so downloads never vanish.
+            for info in inventory where !ids.contains(info.modelKey) {
+                ids.append(info.modelKey)
             }
-            ids = Self.scopedModelIDs(ids: ids, workspace: workspace, sources: sources)
-            let origins = Self.originsForModels(
-                ids: ids, inventory: inventory, sources: sources, workspace: workspace)
-            catalog = ids.filter { !$0.contains("embedding") }.map {
-                AppModel.lmStudio(name: $0, origin: origins[$0] ?? .unknown)
-            }
-            status = workspace.kind == .linkDevice && catalog.isEmpty
-                ? "no models loaded on \(workspace.name) — load one in LM Studio"
-                : "connected"
-        } catch {
-            guard generation == clientGeneration else { return }
-            status = RouterClient.isAvailable
-                ? "LM Studio offline — Gemini via router"
-                : "offline — start the LM Studio server"
         }
+        ids = Self.scopedModelIDs(ids: ids, workspace: workspace, sources: sources,
+                                  inventory: inventory)
+        let origins = Self.originsForModels(
+            ids: ids, inventory: inventory, sources: sources, workspace: workspace)
+        catalog = ids.filter { !$0.contains("embedding") }.map {
+            AppModel.lmStudio(name: $0, origin: origins[$0] ?? .unknown)
+        }
+        status = live == nil
+            ? (RouterClient.isAvailable
+                ? "LM Studio offline — Gemini via router"
+                : "offline — start the LM Studio server")
+            : (workspace.kind == .linkDevice && catalog.isEmpty
+                ? "no models loaded on \(workspace.name) — load one in LM Studio"
+                : "connected")
         guard generation == clientGeneration else { return }
         catalog += await ModelCatalog.geminiModels(using: RouterClient())
         models = catalog
@@ -513,16 +516,27 @@ final class ChatModel: ObservableObject {
     /// through the local bridge. Falls back to the cached workspace entry if
     /// the live link status is briefly unavailable.
     nonisolated static func scopedModelIDs(ids: [String], workspace: Workspace,
-                                           sources: LMSModelSources) -> [String] {
+                                           sources: LMSModelSources,
+                                           inventory: [LMSModelInfo] = []) -> [String] {
         guard workspace.kind == .linkDevice else { return ids }
         let deviceModels: Set<String>
         if let ident = workspace.deviceIdentifier,
-           let loaded = sources.loadedModelsByDevice[ident] {
+           let loaded = sources.loadedModelsByDevice[ident], !loaded.isEmpty {
             deviceModels = Set(loaded)
         } else {
             deviceModels = Set(workspace.loadedModels)
         }
-        return ids.filter { deviceModels.contains($0) }
+        if !deviceModels.isEmpty {
+            return ids.filter { deviceModels.contains($0) }
+        }
+        // Nothing loaded on the peer (or link status unavailable): show all of
+        // that device's inventory so the picker is never silently empty; LM
+        // Studio loads models on demand when chat requests them.
+        guard let ident = workspace.deviceIdentifier else { return [] }
+        let owned = Set(inventory.filter {
+            $0.deviceIdentifier == ident
+        }.map(\.modelKey))
+        return ids.filter { owned.contains($0) }
     }
 
     nonisolated static func originsForModels(ids: [String], inventory: [LMSModelInfo],
