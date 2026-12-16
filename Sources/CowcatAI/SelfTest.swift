@@ -2429,6 +2429,25 @@ extension SelfTest {
             == "no model server - find one in Settings"
         checks["offline_local_router"] = ChatModel.offlineStatus(workspaceKind: .local, routerAvailable: true)
             == "LM Studio offline - Gemini via router"
+        let rows = DiscoveryPresentation.visibleRows(
+            endpoints: [
+                LANEndpoint(baseURL: "http://10.0.0.2:11434/v1", host: "10.0.0.2", port: 11434, modelIDs: ["a"]),
+                LANEndpoint(baseURL: "http://10.0.0.3:1234/v1", host: "10.0.0.3", port: 1234, modelIDs: ["b"])
+            ],
+            configuredBases: ["http://10.0.0.2:11434/v1"])
+        checks["rows_skip_configured"] = rows.map(\.baseURL) == ["http://10.0.0.3:1234/v1"]
+        checks["lm_link_hint_absent"] = DiscoveryPresentation.lmLinkHint(lmsAvailable: true) == nil
+        checks["lm_link_hint_present"] = DiscoveryPresentation.lmLinkHint(lmsAvailable: false)?
+            .contains("llmster") == true
+        MainActor.assumeIsolated {
+            let suite = UserDefaults(suiteName: "cowcat_ai.discovery.test")!
+            suite.removePersistentDomain(forName: "cowcat_ai.discovery.test")
+            let trust = TrustedResearchEndpoints(defaults: suite)
+            trust.setTrusted("http://10.0.0.3:1234/v1", trusted: true)
+            checks["trust_roundtrip"] = trust.isTrusted("http://10.0.0.3:1234/v1")
+            trust.setTrusted("http://10.0.0.3:1234/v1", trusted: false)
+            checks["trust_revoke"] = !trust.isTrusted("http://10.0.0.3:1234/v1")
+        }
         emit(["status": checks.values.allSatisfy { $0 } ? "ok" : "error",
               "checks": checks])
         exit(checks.values.allSatisfy { $0 } ? 0 : 1)
