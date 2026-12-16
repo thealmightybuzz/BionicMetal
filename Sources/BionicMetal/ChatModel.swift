@@ -429,7 +429,7 @@ final class ChatModel: ObservableObject {
         if isStreaming { stop() }   // never append a live stream to another workspace
         saveCurrent()
         activeWorkspaceID = id
-        RouterClient.workspaceID = id
+        RouterClient.workspaceID = RouterClient.sanitizedWorkspaceID(id)
         WorkspaceStore.setActiveID(id)
         releaseSessionClaims()
         clientGeneration += 1
@@ -555,7 +555,7 @@ final class ChatModel: ObservableObject {
             inventory = snapshot.models
             sources = snapshot.sources
         }
-        RouterClient.workspaceID = workspace.id
+        RouterClient.workspaceID = RouterClient.sanitizedWorkspaceID(workspace.id)
         var catalog: [AppModel] = []
         // A dead local HTTP server must not blank linked-device workspaces:
         // their models come from link status + `lms ls` inventory, which work

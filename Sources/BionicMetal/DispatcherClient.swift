@@ -4,7 +4,7 @@ import Foundation
 /// the repository `VERSION` file by `scripts/bump_version.sh` and is surfaced
 /// in the BionicMetal status strip.
 public enum DispatcherCoreInfo {
-    public static let version = "0.6.0"
+    public static let version = "0.6.1"
 }
 
 /// Thin Swift bridge to the dispatcher (`Dispatcher/router.py`).
@@ -55,8 +55,14 @@ public struct RouterClient: Sendable {
     }
 
     /// Stable workspace identity passed through MODEL_ROUTER_WORKSPACE.
-    /// ChatModel updates this when the active workspace changes.
+    /// ChatModel updates this when the active workspace changes; values are
+    /// sanitized because they cross into a child process environment.
     public nonisolated(unsafe) static var workspaceID = "BionicMetal"
+
+    static func sanitizedWorkspaceID(_ raw: String) -> String {
+        let allowed = raw.filter { $0.isLetter || $0.isNumber || "._-".contains($0) }
+        return allowed.isEmpty ? "BionicMetal" : String(allowed.prefix(64))
+    }
 
     let scriptURL: URL
     let pythonURL: URL

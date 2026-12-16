@@ -3682,6 +3682,19 @@ def _queue_dirs():
             os.chmod(d, 0o700)
         except OSError:
             pass
+    # Repair files created by older builds that predate _write_private.
+    try:
+        for name in os.listdir(QUEUE_BODIES_DIR):
+            os.chmod(os.path.join(QUEUE_BODIES_DIR, name), 0o600)
+    except OSError:
+        pass
+    for extra in (QUEUE_LOCK_PATH, os.path.join(STATE_DIR, ".lock"),
+                  os.path.join(QUEUE_DIR, "runner.log")):
+        try:
+            if os.path.exists(extra):
+                os.chmod(extra, 0o600)
+        except OSError:
+            pass
 
 
 def _write_private(path, text):
