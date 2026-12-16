@@ -150,6 +150,7 @@ final class ChatModel: ObservableObject {
             transcriptLastBlockRange = nil
             renderedMessageCount = 0
             transcript = transcriptCache
+            contextMessageTokens = 0
             // The right-hand panes still need their headers and empty states.
             rebuildActivity()
             return
@@ -163,6 +164,12 @@ final class ChatModel: ObservableObject {
 
     /// Per-message token estimates, recomputed only when the message set changes
     /// and at most twice a second for the growing streaming message.
+    /// Recompute the cached prompt total from the same estimates the
+    /// transcript window uses; called only when messages change.
+    private func refreshContextTokens() {
+        contextMessageTokens = messageEstimates().reduce(0, +)
+    }
+
     private func messageEstimates() -> [Int] {
         if messageEstimateCache.count != messages.count {
             // Bounded work per message: a restored 5k-message session used to
@@ -220,6 +227,7 @@ final class ChatModel: ObservableObject {
         transcriptLastBlockRange = lastRange
         renderedMessageCount = messages.count
         transcript = transcriptCache
+        refreshContextTokens()
         rebuildActivity()
     }
 
@@ -604,10 +612,17 @@ final class ChatModel: ObservableObject {
     /// Rough prompt size for the next request, shown in the input bar. Uses the
     /// same estimator the transcript window uses, so the number moves with the
     /// conversation without a second tokenizer pass.
+    /// Prompt size shown next to the composer. Computed from a cached
+    /// message total (refreshed when the transcript rebuilds) plus a cheap
+    /// character heuristic for the text being typed - the previous version ran
+    /// the BPE tokenizer over the whole 5k-message session on every keystroke
+    /// and pinned a core while typing.
     var contextEstimate: Int {
-        let history = messages.reduce(0) { $0 + TokenEstimator.estimate($1.text) + 6 }
-        return history + TokenEstimator.estimate(input)
+        contextMessageTokens + (input.isEmpty ? 0 : max(1, input.count / 4))
     }
+
+    /// Sum of per-message token estimates, rebuilt with the transcript window.
+    private(set) var contextMessageTokens = 0
 
     func refreshModels() async {
         clientGeneration += 1
