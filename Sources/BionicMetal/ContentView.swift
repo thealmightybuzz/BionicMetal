@@ -390,6 +390,7 @@ struct ChatPaneView: View {
     @ObservedObject var chat: ChatModel
     @ObservedObject private var toolPrefs = ToolPreferences.shared
     @ObservedObject private var routerControl = RouterControlSettings.shared
+    @State private var sessionPendingDelete: SessionIndexEntry?
     let isFocused: Bool
 
     private var activity: ChatActivity {
@@ -430,7 +431,12 @@ struct ChatPaneView: View {
         HStack(spacing: 8) {
             Menu {
                 ForEach(chat.sessions) { session in
-                    Button(session.title) { chat.selectSession(session.id) }
+                    Menu(session.title) {
+                        Button("Open") { chat.selectSession(session.id) }
+                        Button("Delete…", role: .destructive) {
+                            sessionPendingDelete = session
+                        }
+                    }
                 }
                 Divider()
                 Button("New Session") { chat.newSession() }
@@ -439,6 +445,21 @@ struct ChatPaneView: View {
             }
             .menuStyle(.borderlessButton)
             .frame(width: 24)
+            .confirmationDialog(
+                "Delete \u{201C}\(sessionPendingDelete?.title ?? "session")\u{201D}?",
+                isPresented: Binding(
+                    get: { sessionPendingDelete != nil },
+                    set: { if !$0 { sessionPendingDelete = nil } })) {
+                Button("Delete", role: .destructive) {
+                    if let session = sessionPendingDelete {
+                        chat.deleteSession(session.id)
+                    }
+                    sessionPendingDelete = nil
+                }
+                Button("Cancel", role: .cancel) { sessionPendingDelete = nil }
+            } message: {
+                Text("This permanently removes the conversation from disk.")
+            }
 
             if routerControl.enabled {
                 // Dispatch owns model choice: the menu is locked and shows the
