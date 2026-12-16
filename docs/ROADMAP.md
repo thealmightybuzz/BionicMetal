@@ -9,7 +9,8 @@ Settings; LM Link peers require the user-installed llmster.
 
 Chat (local, LM Link, remote endpoints, Gemini), first-run without LM Studio,
 network model discovery, wake-local-models (server start + JIT queries before
-dispatch), agent tools with approval,
+dispatch), agent tools with approval, a read-only `web_search` agent tool
+(public web results with title, URL and snippet),
 deep research with citations, split transcript panes, per-pane font sizes,
 workspaces (folders, LM Link devices, SSH, remote HTTP), skills, model server
 management for linked devices, dispatcher routing with quota and cost tracking,
@@ -24,7 +25,7 @@ does not have yet.
 
 | Request | State | Notes |
 | --- | --- | --- |
-| Local web search for models | Next | Most repeated explicit ask. The research stack already fetches and extracts pages; needs a search provider plus a `web_search` tool exposed to the agent |
+| Local web search for models | Shipped (0.48.0) | The research stack's DuckDuckGo search is now exposed to the chat agent as a read-only `web_search` tool |
 | Telegram / Discord bridge | Planned | "If they add telegram it will become my main harness" - remote control of a running session |
 | Phone companion (Android / iPhone) | Planned | Chat with the machine's models from a phone; must stay LAN-only |
 | Scheduled jobs (cron) | Planned | Run an agent task on a schedule without the window open |
@@ -46,7 +47,8 @@ prompt, and a context-size estimate in the input bar.
 | Bionic parity milestones | Proposed | Workflow parity list (migration, capabilities); not scheduled |
 | Open-network providers | Inactive | Endpoints for 8 providers are defined but disabled with zero models; enable with your own keys |
 | Intel / Windows builds | Declined | Apple silicon only; documented as unsupported |
-| Release 0.47.5 | **Shipped** | `v0.47.5` is the current release: runs without LM Studio, LAN discovery, dispatcher review fixes, wake local models, new icon; installer in Drive `dist/0.47.5` and attached to the GitHub release |
+| Release 0.47.5 | **Shipped** | `v0.47.5` is the latest published release: runs without LM Studio, LAN discovery, dispatcher review fixes, wake local models, new icon | 
+| Releases 0.47.7 / 0.48.0 | **Prepared** | Built, tested and in Drive (`dist/0.47.7`, `dist/0.48.0`); GitHub publish awaits the user's direct order |
 
 ## Security posture
 

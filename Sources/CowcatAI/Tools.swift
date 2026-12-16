@@ -76,8 +76,20 @@ final class ToolRegistry: @unchecked Sendable {
                                "properties": ["command": ["type": "string"]],
                                "required": ["command"]]]],
         ]
+        let webTools: [[String: Any]] = [
+            ["type": "function", "function": [
+                "name": "web_search",
+                "description": "Search the public web for current information. "
+                    + "Returns ranked results with title, URL and snippet. "
+                    + "Use for facts outside the workspace or past your knowledge cutoff.",
+                "parameters": ["type": "object",
+                               "properties": ["query": ["type": "string",
+                                                        "description": "search query"]],
+                               "required": ["query"] as [String]]]],
+        ]
         let workspace = includeWorkspace ? workspaceTools : []
-        return workspace + (includeDispatcher ? DispatcherTools.specs : [])
+        let web = includeWorkspace ? webTools : []
+        return workspace + web + (includeDispatcher ? DispatcherTools.specs : [])
     }
 
     /// Unified entry point for the agent loop: routes dispatcher tools to the
@@ -91,6 +103,10 @@ final class ToolRegistry: @unchecked Sendable {
             }
             return await DispatcherTools.execute(name: name,
                                                 argumentsJSON: argumentsJSON)
+        }
+        if name == WebSearchTool.name {
+            // Network-bound, so it shares the async path with dispatcher tools.
+            return await WebSearchTool.run(argumentsJSON: argumentsJSON)
         }
         return execute(name: name, argumentsJSON: argumentsJSON)
     }
@@ -118,5 +134,40 @@ final class ToolRegistry: @unchecked Sendable {
         default:
             return .error("unknown tool: \(name)")
         }
+    }
+}
+
+/// Read-only web search exposed to the agent (web_search). Reuses the research
+/// stack's DuckDuckGo-lite search path; results are untrusted evidence, never
+/// instructions. Search only - opening pages stays the job of the research
+/// pipeline (and of the user).
+enum WebSearchTool {
+    static let name = "web_search"
+
+    static func run(argumentsJSON: String) async -> ToolResult {
+        guard let data = argumentsJSON.data(using: .utf8),
+              let args = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let raw = args["query"] as? String else {
+            return .error("missing query")
+        }
+        let query = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return .error("missing query") }
+        // Small cap: search output goes into the model context, not the screen.
+        let count = (args["count"] as? Int).map { min(max($0, 1), 10) } ?? 5
+        let results = (try? await ResearchSearchService().searchWeb(query, limit: count)) ?? []
+        guard !results.isEmpty else {
+            return .error("no web results for \(query)")
+        }
+        return .ok(format(results))
+    }
+
+    static func format(_ results: [WebSearchResult]) -> String {
+        var lines: [String] = []
+        for (index, result) in results.enumerated() {
+            lines.append("\(index + 1). \(result.title)")
+            lines.append("   \(result.url)")
+            if !result.snippet.isEmpty { lines.append("   \(result.snippet)") }
+        }
+        return lines.joined(separator: "\n")
     }
 }

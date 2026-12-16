@@ -39,6 +39,9 @@ struct CowcatAIApp: App {
         if args.contains("--research-smoke") {
             SelfTest.researchSmoke()
         }
+        if args.contains("--web-search-test") {
+            SelfTest.webSearchToolTest()
+        }
         if args.contains("--research-web-test") {
             SelfTest.researchWebTest()
         }

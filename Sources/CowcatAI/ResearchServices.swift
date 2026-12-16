@@ -297,7 +297,9 @@ struct ResearchSearchService: @unchecked Sendable {
         return sources
     }
 
-    private func searchWeb(_ query: String, limit: Int) async throws -> [WebSearchResult] {
+    /// Internal so the agent's `web_search` tool can reuse the same search
+    /// path without duplicating parsing or request plumbing.
+    func searchWeb(_ query: String, limit: Int) async throws -> [WebSearchResult] {
         var comps = URLComponents(string: "https://lite.duckduckgo.com/lite/")!
         comps.queryItems = [URLQueryItem(name: "q", value: query)]
         guard let url = comps.url else { return [] }
