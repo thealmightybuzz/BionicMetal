@@ -25,7 +25,7 @@ interoperability.
 
 | | |
 | --- | --- |
-| **Conversation + activity**<br><img src="docs/images/main.png" width="100%" alt="Chat with the conversation on the left and dispatcher/thinking panes on the right"> | **Settings**<br><img src="docs/images/settings.png" width="100%" alt="Settings: workspace, server URL, Keychain API key, always-allowed tools, workspaces"> |
+| **Conversation + activity**<br><img src="docs/images/main.png" width="100%" alt="Chat with the conversation on the left and dispatcher/thinking panes on the right"> | **Settings**<br><img src="docs/images/settings.png" width="100%" alt="Settings: workspace, server URL, Gemini API key, always-allowed tools, workspaces"> |
 | **Local model server**<br><img src="docs/images/modelserver.png" width="100%" alt="Model server page: loaded models, load options, available models"> | **Router dashboard**<br><img src="docs/images/router.png" width="100%" alt="Router dashboard: quota, workspaces, queue, blacklist, cost"> |
 | **Skills**<br><img src="docs/images/skills.png" width="100%" alt="Skills manager with per-skill settings"> | |
 
@@ -77,7 +77,8 @@ Privacy & Security**.
 ## Privacy and safety
 
 - Conversations, files and workspace data stay under the folder you choose.
-- The Gemini API key lives in your login Keychain, not in a file.
+- The Gemini API key lives in a file only your user can read (mode 0600)
+  under Application Support, outside the app bundle.
 - No telemetry: cowcat.ai does not phone home. With no request in flight it
   holds no network connections.
 - Prompts leave your Mac only when you use a cloud model or explicitly route to

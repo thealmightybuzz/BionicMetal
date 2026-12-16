@@ -61,6 +61,8 @@ router.py compact [--dry-run] [--task-days 30] [--keep-days 7]
 router.py refresh                       # re-cache live Gemini model list
 router.py capabilities [--json|--prompt] [--model M]
                                         # dispatcher protocol manifest
+router.py key status|set|clear [--json]
+                 # Gemini key: set reads stdin, stores config.json 0600, never echoes
 router.py queue submit --model M [--prompt P|--prompt-file F|--body-file B]
                   [--fallback-models M1,M2] [--priority normal|high]
                   [--max-attempts 3] [--timeout 600] [--retry-backoff S]
@@ -321,6 +323,6 @@ cowcat.ai must use `RouterClient.swift`, which launches this CLI with `MODEL_ROU
 ## Notes
 
 - **Device exclusions:** machine-local configuration. The dispatcher merges `registry.policy.excluded_devices` (keep empty) with the shared cowcat.ai device policy file at `~/Library/Application Support/cowcat.ai/device-policy.json`; `list`, `dispatch`, and `capabilities` honor both. Exclusion rules carry an `identifier` (matched against local model IDs, which embed their source-device segment) and a case-insensitive `name_pattern`. Nothing deployment-specific is hardcoded in this repo.
-- API key: `GEMINI_API_KEY` env var, else `config.json` in this folder (`{"api_key": "..."}`). Only Python reads it; Swift calls `stream`/`call`.
+- API key: `GEMINI_API_KEY` env var, else the dispatcher's `config.json` (`{"api_key": "..."}`) written mode 0600. Store it with `router.py key set` (reads stdin) and inspect with `key status`; the app never holds the secret. Only Python reads it; Swift calls `stream`/`call`.
 - Re-run `refresh` weekly; re-scan LM Studio via `models.list --type cloud/local` (self only) and update `registry.json` when the catalog changes.
 - Thinking caveat: `--thinking-budget 0` is rejected by flash-lite models (HTTP 400); fine on flash.

@@ -911,13 +911,32 @@ private final class SettingsDraft: ObservableObject {
 
 private struct SettingsView: View {
     @State private var apiKeyField = ""
-    @State private var keyStored = false
+    @State private var keyStatus: APIKeyStore.Status?
+    @State private var canImportKey = false
     @ObservedObject private var toolPrefs = ToolPreferences.shared
     @ObservedObject var panes: PaneStore
     @Environment(\.dismiss) private var dismiss
     @StateObject private var draft = SettingsDraft()
 
     private var chat: ChatModel { panes.primary }
+
+    private var keyStored: Bool { keyStatus?.configured ?? false }
+
+    private var keyStatusText: String {
+        guard let status = keyStatus else {
+            return "Cloud provider: dispatcher unavailable"
+        }
+        if status.envOverride { return "Cloud provider: key from GEMINI_API_KEY" }
+        return status.configured
+            ? "Cloud provider: key stored for the dispatcher"
+            : "Cloud provider: no key stored - add one above"
+    }
+
+    private func refreshKeyState() {
+        keyStatus = APIKeyStore.status()
+        canImportKey = !(keyStatus?.configured ?? false)
+            && APIKeyStore.legacyItemExists()
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -942,7 +961,7 @@ private struct SettingsView: View {
                     .frame(width: 400)
             }
             VStack(alignment: .leading, spacing: 6) {
-                Text("Gemini API key (stored in your login Keychain, never in a file)")
+                Text("Gemini API key (0600 file owned by the dispatcher, outside the app)")
                     .font(.caption).opacity(0.7)
                 HStack(spacing: 8) {
                     SecureField("paste key", text: $apiKeyField)
@@ -951,26 +970,31 @@ private struct SettingsView: View {
                     Button("Save") {
                         let trimmed = apiKeyField
                             .trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !trimmed.isEmpty { Keychain.save(trimmed) }
+                        if !trimmed.isEmpty { APIKeyStore.store(trimmed) }
                         apiKeyField = ""
-                        keyStored = Keychain.read() != nil
+                        refreshKeyState()
                     }
                     Button("Clear") {
-                        Keychain.delete()
+                        APIKeyStore.clear()
                         apiKeyField = ""
-                        keyStored = false
+                        refreshKeyState()
+                    }
+                    if canImportKey {
+                        Button("Import from Keychain") {
+                            APIKeyStore.importLegacyKey()
+                            refreshKeyState()
+                        }
+                        .help("Move the key an older build stored in your login Keychain")
                     }
                 }
                 HStack(spacing: 6) {
                     Image(systemName: keyStored
                           ? "checkmark.circle.fill" : "exclamationmark.triangle")
-                    Text(keyStored
-                         ? "Cloud provider: key in Keychain"
-                         : "Cloud provider: no key stored - add one above")
+                    Text(keyStatusText)
                 }
                 .font(.caption)
             }
-            .onAppear { keyStored = Keychain.read() != nil }
+            .onAppear { refreshKeyState() }
             Divider()
             VStack(alignment: .leading, spacing: 8) {
                 HStack {

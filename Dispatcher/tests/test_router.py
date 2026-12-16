@@ -96,6 +96,35 @@ class StubServer:
                     self.end_headers()
                     self.wfile.write(body)
                     return
+                if outer.mode == "openai_length_content":
+                    body = json.dumps({
+                        "model": "stub-openai",
+                        "choices": [{"message": {"role": "assistant",
+                                                 "content": "partial answer"},
+                                     "finish_reason": "length"}],
+                        "usage": {"prompt_tokens": 11, "completion_tokens": 40},
+                    }).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if outer.mode == "gemini_max_tokens":
+                    body = json.dumps({
+                        "candidates": [{"content": {"parts": [
+                            {"text": "partial answer"}]},
+                            "finishReason": "MAX_TOKENS"}],
+                        "usageMetadata": {"promptTokenCount": 10,
+                                          "candidatesTokenCount": 40},
+                        "modelVersion": "gemini-3.5-flash-lite",
+                    }).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 if outer.mode == "stream":
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream")
@@ -481,6 +510,34 @@ class RouterTest(unittest.TestCase):
                                 "--prompt", "hi", "--json", env=env)
             self.assertEqual(p.returncode, 1, p.stderr)
             self.assertEqual(json.loads(p.stderr)["error"], "empty_reply")
+
+    def test_openai_truncated_content_is_flagged(self):
+        """A non-empty answer cut off at the token limit is still usable, but
+        it must be labelled so the caller never treats half an answer as whole."""
+        with StubServer(mode="openai_length_content") as server:
+            env = {"LMSTUDIO_BASE_URL": "http://127.0.0.1:%d/v1" % server.port}
+            p = self.run_router("openai-call", "--model",
+                                "cloud:test/fixture-model",
+                                "--prompt", "hi", "--json", env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            payload = json.loads(p.stdout)
+            self.assertEqual(payload["reply"], "partial answer")
+            self.assertTrue(payload.get("truncated"), payload)
+            self.assertTrue(any("truncat" in w.lower()
+                                for w in payload.get("warnings") or []), payload)
+
+    def test_gemini_max_tokens_is_flagged(self):
+        with StubServer(mode="gemini_max_tokens") as server:
+            self.set_api_base(server.port)
+            p = self.run_router("call", "--model",
+                                "models/gemini-flash-lite-latest",
+                                "--prompt", "hi", "--json")
+            self.assertEqual(p.returncode, 0, p.stderr)
+            payload = json.loads(p.stdout)
+            self.assertEqual(payload["reply"], "partial answer")
+            self.assertTrue(payload.get("truncated"), payload)
+            self.assertTrue(any("truncat" in w.lower()
+                                for w in payload.get("warnings") or []), payload)
 
     def test_queue_empty_reply_is_failed_not_succeeded(self):
         """The queue must surface a silent provider as a failure so the issuing
@@ -1276,6 +1333,235 @@ class OpenNetTest(unittest.TestCase):
                 os.environ.pop("LMSTUDIO_BASE_URL", None)
         self.assertEqual(good["kind"], "ok")
         self.assertEqual(bad["kind"], "not_found")
+
+
+class KeyStoreTest(unittest.TestCase):
+    """The Gemini key is a 0600 file the dispatcher owns: written from stdin
+    (never argv), never echoed, and never stored inside the app bundle."""
+
+    SECRET = "AIzaTESTKEY-0123456789-abcdef"
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="router-key-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.router = os.path.join(self.tmp, "router.py")
+        self.registry = os.path.join(self.tmp, "registry.json")
+        self.config = os.path.join(self.tmp, "config.json")
+        shutil.copy(os.path.join(ROOT, "router.py"), self.router)
+        shutil.copy(os.path.join(ROOT, "registry.json"), self.registry)
+        with open(self.config, "w") as f:
+            json.dump({"api_key": "", "paid_enabled": True}, f)
+
+    def run_router(self, *args, env=None, stdin=None):
+        full_env = dict(os.environ)
+        full_env.pop("GEMINI_API_KEY", None)
+        if env:
+            full_env.update(env)
+        return subprocess.run([sys.executable, self.router] + list(args),
+                              cwd=self.tmp, capture_output=True, text=True,
+                              input=stdin, timeout=30, env=full_env)
+
+    def status(self, env=None):
+        p = self.run_router("key", "status", "--json", env=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return json.loads(p.stdout)
+
+    def test_set_status_clear_roundtrip(self):
+        p = self.run_router("key", "set", "--json", stdin=self.SECRET)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        payload = json.loads(p.stdout)
+        self.assertTrue(payload["stored"])
+        self.assertEqual(payload["path"], self.config)
+        self.assertNotIn(self.SECRET, p.stdout + p.stderr,
+                         "the key must never be echoed")
+        self.assertEqual(os.stat(self.config).st_mode & 0o777, 0o600)
+        with open(self.config) as f:
+            cfg = json.load(f)
+        self.assertEqual(cfg["api_key"], self.SECRET)
+        self.assertTrue(cfg["paid_enabled"], "key set must not drop other settings")
+
+        status = self.status()
+        self.assertTrue(status["configured"])
+        self.assertEqual(status["source"], "config")
+        self.assertNotIn(self.SECRET, json.dumps(status))
+
+        cleared = self.run_router("key", "clear", "--json")
+        self.assertEqual(cleared.returncode, 0, cleared.stderr)
+        self.assertFalse(self.status()["configured"])
+        self.assertEqual(os.stat(self.config).st_mode & 0o777, 0o600)
+
+    def test_env_override_is_reported(self):
+        self.run_router("key", "set", "--json", stdin=self.SECRET)
+        status = self.status(env={"GEMINI_API_KEY": "AIzaFROMENVIRONMENT"})
+        self.assertTrue(status["configured"])
+        self.assertEqual(status["source"], "env")
+        self.assertTrue(status["env_override"])
+        self.assertNotIn("AIzaFROMENVIRONMENT", json.dumps(status))
+
+    def test_empty_and_multiline_keys_are_rejected(self):
+        for bad in ("", "   \n", "line-one\nline-two"):
+            p = self.run_router("key", "set", "--json", stdin=bad)
+            self.assertNotEqual(p.returncode, 0, "accepted %r" % bad)
+            self.assertIn(json.loads(p.stderr)["error"],
+                          ("empty_key", "bad_key"))
+        self.assertFalse(self.status()["configured"])
+
+    def test_status_when_unconfigured(self):
+        status = self.status()
+        self.assertFalse(status["configured"])
+        self.assertEqual(status["source"], "none")
+
+
+class HomePathTest(unittest.TestCase):
+    """One canonical support folder. The pre-rename BionicMetal folder is
+    merged once and archived, never deleted, and never allowed to shadow the
+    canonical history."""
+
+    def load_router(self):
+        spec = importlib.util.spec_from_file_location(
+            "router_home_%d" % id(self), os.path.join(ROOT, "router.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_canonical_paths_are_cowcat_ai(self):
+        mod = self.load_router()
+        self.assertTrue(mod.APP_HOME.endswith(
+            "Library/Application Support/cowcat.ai/dispatcher"), mod.APP_HOME)
+        self.assertTrue(mod.PRE_RENAME_HOME.endswith(
+            "Library/Application Support/BionicMetal/dispatcher"),
+            mod.PRE_RENAME_HOME)
+        self.assertTrue(mod.DEVICE_POLICY_PATH.endswith(
+            "Library/Application Support/cowcat.ai/device-policy.json"),
+            mod.DEVICE_POLICY_PATH)
+
+    def write(self, path, data):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            json.dump(data, f)
+
+    def test_merge_unions_missing_files_and_keeps_canonical(self):
+        mod = self.load_router()
+        tmp = tempfile.mkdtemp(prefix="router-merge-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        old = os.path.join(tmp, "BionicMetal", "dispatcher")
+        new = os.path.join(tmp, "cowcat.ai", "dispatcher")
+        self.write(os.path.join(old, "state", "usage.json"), {"old": 1})
+        self.write(os.path.join(old, "state", "extra.json"), {"kept": True})
+        self.write(os.path.join(old, "config.json"),
+                   {"api_key": "legacy", "paid_enabled": True})
+        self.write(os.path.join(old, "state", "queue", "jobs", "a.json"),
+                   {"id": "a"})
+        self.write(os.path.join(new, "state", "usage.json"), {"new": 1})
+        self.write(os.path.join(new, "state", "queue", "jobs", "b.json"),
+                   {"id": "b"})
+
+        note = mod._merge_legacy_app_home(old, new)
+        self.assertTrue(note)
+        with open(os.path.join(new, "state", "usage.json")) as f:
+            self.assertEqual(json.load(f), {"new": 1},
+                             "canonical ledger must win")
+        with open(os.path.join(new, "state", "extra.json")) as f:
+            self.assertEqual(json.load(f), {"kept": True})
+        for job in ("a.json", "b.json"):
+            self.assertTrue(os.path.exists(
+                os.path.join(new, "state", "queue", "jobs", job)), job)
+        with open(os.path.join(new, "config.json")) as f:
+            cfg = json.load(f)
+        self.assertTrue(cfg["paid_enabled"])
+        self.assertFalse(os.path.exists(old), "old folder must be archived away")
+        archives = [n for n in os.listdir(os.path.dirname(old))
+                    if n.startswith("dispatcher.merged-")]
+        self.assertTrue(archives, "merged data must be archived, not deleted")
+
+        # A second run has nothing left to merge and must not duplicate files.
+        self.assertIsNone(mod._merge_legacy_app_home(old, new))
+
+    def test_merge_moves_whole_folder_when_canonical_is_absent(self):
+        mod = self.load_router()
+        tmp = tempfile.mkdtemp(prefix="router-merge-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        old = os.path.join(tmp, "BionicMetal", "dispatcher")
+        new = os.path.join(tmp, "cowcat.ai", "dispatcher")
+        self.write(os.path.join(old, "state", "usage.json"), {"old": 1})
+        mod._merge_legacy_app_home(old, new)
+        self.assertTrue(os.path.exists(os.path.join(new, "state", "usage.json")))
+        self.assertFalse(os.path.exists(old))
+
+
+class LegacyKeyMigrationTest(unittest.TestCase):
+    """The key migration must be one-shot and must never touch the real app
+    folders when MODEL_ROUTER_HOME points somewhere else."""
+
+    def load_router(self, home):
+        os.environ["MODEL_ROUTER_HOME"] = home
+        try:
+            spec = importlib.util.spec_from_file_location(
+                "router_legacy_%d" % id(self), os.path.join(ROOT, "router.py"))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        finally:
+            os.environ.pop("MODEL_ROUTER_HOME", None)
+        return mod
+
+    def test_legacy_key_is_not_resurrected_after_clear(self):
+        tmp = tempfile.mkdtemp(prefix="router-legacy-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        home = os.path.join(tmp, "home")
+        legacy = os.path.join(tmp, "legacy")
+        os.makedirs(home)
+        mod = self.load_router(home)
+        mod.LEGACY_HOME = legacy
+        mod._migrate_legacy_home()          # first run: creates an empty config
+        os.makedirs(legacy)
+        with open(os.path.join(legacy, "config.json"), "w") as f:
+            json.dump({"api_key": "LEGACY-KEY"}, f)
+        mod._migrate_legacy_home()          # a later run must not copy it back
+        with open(os.path.join(home, "config.json")) as f:
+            cfg = json.load(f)
+        self.assertEqual(cfg.get("api_key", ""), "",
+                         "a cleared key must not come back from the legacy copy")
+
+
+    def test_adopted_legacy_config_is_moved_aside(self):
+        tmp = tempfile.mkdtemp(prefix="router-legacy-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        home = os.path.join(tmp, "home")
+        legacy = os.path.join(tmp, "legacy")
+        os.makedirs(legacy)
+        with open(os.path.join(legacy, "config.json"), "w") as f:
+            json.dump({"api_key": "LEGACY-KEY"}, f)
+        mod = self.load_router(home)
+        os.remove(os.path.join(home, "config.json"))  # simulate a fresh first run
+        mod.LEGACY_HOME = legacy
+        mod._migrate_legacy_home()          # adopts the key
+        with open(os.path.join(home, "config.json")) as f:
+            self.assertEqual(json.load(f)["api_key"], "LEGACY-KEY")
+        self.assertFalse(os.path.exists(os.path.join(legacy, "config.json")),
+                         "the adopted copy must be moved aside")
+        self.assertTrue(os.path.exists(os.path.join(legacy, "config.json.imported")))
+        os.remove(os.path.join(home, "config.json"))
+        mod._migrate_legacy_home()          # deleting the config must not restore it
+        with open(os.path.join(home, "config.json")) as f:
+            self.assertEqual(json.load(f).get("api_key", ""), "")
+
+    def test_override_home_never_merges_the_real_app_folders(self):
+        tmp = tempfile.mkdtemp(prefix="router-override-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        home = os.path.join(tmp, "override")
+        os.makedirs(home)
+        mod = self.load_router(home)
+        app = os.path.join(tmp, "cowcat.ai", "dispatcher")
+        old = os.path.join(tmp, "BionicMetal", "dispatcher")
+        os.makedirs(old)
+        with open(os.path.join(old, "usage.json"), "w") as f:
+            json.dump({"old": 1}, f)
+        mod.APP_HOME = app
+        mod.PRE_RENAME_HOME = old
+        mod._migrate_legacy_home()
+        self.assertTrue(os.path.exists(old),
+                        "MODEL_ROUTER_HOME must not trigger the app-folder merge")
+        self.assertFalse(os.path.exists(app))
 
 
 if __name__ == "__main__":
