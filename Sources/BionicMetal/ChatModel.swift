@@ -44,7 +44,19 @@ final class ChatModel: ObservableObject {
     }
 
     @Published var messages: [Message] = []
-    @Published var input: String = ""
+    /// The composer text lives in its own observable object so a keystroke
+    /// re-renders only the input row, not the panes, the transcript views and
+    /// the status strip (which cost ~11% CPU for a 40-character burst).
+    final class Composer: ObservableObject {
+        @Published var text = ""
+    }
+
+    let composer = Composer()
+
+    var input: String {
+        get { composer.text }
+        set { composer.text = newValue }
+    }
     @Published var models: [AppModel] = []
     @Published var selectedModel: String = "" {
         didSet { RouterPrimaryModel.identifier = selectedModel }
