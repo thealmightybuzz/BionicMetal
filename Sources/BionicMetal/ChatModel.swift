@@ -1284,7 +1284,7 @@ enum TranscriptBuilder {
                 out.append(markdown
                     ? MarkdownRenderer.attributed(from: m.text)
                     : NSAttributedString(string: m.text + "\n", attributes: [
-                        .font: NSFont.monospacedSystemFont(ofSize: 14, weight: .regular),
+                        .font: MarkdownRenderer.mono(MarkdownRenderer.baseSize),
                         .foregroundColor: NSColor(calibratedWhite: 0.92, alpha: 1.0),
                     ]))
             }
