@@ -25,7 +25,12 @@ enum WorkspaceLocation {
         }
         let cwd = URL(fileURLWithPath: fm.currentDirectoryPath).standardizedFileURL
         if isUsableDirectory(cwd) {
-            setPath(cwd)   // remember CLI/project launches
+            // Remember GUI-less project launches, but never let a flag-only run
+            // (selftests, --ws-state, diagnostics) overwrite the folder the
+            // user chose in the app.
+            let hasFlags = CommandLine.arguments.dropFirst()
+                .contains { $0.hasPrefix("-") }
+            if !hasFlags { setPath(cwd) }
             return cwd
         }
         if let detected = detectExistingWorkspace() {

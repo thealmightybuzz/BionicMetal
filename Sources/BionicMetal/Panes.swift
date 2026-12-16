@@ -93,6 +93,10 @@ final class PaneStore: ObservableObject {
     /// Workspace switches apply to every visible pane so they stay aligned.
     func changeWorkspaceFolder(_ url: URL) {
         for pane in panes { pane.changeWorkspaceFolder(url) }
+        // ContentView renders the folder chip and menu checkmarks from the
+        // panes' ChatModels, which it does not observe directly; without this
+        // the label keeps showing the previous folder after a switch.
+        objectWillChange.send()
     }
 
     func switchWorkspace(_ id: String) {
