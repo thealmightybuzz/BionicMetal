@@ -106,6 +106,13 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     }
 
     /// Jump to the top and stop following new content.
+    /// Forces the transcript to be re-laid out at the next drawable size.
+    func invalidateLayout() {
+        layoutWidthPixels = 0
+        transcriptTexture = nil
+        lastTranscriptHash = ""
+    }
+
     func scrollToTop() {
         scrollOffset = 0
         stickToBottom = false
@@ -273,9 +280,9 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
             } else if scrollOffset >= maxOff - 1 {
                 stickToBottom = true         // re-stick when user returns to bottom
             }
-            let topPixels: Float = contentH <= vh
-                ? (vh - contentH) / 2
-                : -scrollOffset              // tall content: anchor top, pan down
+            // Transcripts read top-down: short content sits at the top rather
+            // than floating in the vertical centre.
+            let topPixels: Float = contentH <= vh ? 0 : -scrollOffset
             let bottomPixels = topPixels + contentH
             let left: Float = -1
             let right = -1 + 2 * contentW / vw

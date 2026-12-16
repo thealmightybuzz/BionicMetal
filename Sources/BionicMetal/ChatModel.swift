@@ -150,6 +150,8 @@ final class ChatModel: ObservableObject {
             transcriptLastBlockRange = nil
             renderedMessageCount = 0
             transcript = transcriptCache
+            // The right-hand panes still need their headers and empty states.
+            rebuildActivity()
             return
         }
         if force || renderedMessageCount != messages.count || transcriptLastBlockRange == nil {
@@ -210,10 +212,20 @@ final class ChatModel: ObservableObject {
         rebuildActivity()
     }
 
+    /// Pane header rendered inside the transcript, so it can never collide
+    /// with the Metal surface below it.
+    private func header(_ title: String, theme: MarkdownTheme) -> NSAttributedString {
+        NSAttributedString(string: "-- \(title) --\n", attributes: [
+            .font: MarkdownRenderer.mono(12, weight: .bold),
+            .foregroundColor: theme.accent,
+        ])
+    }
+
     /// Rebuilds the right-hand panel: current thinking text plus the tool log
     /// (windowed by characters so the GPU texture stays within bounds).
     private func rebuildActivity() {
         let out = NSMutableAttributedString()
+        out.append(header("THINKING + TOOLS", theme: Self.activityTheme))
         if !thinking.isEmpty {
             out.append(NSAttributedString(string: "== THINKING ==\n", attributes: [
                 .font: MarkdownRenderer.mono(max(10, activityTextSize * 0.62),
@@ -256,6 +268,7 @@ final class ChatModel: ObservableObject {
             $0.role == .tool && DispatcherLog.isDispatcherTool($0.toolName)
         }
         let out = NSMutableAttributedString()
+        out.append(header("DISPATCHER", theme: Self.conversationTheme))
         if exchanges.isEmpty {
             out.append(NSAttributedString(
                 string: "no dispatcher traffic yet\n",

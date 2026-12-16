@@ -3,6 +3,28 @@
 All notable changes to BionicMetal are documented here.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.39.2 — 2026-12-15
+### Fixed (GUI verification pass)
+- The window could come up collapsed to ~150 pt (macOS tiling/state restore),
+  leaving the split panes unusable. A 980x640 content floor is enforced and a
+  collapsed window is repaired to 1220x810 at launch; the stale tiled frame was
+  cleared.
+- Dispatcher pane showed overlapping text: a leftover "THINKING - TOOLS"
+  overlay from the pre-split layout was still pinned over the right column, and
+  the SwiftUI pane labels collided with the Metal text. Overlay removed; pane
+  headers now render inside each transcript ("-- DISPATCHER --" amber,
+  "-- THINKING + TOOLS --" green) so they cannot overlap.
+- The right panes stayed blank on an empty session because the empty-message
+  path skipped the rebuild; it now rebuilds both.
+- Metal panes clip to their bounds and re-lay out when SwiftUI resizes them
+  (window restore, split drags), so a stale texture cannot bleed.
+- Transcripts are top-anchored instead of vertically centred, so headers and
+  first lines sit where the eye expects; render probe renamed to
+  ink_top_anchored.
+- The hover divider's 18 pt handle was clipped to 10 pt by the call site.
+### Verified
+- Screenshot pass at 1220x810 on the live app: labels, empty states and
+  header colours correct; 12 selftests green.
 ## v0.39.1 — 2026-12-15
 ### Added
 - Pinned, readable headers on both right-hand panes: "DISPATCHER" above the
