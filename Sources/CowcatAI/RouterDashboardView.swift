@@ -206,10 +206,10 @@ struct RouterDashboardView: View {
                         let requests = info["requests"] as? Int ?? 0
                         let rpd = info["rpd"] as? Int
                         let percent = info["percent"] as? Int
-                        Text("\(requests) req").font(AppTheme.Text.label)
+                        Text(verbatim: "\(TechnicalFormat.count(requests)) req").font(AppTheme.Text.label)
                             .frame(width: 70, alignment: .leading)
                         if let rpd {
-                            Text("/ \(rpd)").font(AppTheme.Text.label)
+                            Text(verbatim: "/ \(TechnicalFormat.count(rpd))").font(AppTheme.Text.label)
                                 .foregroundStyle(.white.opacity(0.65))
                             GeometryReader { geo in
                                 ZStack(alignment: .leading) {
@@ -220,7 +220,7 @@ struct RouterDashboardView: View {
                             }
                             .frame(height: 5)
                             .frame(maxWidth: 180)
-                            Text("\(percent ?? 0)%").font(AppTheme.Text.micro)
+                            Text(verbatim: "\(TechnicalFormat.count(percent ?? 0))%").font(AppTheme.Text.micro)
                                 .foregroundStyle(percentColor(percent ?? 0))
                                 .frame(width: 35, alignment: .trailing)
                         } else {
@@ -230,10 +230,10 @@ struct RouterDashboardView: View {
                         Spacer()
                         let inTok = info["input_tokens"] as? Int ?? 0
                         let outTok = info["output_tokens"] as? Int ?? 0
-                        Text("tok \(inTok)/\(outTok)").font(AppTheme.Text.micro)
+                        Text(verbatim: "tok \(TechnicalFormat.count(inTok))/\(TechnicalFormat.count(outTok))").font(AppTheme.Text.micro)
                             .foregroundStyle(.white.opacity(0.65))
                         if let hits = info["cache_hits"] as? Int, hits > 0 {
-                            Text("cache \(hits)").font(AppTheme.Text.micro)
+                            Text(verbatim: "cache \(TechnicalFormat.count(hits))").font(AppTheme.Text.micro)
                                 .foregroundStyle(AppTheme.accent)
                         }
                     }
@@ -254,8 +254,8 @@ struct RouterDashboardView: View {
                     HStack {
                         Text(name).font(AppTheme.Text.label)
                             .frame(width: 220, alignment: .leading)
-                        Text("req \(info["requests"] as? Int ?? 0)")
-                        Text("tok \(info["in"] as? Int ?? 0)/\(info["out"] as? Int ?? 0)")
+                        Text(verbatim: "req \(TechnicalFormat.count(info["requests"] as? Int ?? 0))")
+                        Text(verbatim: "tok \(TechnicalFormat.count(info["in"] as? Int ?? 0))/\(TechnicalFormat.count(info["out"] as? Int ?? 0))")
                         Spacer()
                     }
                     .font(AppTheme.Text.label)
@@ -295,8 +295,8 @@ struct RouterDashboardView: View {
                 }
             }
             if let reservations = model.status["reservations"] as? [String: Any] {
-                Text("Reservations: \(reservations["pending"] as? Int ?? 0) pending - "
-                     + "\(reservations["unknown"] as? Int ?? 0) unknown")
+                Text(verbatim: "Reservations: \(TechnicalFormat.count(reservations["pending"] as? Int ?? 0)) pending - "
+                     + "\(TechnicalFormat.count(reservations["unknown"] as? Int ?? 0)) unknown")
                     .font(AppTheme.Text.micro)
                     .foregroundStyle(.white.opacity(0.62))
             }
@@ -310,8 +310,8 @@ struct RouterDashboardView: View {
             HStack {
                 Text("REQUEST QUEUE").sectionHeader()
                 Spacer()
-                Text("q=\(counts["queued"] as? Int ?? 0) r=\(counts["running"] as? Int ?? 0) "
-                     + "done=\(counts["succeeded"] as? Int ?? 0) fail=\(counts["failed"] as? Int ?? 0)")
+                Text(verbatim: "q=\(TechnicalFormat.count(counts["queued"] as? Int ?? 0)) r=\(TechnicalFormat.count(counts["running"] as? Int ?? 0)) "
+                     + "done=\(TechnicalFormat.count(counts["succeeded"] as? Int ?? 0)) fail=\(TechnicalFormat.count(counts["failed"] as? Int ?? 0))")
                     .font(AppTheme.Text.micro)
                     .foregroundStyle(.white.opacity(0.65))
             }
@@ -331,7 +331,7 @@ struct RouterDashboardView: View {
                             .font(AppTheme.Text.micro)
                             .lineLimit(1)
                         Spacer()
-                        Text("try \(job["attempts"] as? Int ?? 0)/\(job["max_attempts"] as? Int ?? 3)")
+                        Text(verbatim: "try \(TechnicalFormat.count(job["attempts"] as? Int ?? 0))/\(TechnicalFormat.count(job["max_attempts"] as? Int ?? 3))")
                             .font(AppTheme.Text.micro)
                             .foregroundStyle(.white.opacity(0.62))
                         if let id = job["id"] as? String {
@@ -419,8 +419,8 @@ struct RouterDashboardView: View {
                 HStack {
                     Text(name).font(AppTheme.Text.label)
                         .frame(width: 170, alignment: .leading)
-                    Text("req \(info["requests"] as? Int ?? 0)")
-                    Text("tok \(info["in"] as? Int ?? 0)/\(info["out"] as? Int ?? 0)")
+                    Text(verbatim: "req \(TechnicalFormat.count(info["requests"] as? Int ?? 0))")
+                    Text(verbatim: "tok \(TechnicalFormat.count(info["in"] as? Int ?? 0))/\(TechnicalFormat.count(info["out"] as? Int ?? 0))")
                     Spacer()
                     Text(String(format: "actual $%.4f", info["cost"] as? Double ?? 0))
                     Text(String(format: "notional $%.4f", info["notional"] as? Double ?? 0))

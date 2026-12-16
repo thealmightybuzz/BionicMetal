@@ -71,7 +71,7 @@ struct ResearchView: View {
     private var header: some View {
         HStack(spacing: 10) {
             SheetTitle(systemImage: "binoculars.fill", title: "Deep Research")
-            Text("\(store.tasks.count) task\(store.tasks.count == 1 ? "" : "s")")
+            Text(verbatim: "\(TechnicalFormat.count(store.tasks.count)) task\(store.tasks.count == 1 ? "" : "s")")
                 .font(AppTheme.Text.label)
                 .foregroundStyle(.white.opacity(0.65))
             Spacer()
@@ -158,7 +158,7 @@ struct ResearchView: View {
                             .lineLimit(3)
                     }
                     if let limit = task.paidTokenLimit, limit > 0 {
-                        Text("Paid tokens ~ \(task.metrics.paidTokens) / \(limit)")
+                        Text(verbatim: "Paid tokens ~ \(TechnicalFormat.count(task.metrics.paidTokens)) / \(TechnicalFormat.count(limit))")
                             .font(AppTheme.Text.micro)
                             .foregroundStyle(.orange.opacity(0.85))
                     }
@@ -176,8 +176,8 @@ struct ResearchView: View {
                     Button("Cancel", role: .destructive) { store.cancel(task.id) }
                 }
                 Spacer()
-                Text("\(task.sources.count)/\(task.budget.maxSources) sources - "
-                     + "\(task.workers.filter { $0.state == .completed }.count)/\(max(task.workers.count, task.budget.maxWorkers)) workers")
+                Text(verbatim: "\(TechnicalFormat.count(task.sources.count))/\(TechnicalFormat.count(task.budget.maxSources)) sources - "
+                     + "\(TechnicalFormat.count(task.workers.filter { $0.state == .completed }.count))/\(TechnicalFormat.count(max(task.workers.count, task.budget.maxWorkers))) workers")
                     .font(AppTheme.Text.micro)
                     .foregroundStyle(.white.opacity(0.62))
             }
@@ -306,9 +306,9 @@ struct ResearchView: View {
                             color: .orange)
                 }
                 let budget = draft.depth.budget
-                Text("Limits: \(draft.workerCount) workers - \(budget.maxSources) sources - "
-                     + "\(budget.maxQueries) queries - \(budget.maxDurationSeconds / 60) min - "
-                     + "~\(budget.maxTokens.formatted()) tokens")
+                Text(verbatim: "Limits: \(TechnicalFormat.count(draft.workerCount)) workers - \(TechnicalFormat.count(budget.maxSources)) sources - "
+                     + "\(TechnicalFormat.count(budget.maxQueries)) queries - \(TechnicalFormat.count(budget.maxDurationSeconds / 60)) min - "
+                     + "~\(TechnicalFormat.count(budget.maxTokens)) tokens")
                     .font(AppTheme.Text.label)
                     .foregroundStyle(AppTheme.textTertiary)
                 if draft.webScope {
@@ -456,7 +456,7 @@ struct ResearchView: View {
                 ForEach(plan.subquestions.indices, id: \.self) { index in
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
-                            Text("Worker \(index + 1)")
+                            Text(verbatim: "Worker \(TechnicalFormat.count(index + 1))")
                                 .font(AppTheme.Text.labelStrong)
                                 .foregroundStyle(AppTheme.accent)
                             Spacer()

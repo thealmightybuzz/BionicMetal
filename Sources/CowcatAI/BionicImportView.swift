@@ -126,7 +126,7 @@ struct BionicImportView: View {
     private var header: some View {
         HStack(spacing: 10) {
             SheetTitle(systemImage: "square.and.arrow.down", title: "Import from Bionic")
-            Text("\(model.candidates.count) session(s) available - \(model.selection.count) selected")
+            Text(verbatim: "\(TechnicalFormat.count(model.candidates.count)) session(s) available - \(TechnicalFormat.count(model.selection.count)) selected")
                 .font(AppTheme.Text.body)
                 .opacity(0.7)
             if let error = model.errorText {
@@ -178,7 +178,7 @@ struct BionicImportView: View {
                                 }
                                 .toggleStyle(.checkbox)
                                 Spacer()
-                                Text("\(group.candidates.count)")
+                                Text(verbatim: TechnicalFormat.count(group.candidates.count))
                                     .font(AppTheme.Text.label)
                                     .opacity(0.7)
                             }

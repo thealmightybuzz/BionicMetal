@@ -12,6 +12,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
   in code (`IconExport`) and rendered into the bundle's `AppIcon.icns` by
   `make_app.sh`.
 
+### Fixed
+- **Technical numbers no longer take locale grouping separators.** The new
+  discovery row printed port `1234` as `1,234`; the same SwiftUI localization
+  applied to request counts, tokens, percentages, queue tallies, source/worker
+  counts and tool/session counts. Every such label now goes through
+  `TechnicalFormat` with `Text(verbatim:)`, so ports and counts render raw
+  (dates and prose remain localized).
+
 ## v0.47.4 — 2026-12-16
 ### Added
 - **Wake local models** switch in Settings, on by default: before the
