@@ -4,6 +4,34 @@ All notable changes to cowcat.ai are documented here. Releases before
 v0.40.0 shipped as "BionicMetal"; entries below use the current name.
 Format: [Keep a Changelog](https://keepachangelog.com/) · Versioning: SemVer.
 
+## v0.47.0 — 2026-12-16
+### Added
+- **Network model discovery.** Settings → Workspaces → *Find models on the
+  network* scans this Mac and the private LAN on the standard ports of common
+  OpenAI-compatible servers: LM Studio (1234), Ollama (11434), llama.cpp
+  (8080), vLLM (8000), text-generation-webui (5000), KoboldCpp (5001), Jan
+  (1337). A server qualifies when `/v1/models` returns at least one model.
+- **Use** turns a discovered endpoint into a trusted remote workspace and
+  switches to it; endpoints already configured as workspaces are hidden.
+- The workspace menu gains *Find models on the network...*, which opens
+  Settings at the discovery section.
+
+### Changed
+- **LM Studio is no longer required to start cowcat.ai.** The first-launch modal
+  now covers only an incomplete app bundle (missing router). Offline status is
+  source-neutral: "no model server - find one in Settings" and "endpoint
+  unreachable - check the address in Settings".
+- LM Link peers require **llmster**, detected through `lms` and never bundled;
+  the discovery section states the install commands when it is absent.
+- Deep Research uses the shared discovery engine for its LAN scan (port 1234,
+  unchanged results).
+
+### Verified
+- New `--discovery-test` (22 checks: ports, kind labels, URL normalization,
+  de-duplication, scan gating, setup gating, offline wording, trust
+  persistence) wired into CI; live LAN probe through `--research-models`
+  returned 5 model ids.
+
 ## v0.46.0 — 2026-12-16
 ### Changed
 - **Code rename completed.** The Swift package, module and executable are now

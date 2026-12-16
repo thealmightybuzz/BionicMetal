@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| App version | 0.46.0 (dispatcher 0.6.4) |
+| App version | 0.47.0 (dispatcher 0.6.4) |
 | Guide revision | 16 |
 | Updated | 2026-12-16 |
 
